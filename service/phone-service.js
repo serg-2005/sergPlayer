@@ -558,7 +558,7 @@ function importItem() {
 var NODE_BUILTINS = [
   'http', 'https', 'net', 'dgram', 'dns', 'tls', 'crypto', 'events', 'stream',
   'buffer', 'os', 'path', 'url', 'util', 'zlib', 'querystring',
-  'string_decoder', 'timers', 'fs', 'tty', 'constants'
+  'string_decoder', 'timers', 'fs', 'tty', 'constants', 'vm', 'v8'
 ];
 var NODE_MODULE_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 var NODE_MOUNT_RE = /^\/[a-zA-Z0-9][a-zA-Z0-9._/-]{0,63}$/;
