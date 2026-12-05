@@ -1,0 +1,781 @@
+import type { JSX } from 'preact';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import {
+  Gauge,
+  Info,
+  ListVideo,
+  Pause,
+  Play,
+  RotateCcw,
+  SkipBack,
+  SkipForward,
+  Star,
+  Subtitles,
+  Volume2,
+  WifiOff,
+  X,
+} from 'lucide-preact';
+import type { EpgProgramme, MediaItem } from '../../data/models';
+import { nowNext } from '../../data/parsers/xmltv';
+import { playerController } from '../../media/player';
+import { patchPlayer, player } from '../../media/player-state';
+import { formatClock, formatTime, isHlsUrl, maskUrl } from '../../core/utils';
+import { t } from '../../core/i18n';
+import { focusElement, focusFirst, focusedElement, setActiveScope } from '../../core/focus';
+import { pushKeyHandler, pushKeyUpHandler } from '../../core/input';
+import { settings } from '../../core/settings';
+import { channelEpgId, ensureEpg, epgProgrammeIndex, epgRuntimes, runtimes } from '../../store/data';
+import { getSource } from '../../store/sources';
+import { hasDialog, openDialog } from '../../store/ui';
+
+const DRAWER_WINDOW = 60;
+/** How long after opening a channel a late guide may bring the info panel up. */
+const EPG_REVEAL_WINDOW = 180_000;
+
+export function PlayerLayer(): JSX.Element {
+  const snapshot = player.value;
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const bottomControlsRef = useRef<HTMLDivElement | null>(null);
+  const buttonsModeRef = useRef(false);
+  const revealedForRef = useRef<string>('');
+  const openedAtRef = useRef(Date.now());
+  const [buttonsMode, setButtonsMode] = useState(false);
+  const [clock, setClock] = useState(Date.now());
+
+  const source = snapshot.sourceId ? getSource(snapshot.sourceId) : undefined;
+  const playlist = snapshot.sourceId ? runtimes.value[snapshot.sourceId]?.playlist : undefined;
+  const epgRuntime = snapshot.sourceId ? epgRuntimes.value[snapshot.sourceId] : undefined;
+  const epg = epgRuntime?.data;
+  const isLiveChannel = snapshot.item?.kind === 'live';
+  const tz = settings.value.timezoneOffset;
+
+  const epgIndex = useMemo(() => (epg ? epgProgrammeIndex(epg) : undefined), [epg]);
+  const epgChannels = useMemo(
+    () => new Map((epg?.channels ?? []).map((channel) => [channel.id, channel])),
+    [epg],
+  );
+  const epgId = epg && snapshot.item ? channelEpgId(epg, snapshot.item) : null;
+  const programmes = epgId ? epgIndex?.get(epgId) : undefined;
+  const { now, next } = isLiveChannel ? nowNext(programmes, clock) : {};
+  const epgChannel = epgId ? epgChannels.get(epgId) : undefined;
+  const logo = snapshot.item?.logo || epgChannel?.icon;
+  const description = (now?.description || snapshot.item?.description || '').trim();
+  const showDescription = !!description && description !== snapshot.item?.name;
+
+  const channelNow = (item: MediaItem): EpgProgramme | undefined => {
+    if (!epg) return undefined;
+    const id = channelEpgId(epg, item);
+    return id ? nowNext(epgIndex?.get(id), clock).now : undefined;
+  };
+
+  const logoFor = (item: MediaItem): string | undefined => {
+    if (item.logo) return item.logo;
+    if (!epg) return undefined;
+    const id = channelEpgId(epg, item);
+    return id ? epgChannels.get(id)?.icon : undefined;
+  };
+
+  useEffect(() => {
+    setClock(Date.now());
+    const timer = setInterval(() => setClock(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [snapshot.item?.id]);
+
+  useEffect(() => {
+    if (!isLiveChannel || !source || epg) return;
+    // Let the stream start before a large guide is downloaded and parsed:
+    // the channel picture must not compete with 50 MB of XMLTV.
+    const timer = setTimeout(() => void ensureEpg(source, playlist), 2000);
+    return () => clearTimeout(timer);
+  }, [isLiveChannel, source?.id, source?.updatedAt, playlist?.fetchedAt, epg]);
+
+  // A full guide can take minutes on its first run: once it names the current
+  // programme, bring the info panel up so the viewer actually sees it.
+  useEffect(() => {
+    const key = snapshot.item?.id || '';
+    if (!now || !key || revealedForRef.current === key) return;
+    revealedForRef.current = key;
+    if (Date.now() - openedAtRef.current < EPG_REVEAL_WINDOW && !hasDialog() && !snapshot.error) {
+      playerController.showControls();
+    }
+  }, [now?.title, now?.start, snapshot.item?.id]);
+
+  const setButtonsModeState = (enabled: boolean): void => {
+    buttonsModeRef.current = enabled;
+    setButtonsMode(enabled);
+    playerController.setControlsPinned(enabled);
+  };
+
+  const enterButtons = (): void => {
+    setButtonsModeState(true);
+    setActiveScope('overlay');
+    const target = bottomControlsRef.current?.querySelector<HTMLElement>(
+      '[data-focusable]:not([data-disabled])',
+    );
+    focusElement(target ?? null);
+  };
+
+  const leaveButtons = (): void => {
+    setButtonsModeState(false);
+    setActiveScope('overlay', { focus: false });
+  };
+
+  useEffect(() => {
+    return () => {
+      playerController.setControlsPinned(false);
+      buttonsModeRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (videoRef.current) playerController.attach(videoRef.current);
+    return () => {
+      playerController.detach();
+      setActiveScope('content');
+    };
+  }, []);
+
+  useEffect(() => {
+    if (snapshot.status === 'error') {
+      setActiveScope('overlay', { focus: false });
+      requestAnimationFrame(() => focusFirst('overlay'));
+    }
+  }, [snapshot.status]);
+
+  useEffect(() => {
+    if (!snapshot.resumeOffer) return;
+    setActiveScope('overlay', { focus: false });
+    requestAnimationFrame(() => focusFirst('overlay'));
+  }, [snapshot.resumeOffer?.position]);
+
+  useEffect(() => {
+    if (!snapshot.channelList || !drawerRef.current) return;
+    const selected = drawerRef.current.querySelector<HTMLElement>('.channel-drawer-row.selected');
+    selected?.scrollIntoView({ block: 'nearest' });
+  }, [snapshot.channelSelection, snapshot.channelList]);
+
+  useEffect(() => {
+    const remove = pushKeyHandler((command) => {
+      if (hasDialog()) return false;
+      const state = player.value;
+
+      if (state.resumeOffer) {
+        if (command === 'back') {
+          playerController.close();
+          setActiveScope('content');
+          return true;
+        }
+        if (['left', 'right', 'up', 'down', 'ok'].includes(command)) return false;
+        return true;
+      }
+
+      if (command === 'back') {
+        if (playerController.closeOverlays()) return true;
+        if (buttonsModeRef.current) {
+          leaveButtons();
+          return true;
+        }
+        playerController.close();
+        setActiveScope('content');
+        return true;
+      }
+      if (command === 'stop') {
+        playerController.close();
+        setActiveScope('content');
+        return true;
+      }
+      if (state.status === 'error') {
+        // Let the focus manager walk the error buttons.
+        return false;
+      }
+
+      playerController.showControls();
+      switch (command) {
+        case 'up':
+          if (state.channelList) playerController.moveChannelSelection(-1);
+          else if (buttonsModeRef.current) {
+            // Up from the button row returns to the seek/progress mode.
+            leaveButtons();
+          } else if (state.queue.length > 1) playerController.toggleChannelList();
+          else return false;
+          return true;
+        case 'down':
+          if (state.channelList) playerController.moveChannelSelection(1);
+          else if (!buttonsModeRef.current) enterButtons();
+          else return false;
+          return true;
+        case 'left':
+          if (state.channelList) return true;
+          if (!buttonsModeRef.current) playerController.seekBy(-10);
+          else return false;
+          return true;
+        case 'right':
+          if (state.channelList) return true;
+          if (!buttonsModeRef.current) playerController.seekBy(10);
+          else return false;
+          return true;
+        case 'ok':
+          if (state.channelList) playerController.confirmChannelSelection();
+          else if (!buttonsModeRef.current) {
+            // A visible focused control (the close X, overlay buttons) must
+            // activate on OK instead of silently pausing the video.
+            const focused = focusedElement();
+            if (focused && focused.hasAttribute('data-focusable') && !focused.classList.contains('pseek')) return false;
+            playerController.togglePlay();
+          } else return false;
+          return true;
+        case 'rew':
+          playerController.seekBy(-30);
+          return true;
+        case 'ff':
+          playerController.seekBy(30);
+          return true;
+        case 'play':
+        case 'pause':
+        case 'playpause':
+          playerController.togglePlay();
+          return true;
+        case 'chup':
+          playerController.zap(-1);
+          return true;
+        case 'chdown':
+          playerController.zap(1);
+          return true;
+        case 'info':
+        case 'menu':
+          playerController.toggleInfo();
+          return true;
+        case 'red':
+          playerController.toggleFavorite();
+          return true;
+        case 'green':
+          openAudio();
+          return true;
+        case 'yellow':
+          openSubtitles();
+          return true;
+        case 'blue':
+          openQuality();
+          return true;
+        default:
+          return false;
+      }
+    });
+    // Holding a seek button only moves the slider; the actual jump happens
+    // once, when the button is released (prevents a storm of range requests).
+    const removeUp = pushKeyUpHandler((command) => {
+      if (hasDialog() || player.value.resumeOffer) return false;
+      if (command === 'left' || command === 'right' || command === 'rew' || command === 'ff') {
+        playerController.flushSeek();
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      remove();
+      removeUp();
+    };
+  }, []);
+
+  const openAudio = (): void => {
+    const tracks = player.value.audioTracks;
+    if (!tracks.length) {
+      openDialog({ kind: 'info', title: t('player.audio'), text: t('player.noTracks') });
+      return;
+    }
+    openDialog({
+      kind: 'select',
+      title: t('player.audio'),
+      options: tracks.map((track) => ({
+        value: String(track.id),
+        label: track.lang ? `${track.name} (${track.lang})` : track.name,
+      })),
+      value: String(player.value.audioIndex),
+      onSelect: (value) => playerController.setAudio(Number(value)),
+    });
+  };
+
+  const openSubtitles = (): void => {
+    const tracks = player.value.subtitleTracks;
+    if (!tracks.length) {
+      openDialog({ kind: 'info', title: t('player.subtitles'), text: t('player.noTracks') });
+      return;
+    }
+    openDialog({
+      kind: 'select',
+      title: t('player.subtitles'),
+      options: [
+        { value: '-1', label: t('player.off') },
+        ...tracks.map((track) => ({
+          value: String(track.id),
+          label: track.lang ? `${track.name} (${track.lang})` : track.name,
+        })),
+      ],
+      value: String(player.value.subtitleIndex),
+      onSelect: (value) => playerController.setSubtitle(Number(value)),
+    });
+  };
+
+  const openQuality = (): void => {
+    const levels = player.value.levels;
+    if (!levels.length) {
+      openDialog({ kind: 'info', title: t('player.quality'), text: t('player.noTracks') });
+      return;
+    }
+    openDialog({
+      kind: 'select',
+      title: t('player.quality'),
+      options: [
+        { value: '-1', label: t('player.auto') },
+        ...levels.map((level) => ({
+          value: String(level.index),
+          label: level.bitrate ? `${level.label} · ${Math.round(level.bitrate / 1000)} kbps` : level.label,
+        })),
+      ],
+      value: String(player.value.levelIndex),
+      onSelect: (value) => playerController.setLevel(Number(value)),
+    });
+  };
+
+  const closePlayer = (): void => {
+    playerController.close();
+    setActiveScope('content');
+  };
+
+  const controlsVisible =
+    snapshot.controls ||
+    snapshot.status === 'paused' ||
+    snapshot.status === 'buffering' ||
+    snapshot.status === 'error' ||
+    snapshot.channelList ||
+    snapshot.info;
+
+  const seekFocused =
+    controlsVisible &&
+    !buttonsMode &&
+    !snapshot.error &&
+    !snapshot.resumeOffer &&
+    !snapshot.channelList &&
+    !snapshot.info;
+
+  const progress = snapshot.duration > 0 ? Math.min(1, snapshot.currentTime / snapshot.duration) : 0;
+  const buffer = snapshot.duration > 0 ? Math.min(1, (snapshot.currentTime + snapshot.buffered) / snapshot.duration) : 0;
+  const streamInfo = snapshot.streamInfo;
+  const streamPercent =
+    streamInfo?.info && streamInfo.info.progress != null && Number.isFinite(streamInfo.info.progress)
+      ? Math.min(100, Math.round(Math.max(0, streamInfo.info.progress) * 100))
+      : 0;
+  const currentAudio = snapshot.audioTracks[snapshot.audioIndex];
+  const currentSubtitle = snapshot.subtitleTracks.find((track) => Number(track.id) === snapshot.subtitleIndex);
+
+  const drawerStart = Math.max(
+    0,
+    Math.min(
+      Math.max(0, snapshot.queue.length - DRAWER_WINDOW),
+      snapshot.channelSelection - Math.floor(DRAWER_WINDOW / 2),
+    ),
+  );
+  const drawerItems = snapshot.queue.slice(drawerStart, drawerStart + DRAWER_WINDOW);
+
+  // Say what is happening with the guide instead of leaving the panel empty:
+  // a full guide takes minutes on its first download.
+  const epgDownload = epgRuntime?.progress;
+  const epgPercent =
+    epgDownload && epgDownload.total > 0
+      ? Math.min(100, Math.round((epgDownload.loaded / epgDownload.total) * 100))
+      : -1;
+  let epgStatus: { text: string; tone: string } | null = null;
+  if (isLiveChannel) {
+    if (epgRuntime?.state === 'loading') {
+      epgStatus = {
+        text:
+          epgPercent >= 0
+            ? t('player.epgLoadingPercent', { percent: String(epgPercent) })
+            : t('player.epgLoading'),
+        tone: 'loading',
+      };
+    } else if (epgRuntime?.state === 'error') {
+      epgStatus = {
+        text: epgRuntime.error ? `${t('player.epgFailed')}: ${epgRuntime.error}` : t('player.epgFailed'),
+        tone: 'error',
+      };
+    } else if (epgRuntime?.state === 'ready') {
+      epgStatus = { text: t('player.epgNone'), tone: 'muted' };
+    }
+  }
+
+  return (
+    <div class={`player-layer ${buttonsMode ? 'buttons-mode' : ''}`} data-nav-scope="overlay">
+      <video
+        ref={videoRef}
+        class="player-video"
+        playsInline
+        preload="auto"
+        autoPlay
+        onClick={() => playerController.togglePlay()}
+      />
+
+      <div class={`player-shade ${controlsVisible ? 'visible' : ''}`} />
+
+      <div class={`player-top ${controlsVisible ? 'visible' : ''} ${snapshot.channelList ? 'list-open' : ''}`}>
+        <div class="player-heading">
+          <div class="player-heading-row">
+            {isLiveChannel || logo ? (
+              <div class="player-logo" aria-hidden="true">
+                {logo ? (
+                  <img
+                    src={logo}
+                    alt=""
+                    onError={(event) => {
+                      (event.currentTarget as HTMLImageElement).style.display = 'none';
+                    }}
+                  />
+                ) : (
+                  <span class="logo-initial">
+                    {(snapshot.item?.name || 'TV').slice(0, 2).toUpperCase()}
+                  </span>
+                )}
+              </div>
+            ) : null}
+            <div class="player-heading-text">
+              <div class="player-title">{snapshot.item?.name || t('player.loading')}</div>
+              <div class="player-subtitle">
+                {snapshot.live ? <span class="player-badge">{t('player.live')}</span> : null}
+                <span>{snapshot.sourceName}</span>
+                {snapshot.engine ? <span class="chip">{snapshot.engine === 'hlsjs' ? 'hls.js' : snapshot.engine === 'mse-torrent' ? 'MSE' : 'native'}</span> : null}
+                {snapshot.width && snapshot.height ? (
+                  <span class="chip">
+                    {snapshot.width}×{snapshot.height}
+                  </span>
+                ) : null}
+                {snapshot.videoCodec || snapshot.audioCodec ? (
+                  <span class="chip">
+                    {[snapshot.videoCodec, snapshot.audioCodec].filter(Boolean).join(' · ')}
+                  </span>
+                ) : null}
+                {snapshot.status === 'buffering' ? <span class="chip warn">{t('player.buffering')}</span> : null}
+              </div>
+            </div>
+          </div>
+          {isLiveChannel && (now || next || showDescription) ? (
+            <div class="player-epg">
+              {now ? (
+                <div class="player-epg-now">
+                  <span class="player-epg-label">{t('common.now')}</span>
+                  <span class="player-epg-title">{now.title}</span>
+                  <span class="player-epg-time">
+                    {formatClock(new Date(now.start), tz)}–{formatClock(new Date(now.stop), tz)}
+                  </span>
+                </div>
+              ) : null}
+              {showDescription ? <div class="player-epg-desc">{description}</div> : null}
+              {next ? (
+                <div class="player-epg-next">
+                  <span class="player-epg-label">{t('common.next')}</span>
+                  <span>
+                    {formatClock(new Date(next.start), tz)} · {next.title}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          ) : isLiveChannel && epgStatus ? (
+            <div class="player-epg">
+              {showDescription ? <div class="player-epg-desc">{description}</div> : null}
+              <div class={`player-epg-status ${epgStatus.tone}`}>{epgStatus.text}</div>
+            </div>
+          ) : null}
+        </div>
+        <div class="player-controls">
+          {snapshot.favorite ? (
+            <span class="chip warn">
+              <Star size={14} /> {t('common.favorites')}
+            </span>
+          ) : null}
+          <button class="pbutton" data-focusable onClick={closePlayer} aria-label={t('player.close')}>
+            <X size={22} />
+          </button>
+        </div>
+      </div>
+
+      {snapshot.error ? (
+        <div class="player-error">
+          <div class="player-error-card">
+            <div class="player-error-icon">
+              <WifiOff size={30} />
+            </div>
+            <div class="player-error-title">{t('player.error')}</div>
+            <div class="player-error-text">{snapshot.error}</div>
+            <div class="player-error-actions">
+              <button class="btn primary" data-focusable data-autofocus onClick={() => playerController.retry()}>
+                <RotateCcw size={19} /> {t('player.retry')}
+              </button>
+              {snapshot.item && isHlsUrl(snapshot.item.url) ? (
+                <button class="btn" data-focusable onClick={() => playerController.retryWithOtherEngine()}>
+                  {t('player.nextEngine')}
+                </button>
+              ) : null}
+              <button class="btn" data-focusable onClick={closePlayer}>
+                {t('player.close')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {snapshot.channelList ? (
+        <div class="channel-drawer">
+          <div class="channel-drawer-head">
+            <span>
+              <ListVideo size={18} /> {t('player.channels')}
+            </span>
+            <span style={{ color: 'var(--text-3)', fontSize: '0.82rem' }}>{snapshot.queue.length}</span>
+          </div>
+          <div class="channel-drawer-list" ref={drawerRef}>
+            {drawerItems.map((item, offset) => {
+              const index = drawerStart + offset;
+              const liveNow = item.kind === 'live' ? channelNow(item) : undefined;
+              const itemLogo = logoFor(item);
+              return (
+                <div
+                  class={`channel-drawer-row ${index === snapshot.channelSelection ? 'selected' : ''}`}
+                  onClick={() => {
+                    patchPlayer({ channelSelection: index });
+                    playerController.confirmChannelSelection();
+                  }}
+                >
+                  <span class="drawer-logo">
+                    {itemLogo ? (
+                      <img
+                        src={itemLogo}
+                        alt=""
+                        loading="lazy"
+                        onError={(event) => {
+                          (event.currentTarget as HTMLImageElement).style.display = 'none';
+                        }}
+                      />
+                    ) : (
+                      <span class="logo-initial">{item.name.slice(0, 2).toUpperCase()}</span>
+                    )}
+                  </span>
+                  <span class="drawer-main">
+                    <span class="drawer-name">{item.name}</span>
+                    {liveNow ? <span class="drawer-now">{liveNow.title}</span> : null}
+                  </span>
+                  {index === snapshot.queueIndex ? <Play size={14} /> : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {snapshot.info ? (
+        <div class="player-panel">
+          <div class="player-panel-title">{t('player.infoTitle')}</div>
+          <div class="player-info-row">
+            <span>{t('player.engineLabel')}</span>
+            <b>{snapshot.engine || '—'}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.resolutionLabel')}</span>
+            <b>{snapshot.width && snapshot.height ? `${snapshot.width}×${snapshot.height}` : '—'}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.videoCodec')}</span>
+            <b>{snapshot.videoCodec || '—'}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.audioCodec')}</span>
+            <b>{snapshot.audioCodec || '—'}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.decoder')}</span>
+            <b>
+              {snapshot.decode
+                ? snapshot.decode.mode === 'hw'
+                  ? t('player.decoderHw')
+                  : snapshot.decode.mode === 'sw'
+                    ? t('player.decoderSw')
+                    : t('player.decoderUnknown')
+                : '—'}
+            </b>
+          </div>
+          {snapshot.decode && snapshot.decode.dropped != null && snapshot.decode.total ? (
+            <div class="player-info-row">
+              <span>{t('player.droppedFrames')}</span>
+              <b>{`${snapshot.decode.dropped}/${snapshot.decode.total}`}</b>
+            </div>
+          ) : null}
+          <div class="player-info-row">
+            <span>{t('player.cpuLoad')}</span>
+            <b>{snapshot.sysInfo ? snapshot.sysInfo.load1.toFixed(2) : '—'}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.cpuTemp')}</span>
+            <b>{snapshot.sysInfo?.cpuTempC != null ? `${snapshot.sysInfo.cpuTempC} °C` : '—'}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.quality')}</span>
+            <b>
+              {snapshot.levelIndex < 0
+                ? t('player.auto')
+                : snapshot.levels.find((level) => level.index === snapshot.levelIndex)?.label || '—'}
+            </b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.audio')}</span>
+            <b>{currentAudio ? currentAudio.name : '—'}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.subtitles')}</span>
+            <b>{currentSubtitle ? currentSubtitle.name : t('player.off')}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.bufferLabel')}</span>
+            <b>{snapshot.buffered.toFixed(1)} s</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.urlLabel')}</span>
+            <b style={{ maxWidth: '60%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {snapshot.item ? maskUrl(snapshot.item.url) : ''}
+            </b>
+          </div>
+          <div class="player-hint" style={{ marginTop: '0.8rem' }}>{t('player.hints')}</div>
+        </div>
+      ) : null}
+
+      <div class={`player-bottom ${controlsVisible ? 'visible' : ''}`}>
+        {snapshot.live ? (
+          <div class="player-timeline">
+            <span>{t('player.live')}</span>
+            <div class={`progress ${seekFocused ? 'seek-focused' : ''}`}>
+              <div class="progress-fill" style={{ width: '100%', opacity: 0.25 }} />
+              <div class="progress-buffer" style={{ width: `${Math.min(100, Math.max(0, buffer * 100))}%` }} />
+            </div>
+            <span>{snapshot.buffered.toFixed(0)} s</span>
+          </div>
+        ) : (
+          <div class="player-timeline">
+            <span>{formatTime(snapshot.currentTime * 1000)}</span>
+            <div
+              class={`progress ${seekFocused ? 'seek-focused' : ''}`}
+              onClick={(event) => {
+                const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+                playerController.seekToRatio(ratio);
+              }}
+            >
+              <div class="progress-buffer" style={{ width: `${buffer * 100}%` }} />
+              <div class="progress-fill" style={{ width: `${progress * 100}%` }} />
+              <div class="progress-knob" style={{ left: `${progress * 100}%` }} />
+            </div>
+            <span>{formatTime(snapshot.duration * 1000)}</span>
+          </div>
+        )}
+
+        <div class="player-controls" ref={bottomControlsRef}>
+          {!snapshot.live ? (
+            <button class="pbutton" data-focusable onClick={() => playerController.seekBy(-10)} aria-label="-10">
+              <SkipBack size={20} />
+            </button>
+          ) : null}
+          <button
+            class="pbutton big"
+            onClick={() => playerController.togglePlay()}
+            aria-label={t('common.ok')}
+          >
+            {snapshot.status === 'playing' ? <Pause size={24} /> : <Play size={24} />}
+          </button>
+          {!snapshot.live ? (
+            <button class="pbutton" data-focusable onClick={() => playerController.seekBy(10)} aria-label="+10">
+              <SkipForward size={20} />
+            </button>
+          ) : null}
+          <button
+            class="pbutton"
+            data-focusable
+            data-disabled={snapshot.queue.length <= 1 ? 'true' : undefined}
+            onClick={() => playerController.toggleChannelList()}
+            aria-label={t('player.channels')}
+          >
+            <ListVideo size={20} />
+          </button>
+          <button class="pbutton" data-focusable onClick={() => playerController.toggleInfo()} aria-label={t('player.info')}>
+            <Info size={20} />
+          </button>
+          <button class="pbutton" data-focusable onClick={openAudio} aria-label={t('player.audio')}>
+            <Volume2 size={20} />
+          </button>
+          <button class="pbutton" data-focusable onClick={openSubtitles} aria-label={t('player.subtitles')}>
+            <Subtitles size={20} />
+          </button>
+          <button class="pbutton" data-focusable onClick={openQuality} aria-label={t('player.quality')}>
+            <Gauge size={20} />
+          </button>
+          <button class="pbutton" data-focusable onClick={() => playerController.toggleFavorite()} aria-label={t('common.favorites')}>
+            <Star size={20} />
+          </button>
+          <span class="spacer" />
+          <span class="player-hint">{t('player.keysHint')}</span>
+        </div>
+      </div>
+
+      {snapshot.status === 'loading' || snapshot.status === 'buffering' ? (
+        <div class="player-center">
+          {streamInfo ? (
+            <div class="stream-stat">
+              <div class="spinner" style={{ margin: '0 auto 0.9rem' }} />
+              <div class="stream-stat-title">{t('player.torrentBuffering')}</div>
+              {streamInfo.info ? (
+                <>
+                  {streamInfo.info.title ? <div class="stream-stat-name">{streamInfo.info.title}</div> : null}
+                  {streamInfo.info.progress != null && Number.isFinite(streamInfo.info.progress) ? (
+                    <div class="stream-stat-bar">
+                      <span style={{ width: `${streamPercent}%` }} />
+                    </div>
+                  ) : null}
+                  {streamInfo.info.detail ? <div class="stream-stat-line">{streamInfo.info.detail}</div> : null}
+                  {streamInfo.info.status ? <div class="stream-stat-line">{streamInfo.info.status}</div> : null}
+                </>
+              ) : (
+                <div class="stream-stat-line">{t('player.torrentConnecting')}</div>
+              )}
+            </div>
+          ) : (
+            <div style={{ textAlign: 'center' }}>
+              <div class="spinner" style={{ margin: '0 auto 0.9rem' }} />
+              <div style={{ color: 'rgba(255,255,255,.75)' }}>
+                {snapshot.status === 'loading' ? t('player.loading') : t('player.buffering')}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {snapshot.resumeOffer ? (
+        <div class="player-resume-backdrop" data-nav-scope="overlay">
+          <div class="player-resume" role="dialog" aria-label={t('player.resumeTitle')}>
+            <div class="player-resume-title">{t('player.resumeTitle')}</div>
+            <div class="player-resume-text">
+              {t('player.resumeText', { time: formatTime(snapshot.resumeOffer.position * 1000) })}
+            </div>
+            <div class="player-resume-actions">
+              <button
+                class="btn primary"
+                data-focusable
+                data-autofocus
+                onClick={() => playerController.chooseResume(true)}
+              >
+                {t('player.resumeContinue', { time: formatTime(snapshot.resumeOffer.position * 1000) })}
+              </button>
+              <button class="btn" data-focusable onClick={() => playerController.chooseResume(false)}>
+                {t('player.resumeStart')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -1,0 +1,543 @@
+import { createRequire } from 'node:module';
+import { request as httpRequest } from 'node:http';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const service = require('../../../service/phone-service.js') as {
+  startServer: (callback: (error?: Error | null) => void, port?: number) => void;
+  stopServer: (callback?: () => void) => void;
+  getToken: () => string;
+  getPort: () => number;
+};
+
+let port = 0;
+let room = '';
+
+beforeAll(async () => {
+  await new Promise<void>((resolve, reject) => {
+    service.startServer((error) => (error ? reject(error) : resolve()), 0);
+  });
+  port = service.getPort();
+  room = service.getToken();
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => service.stopServer(() => resolve()));
+});
+
+interface RawResponse {
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: Buffer;
+}
+
+function raw(
+  method: string,
+  path: string,
+  options: { body?: Buffer | string; headers?: Record<string, string> } = {},
+): Promise<RawResponse> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: '127.0.0.1', port, path, method, headers: options.headers || {} },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer | string) =>
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)),
+        );
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode || 0,
+            headers: res.headers as Record<string, string | string[] | undefined>,
+            body: Buffer.concat(chunks),
+          }),
+        );
+      },
+    );
+    req.on('error', reject);
+    if (options.body != null) req.write(options.body);
+    req.end();
+  });
+}
+
+async function api(method: string, path: string, payload?: unknown) {
+  const res = await raw(
+    method,
+    path,
+    payload == null
+      ? {}
+      : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },
+  );
+  let json: Record<string, unknown> = {};
+  try {
+    json = JSON.parse(res.body.toString('utf8')) as Record<string, unknown>;
+  } catch {
+    /* not JSON */
+  }
+  return { status: res.status, headers: res.headers, body: res.body, json };
+}
+
+const roomPath = (path: string): string =>
+  `${path}${path.includes('?') ? '&' : '?'}room=${encodeURIComponent(room)}`;
+
+function zipBytes(payload: string): Buffer {
+  return Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from(payload, 'utf8')]);
+}
+
+function uploadZip(name: string, bytes: Buffer, contentType = 'application/zip') {
+  return raw('POST', roomPath(`/api/module-upload?name=${encodeURIComponent(name)}`), {
+    headers: { 'Content-Type': contentType },
+    body: bytes,
+  }).then((res) => {
+    let json: Record<string, unknown> = {};
+    try {
+      json = JSON.parse(res.body.toString('utf8')) as Record<string, unknown>;
+    } catch {
+      /* not JSON */
+    }
+    return { status: res.status, json };
+  });
+}
+
+const MODULES = [
+  { id: 'm1', name: 'Первый движок', kind: 'engine', version: '1.2.3', enabled: true, builtin: false },
+  { id: 'm2', name: 'Скин', kind: 'skin', version: '2.0', enabled: false, builtin: true },
+];
+
+describe('phone service endpoints: modules', () => {
+  it('syncs a module list from the TV and serves it to the phone', async () => {
+    const sync = await api('POST', roomPath('/api/modules-sync'), {
+      modules: [
+        ...MODULES,
+        { id: 'bad', name: 'bad', kind: 'unknown', version: '1', enabled: true, builtin: false },
+        null,
+      ],
+    });
+    expect(sync.status).toBe(200);
+    expect(sync.json).toEqual({ ok: true });
+
+    const list = await api('GET', roomPath('/api/modules'));
+    expect(list.status).toBe(200);
+    expect(list.json.ok).toBe(true);
+    expect(list.json.modules).toEqual(MODULES);
+  });
+
+  it('rejects module endpoints without the room token', async () => {
+    expect((await api('GET', '/api/modules')).status).toBe(403);
+    expect((await api('GET', '/api/pending-modules')).status).toBe(403);
+    expect((await api('POST', '/api/modules-sync', { modules: [] })).status).toBe(403);
+    expect((await api('POST', '/api/module-action', { moduleId: 'm1', action: 'enable' })).status).toBe(403);
+  });
+
+  it('uploads a module zip, lists pending uploads and acks them', async () => {
+    const bytes = zipBytes('module-payload');
+    const upload = await uploadZip('test-module.zip', bytes);
+    expect(upload.status).toBe(200);
+    expect(upload.json.ok).toBe(true);
+    const id = upload.json.id as string;
+    expect(id).toBeTruthy();
+
+    const pending = await api('GET', roomPath('/api/pending-modules'));
+    expect(pending.status).toBe(200);
+    expect(pending.json.items).toEqual([
+      { id, name: 'test-module.zip', bytesBase64: bytes.toString('base64') },
+    ]);
+
+    const ack = await api('POST', roomPath('/api/ack-modules'), { ids: [id] });
+    expect(ack.status).toBe(200);
+    expect(ack.json).toEqual({ ok: true });
+
+    const empty = await api('GET', roomPath('/api/pending-modules'));
+    expect(empty.json.items).toEqual([]);
+  });
+
+  it('rejects non-zip uploads and unexpected content types', async () => {
+    const notZip = await uploadZip('bad.zip', Buffer.from('not a zip'));
+    expect(notZip.status).toBe(400);
+    expect(notZip.json).toEqual({ ok: false, error: 'Это не ZIP-архив' });
+
+    const wrongType = await uploadZip('bad.zip', zipBytes('payload'), 'text/plain');
+    expect(wrongType.status).toBe(400);
+    expect(wrongType.json).toEqual({ ok: false, error: 'Ожидается ZIP-архив' });
+  });
+
+  it('rejects an upload over 5 MB with 413', async () => {
+    const big = Buffer.alloc(5 * 1024 * 1024 + 1);
+    Buffer.from([0x50, 0x4b, 0x03, 0x04]).copy(big);
+    const res = await uploadZip('big.zip', big);
+    expect(res.status).toBe(413);
+    expect(res.json).toEqual({ ok: false, error: 'Слишком большой запрос' });
+  });
+
+  it('returns 429 when the pending module queue is full', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const res = await uploadZip(`mod-${i}.zip`, zipBytes(`payload-${i}`));
+      expect(res.status).toBe(200);
+      ids.push(res.json.id as string);
+    }
+    const overflow = await uploadZip('one-too-many.zip', zipBytes('payload-x'));
+    expect(overflow.status).toBe(429);
+    expect(overflow.json).toEqual({ ok: false, error: 'Очередь переполнена' });
+
+    const ack = await api('POST', roomPath('/api/ack-modules'), { ids });
+    expect(ack.status).toBe(200);
+    expect((await api('GET', roomPath('/api/pending-modules'))).json.items).toEqual([]);
+  });
+
+  it('queues module actions, lists and acks them', async () => {
+    const enable = await api('POST', roomPath('/api/module-action'), { moduleId: 'm1', action: 'enable' });
+    expect(enable.status).toBe(200);
+    expect(enable.json.ok).toBe(true);
+    const firstId = enable.json.id as string;
+
+    const disable = await api('POST', roomPath('/api/module-action'), { moduleId: 'm2', action: 'disable' });
+    expect(disable.status).toBe(200);
+
+    const list = await api('GET', roomPath('/api/module-actions'));
+    expect(list.status).toBe(200);
+    const items = list.json.items as Record<string, unknown>[];
+    expect(items.map((item) => item.moduleId)).toEqual(['m1', 'm2']);
+    expect(items[0]).toMatchObject({ id: firstId, action: 'enable' });
+
+    const bad = await api('POST', roomPath('/api/module-action'), { moduleId: 'm1', action: 'ban' });
+    expect(bad.status).toBe(400);
+    expect(bad.json).toEqual({ ok: false, error: 'Некорректное действие' });
+
+    const ack = await api('POST', roomPath('/api/ack-module-actions'), {
+      ids: [items[0].id, items[1].id],
+    });
+    expect(ack.status).toBe(200);
+    expect(ack.json).toEqual({ ok: true });
+    expect((await api('GET', roomPath('/api/module-actions'))).json.items).toEqual([]);
+  });
+});
+
+describe('phone service endpoints: backup & import', () => {
+  it('stores a backup, serves its metadata and downloads the raw bytes', async () => {
+    const archive = zipBytes('backup-content');
+    const put = await api('POST', roomPath('/api/backup'), {
+      name: 'Мой бэкап',
+      bytesBase64: archive.toString('base64'),
+    });
+    expect(put.status).toBe(200);
+    expect(put.json.ok).toBe(true);
+    const id = put.json.id as string;
+    expect(id).toBeTruthy();
+
+    const meta = await api('GET', roomPath('/api/backup'));
+    expect(meta.status).toBe(200);
+    expect(meta.json).toEqual({
+      ok: true,
+      backup: { id, name: 'Мой бэкап', createdAt: expect.any(Number), size: archive.length },
+    });
+
+    const download = await raw('GET', roomPath(`/api/backup/${encodeURIComponent(id)}`));
+    expect(download.status).toBe(200);
+    expect(download.headers['content-type']).toBe('application/zip');
+    expect(String(download.headers['content-disposition'])).toContain('sergplayer-backup.zip');
+    expect(String(download.headers['content-length'])).toBe(String(archive.length));
+    expect(download.body).toEqual(archive);
+  });
+
+  it('404s on a wrong backup id and 403 without the room', async () => {
+    expect((await api('GET', roomPath('/api/backup/does-not-exist'))).status).toBe(404);
+    expect((await raw('GET', `/api/backup/x?room=${room}`)).status).toBe(404);
+    const meta = await api('GET', roomPath('/api/backup'));
+    const id = (meta.json.backup as { id: string }).id;
+    expect((await raw('GET', `/api/backup/${id}`)).status).toBe(403);
+    expect((await api('GET', '/api/backup')).status).toBe(403);
+  });
+
+  it('rejects invalid base64 and an archive larger than 10 MB decoded', async () => {
+    const invalid = await api('POST', roomPath('/api/backup'), { name: 'x', bytesBase64: '!!!' });
+    expect(invalid.status).toBe(400);
+    expect(invalid.json).toEqual({ ok: false, error: 'Некорректный архив' });
+
+    const big = Buffer.alloc(10 * 1024 * 1024 + 1);
+    const decoded = await api('POST', roomPath('/api/backup'), {
+      name: 'big',
+      bytesBase64: big.toString('base64'),
+    });
+    expect(decoded.status).toBe(400);
+    expect(decoded.json).toEqual({ ok: false, error: 'Некорректный архив' });
+
+    // A body above the 15 MB read limit is rejected before parsing.
+    const huge = Buffer.alloc(12 * 1024 * 1024);
+    const oversize = await api('POST', roomPath('/api/backup'), {
+      name: 'huge',
+      bytesBase64: huge.toString('base64'),
+    });
+    expect(oversize.status).toBe(413);
+    expect(oversize.json).toEqual({ ok: false, error: 'Слишком большой запрос' });
+  });
+
+  it('imports an archive, replaces the previous one and acks it', async () => {
+    const first = zipBytes('restore-1');
+    const put1 = await raw('POST', roomPath('/api/import?name=restore-1.zip'), {
+      headers: { 'Content-Type': 'application/zip' },
+      body: first,
+    });
+    let json1: Record<string, unknown> = {};
+    try {
+      json1 = JSON.parse(put1.body.toString('utf8')) as Record<string, unknown>;
+    } catch {
+      /* not JSON */
+    }
+    expect(put1.status).toBe(200);
+    expect(json1.ok).toBe(true);
+    const id1 = json1.id as string;
+
+    const pending = await api('GET', roomPath('/api/pending-import'));
+    expect(pending.status).toBe(200);
+    expect(pending.json.item).toEqual({
+      id: id1,
+      name: 'restore-1.zip',
+      bytesBase64: first.toString('base64'),
+    });
+
+    // A newer upload replaces the previous one.
+    const second = zipBytes('restore-2');
+    const put2 = await raw('POST', roomPath('/api/import?name=restore-2.zip'), {
+      headers: { 'Content-Type': 'application/zip' },
+      body: second,
+    });
+    let json2: Record<string, unknown> = {};
+    try {
+      json2 = JSON.parse(put2.body.toString('utf8')) as Record<string, unknown>;
+    } catch {
+      /* not JSON */
+    }
+    expect(put2.status).toBe(200);
+    expect(json2.ok).toBe(true);
+    expect(json2.id).not.toBe(id1);
+
+    const after = await api('GET', roomPath('/api/pending-import'));
+    expect((after.json.item as { id: string }).id).toBe(json2.id);
+
+    const ack = await api('POST', roomPath('/api/ack-import'), {});
+    expect(ack.status).toBe(200);
+    expect(ack.json).toEqual({ ok: true });
+    expect((await api('GET', roomPath('/api/pending-import'))).json.item).toBeNull();
+  });
+
+  it('rejects a non-zip import and an import over 10 MB', async () => {
+    const notZip = await raw('POST', roomPath('/api/import'), {
+      headers: { 'Content-Type': 'application/zip' },
+      body: Buffer.from('plain text'),
+    });
+    let json: Record<string, unknown> = {};
+    try {
+      json = JSON.parse(notZip.body.toString('utf8')) as Record<string, unknown>;
+    } catch {
+      /* not JSON */
+    }
+    expect(notZip.status).toBe(400);
+    expect(json).toEqual({ ok: false, error: 'Это не ZIP-архив' });
+
+    const big = Buffer.alloc(10 * 1024 * 1024 + 1);
+    Buffer.from([0x50, 0x4b, 0x03, 0x04]).copy(big);
+    const oversize = await raw('POST', roomPath('/api/import'), {
+      headers: { 'Content-Type': 'application/zip' },
+      body: big,
+    });
+    expect(oversize.status).toBe(413);
+  });
+});
+
+describe('phone service endpoints: legacy routes still work', () => {
+  it('accepts a playlist submission through the parameterised readBody', async () => {
+    const submit = await api('POST', roomPath('/api/submit'), {
+      url: 'http://example.test/list.m3u',
+      name: 'Из телефона',
+      type: 'auto',
+    });
+    expect(submit.status).toBe(200);
+    expect(submit.json).toEqual({ ok: true });
+
+    const pending = await api('GET', roomPath('/api/pending'));
+    const pendingItems = pending.json.items as Record<string, unknown>[];
+    expect(pendingItems).toHaveLength(1);
+    expect(pendingItems[0]).toMatchObject({
+      url: 'http://example.test/list.m3u',
+      name: 'Из телефона',
+      type: 'auto',
+    });
+
+    const ack = await api('POST', roomPath('/api/ack-pending'), {});
+    expect(ack.status).toBe(200);
+    expect((await api('GET', roomPath('/api/pending'))).json.items).toEqual([]);
+  });
+
+  it('accepts a source sync through the parameterised readBody', async () => {
+    const sync = await api('POST', roomPath('/api/sync'), {
+      sources: [
+        { id: 's1', name: 'Первый', type: 'm3u', url: 'http://example.test/a.m3u' },
+      ],
+    });
+    expect(sync.status).toBe(200);
+    expect(sync.json).toEqual({ ok: true });
+    const sources = await api('GET', roomPath('/api/sources'));
+    expect(sources.json.sources).toEqual([
+      { id: 's1', name: 'Первый', type: 'm3u', url: 'http://example.test/a.m3u', epgUrl: '', username: '', hasPassword: false },
+    ]);
+  });
+});
+
+describe('phone service endpoints: ads feed', () => {
+  const FEED = {
+    schema: 1,
+    updatedAt: 123,
+    defaults: { everyN: 4, label: { ru: 'Реклама', en: 'Ad' } },
+    ads: [{ id: 'a1', title: 'Промо', url: 'https://example.test/landing' }],
+  };
+
+  it('accepts a feed, serves it pending, and clears on ack', async () => {
+    expect((await api('GET', roomPath('/api/pending-ads'))).json.feed).toBeNull();
+
+    const put = await api('POST', roomPath('/api/ads-feed'), FEED);
+    expect(put.status).toBe(200);
+    expect(put.json).toEqual({ ok: true });
+
+    const pending = await api('GET', roomPath('/api/pending-ads'));
+    expect(pending.status).toBe(200);
+    expect(pending.json.feed).toMatchObject({ schema: 1, ads: [{ id: 'a1', title: 'Промо' }] });
+
+    const ack = await api('POST', roomPath('/api/ack-ads'), {});
+    expect(ack.status).toBe(200);
+    expect((await api('GET', roomPath('/api/pending-ads'))).json.feed).toBeNull();
+  });
+
+  it('rejects a malformed feed and requires the room token', async () => {
+    const bad = await api('POST', roomPath('/api/ads-feed'), { schema: 2, ads: [] });
+    expect(bad.status).toBe(400);
+    expect(bad.json.ok).toBe(false);
+
+    const noRoom = await api('POST', '/api/ads-feed', FEED);
+    expect(noRoom.status).toBe(403);
+
+    const wrongMethod = await api('GET', roomPath('/api/ads-feed'));
+    expect(wrongMethod.status).toBe(405);
+  });
+});
+
+describe('phone service endpoints: generic node engine host', () => {
+  const code = (body: string) => Buffer.from(body, 'utf8').toString('base64');
+
+  const OBJECT_ENGINE = code(
+    [
+      'module.exports = {',
+      '  handler: function (req, res) {',
+      '    var url = require("url");',
+      '    var parsed = url.parse(req.url, true);',
+      '    if (parsed.pathname === "/torrent/echo") {',
+      '      res.writeHead(200, { "Content-Type": "text/plain" });',
+      '      res.end("engine-ok");',
+      '      return;',
+      '    }',
+      '    if (parsed.pathname === "/torrent/write") { __spNode.storage.set("k", "v"); }',
+      '    if (parsed.pathname === "/torrent/boom") { throw new Error("boom"); }',
+      '    res.writeHead(200, { "Content-Type": "application/json" });',
+      '    res.end(JSON.stringify({ path: parsed.pathname, stored: __spNode.storage.get("k") || null }));',
+      '  },',
+      '  stop: function () { __spNode.storage.set("stopped", true); }',
+      '};',
+    ].join('\n'),
+  );
+
+  async function putModule(moduleId: string, files: Record<string, string>, mount = '/torrent') {
+    return api('POST', roomPath('/api/node-module'), { moduleId, entry: 'engine.js', mount, files });
+  }
+
+  it('uploads a module, starts the engine, serves its mount, and stops it', async () => {
+    const put = await putModule('sp.test.engine', { 'engine.js': OBJECT_ENGINE });
+    expect(put.status).toBe(200);
+    expect(put.json).toEqual({ ok: true, moduleId: 'sp.test.engine' });
+
+    const start = await api('POST', roomPath('/api/node-engine-start'), { moduleId: 'sp.test.engine' });
+    expect(start.status).toBe(200);
+    expect(start.json).toEqual({ ok: true, moduleId: 'sp.test.engine' });
+
+    const echo = await raw('GET', roomPath('/torrent/echo'));
+    expect(echo.status).toBe(200);
+    expect(echo.body.toString('utf8')).toBe('engine-ok');
+
+    // The engine receives raw requests and can use __spNode.storage.
+    await raw('GET', roomPath('/torrent/write'));
+    const read = await raw('GET', roomPath('/torrent/read'));
+    expect(read.status).toBe(200);
+    expect(JSON.parse(read.body.toString('utf8'))).toEqual({ path: '/torrent/read', stored: 'v' });
+
+    const stop = await api('POST', roomPath('/api/node-engine-stop'), { moduleId: 'sp.test.engine' });
+    expect(stop.status).toBe(200);
+    expect(stop.json).toEqual({ ok: true, stopped: true });
+
+    // The mount is dead after the stop: back to the service 404.
+    expect((await raw('GET', roomPath('/torrent/echo'))).status).toBe(404);
+  });
+
+  it('supports a function-style engine and replaces the previous one', async () => {
+    await putModule('sp.test.engine.fn', { 'engine.js': code('return function (req, res) { res.writeHead(200, {}); res.end("fn-ok"); };') });
+    expect((await api('POST', roomPath('/api/node-engine-start'), { moduleId: 'sp.test.engine.fn' })).status).toBe(200);
+    expect((await raw('GET', roomPath('/torrent/echo'))).body.toString('utf8')).toBe('fn-ok');
+
+    // Starting another module stops the first (single active engine).
+    await putModule('sp.test.engine.obj', { 'engine.js': OBJECT_ENGINE }, '/torrent');
+    expect((await api('POST', roomPath('/api/node-engine-start'), { moduleId: 'sp.test.engine.obj' })).status).toBe(200);
+    expect((await raw('GET', roomPath('/torrent/echo'))).body.toString('utf8')).toBe('engine-ok');
+    await api('POST', roomPath('/api/node-engine-stop'), {});
+  });
+
+  it('returns 500 when the handler throws, and the service stays alive', async () => {
+    await putModule('sp.test.engine.boom', { 'engine.js': OBJECT_ENGINE });
+    await api('POST', roomPath('/api/node-engine-start'), { moduleId: 'sp.test.engine.boom' });
+
+    const boom = await raw('GET', roomPath('/torrent/boom'));
+    expect(boom.status).toBe(500);
+    expect(JSON.parse(boom.body.toString('utf8'))).toEqual({ ok: false, error: 'Движок не обработал запрос' });
+
+    // Still answering: the exception did not take the service down.
+    expect((await raw('GET', roomPath('/torrent/echo'))).status).toBe(200);
+    await api('POST', roomPath('/api/node-engine-stop'), {});
+  });
+
+  it('reports compile errors with a 400 and does not start the engine', async () => {
+    await putModule('sp.test.engine.syntax', { 'engine.js': code('var = ;') });
+    const start = await api('POST', roomPath('/api/node-engine-start'), { moduleId: 'sp.test.engine.syntax' });
+    expect(start.status).toBe(400);
+    expect(start.json.ok).toBe(false);
+    expect(String(start.json.error)).toContain('Ошибка компиляции');
+  });
+
+  it('validates the node-module payload', async () => {
+    const cases: { payload: unknown; error: string }[] = [
+      { payload: { moduleId: 'BAD ID', entry: 'e.js', files: { 'e.js': code('x') } }, error: 'id' },
+      { payload: { moduleId: 'sp.test.bad', entry: 'e.js', files: { 'e.js': '!!!' } }, error: 'base64' },
+      { payload: { moduleId: 'sp.test.bad', entry: 'missing.js', files: { 'e.js': code('x') } }, error: 'entry' },
+      {
+        payload: {
+          moduleId: 'sp.test.bad',
+          entry: 'e.js',
+          files: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`f${i}.js`, code('x')])),
+        },
+        error: '20',
+      },
+      { payload: { moduleId: 'sp.test.bad', entry: 'e.js', files: { 'e.js': code('x') }, mount: 'no-slash' }, error: 'mount' },
+    ];
+    for (const { payload, error } of cases) {
+      const res = await api('POST', roomPath('/api/node-module'), payload);
+      expect(res.status).toBe(400);
+      expect(res.json.ok).toBe(false);
+      expect(String(res.json.error)).toContain(error);
+    }
+  });
+
+  it('refuses an unknown module start and requires room + POST', async () => {
+    const unknown = await api('POST', roomPath('/api/node-engine-start'), { moduleId: 'sp.test.ghost' });
+    expect(unknown.status).toBe(400);
+    expect(unknown.json.error).toContain('Модуль не загружен');
+
+    expect((await api('GET', roomPath('/api/node-engine-stop'))).status).toBe(405);
+    expect((await api('POST', '/api/node-module', { moduleId: 'sp.test.x', entry: 'e.js', files: { 'e.js': code('x') } })).status).toBe(403);
+    expect((await api('POST', '/api/node-engine-start', { moduleId: 'sp.test.x' })).status).toBe(403);
+  });
+});

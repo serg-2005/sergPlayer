@@ -1,0 +1,7 @@
+{
+  "name": "com.serg4.player.phone",
+  "version": "4.2.0",
+  "description": "sergPlayer phone playlist page",
+  "main": "phone-service.js",
+  "license": "UNLICENSED"
+}

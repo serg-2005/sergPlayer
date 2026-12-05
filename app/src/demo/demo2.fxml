@@ -1,0 +1,8 @@
+<fxml>
+  <page title="Демо: вторая страница">
+    <group name="Ещё контент">
+      <item title="PTS Shift" url="https://test-streams.mux.dev/pts_shift/master.m3u8" desc="Проверка вложенной страницы"/>
+      <item title="Назад в каталог" url="demo/demo.fxml" desc="Возврат на первую страницу"/>
+    </group>
+  </page>
+</fxml>

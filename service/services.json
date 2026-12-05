@@ -1,0 +1,10 @@
+{
+  "id": "com.serg4.player.phone",
+  "description": "sergPlayer phone page and module manager",
+  "services": [
+    {
+      "name": "com.serg4.player.phone",
+      "description": "Serves the phone page, receives playlists and module archives"
+    }
+  ]
+}

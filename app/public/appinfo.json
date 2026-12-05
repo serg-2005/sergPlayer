@@ -1,0 +1,16 @@
+{
+  "id": "com.serg4.player",
+  "version": "4.6.1",
+  "vendor": "aSerg",
+  "type": "web",
+  "main": "index.html",
+  "title": "sergPlayer",
+  "appDescription": "IPTV playlists, media catalogs and EPG player for TV",
+  "icon": "app-icon-film.png",
+  "largeIcon": "app-icon-film-large.png",
+  "extraLargeIcon": "app-icon-film-xl.png",
+  "supportGIP": true,
+  "uiRevision": 2,
+  "disableBackHistoryAPI": true,
+  "handlesRelaunch": true
+}

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<items>
+  <playlist_name>Пример: сериал с сезонами</playlist_name>
+
+  <!--
+    Необязательный блок для sergPlayer.
+    Другие FXML-плееры его игнорируют и показывают обычный список.
+  -->
+  <catalog_options>
+    <option type="sort" title="Сортировка" param="sort" value="popular">
+      <value key="popular">По популярности</value>
+      <value key="new">По дате выхода</value>
+      <value key="rating">По рейтингу</value>
+    </option>
+
+    <option type="search" title="Поиск" param="q" placeholder="Название серии" />
+
+    <option type="season" title="Сезон" param="season" value="1">
+      <value key="1">1 сезон</value>
+      <value key="2">2 сезон</value>
+      <value key="3">3 сезон</value>
+    </option>
+
+    <option type="select" title="Качество" param="quality" value="all">
+      <value key="all">Любое</value>
+      <value key="fhd">FHD</value>
+      <value key="hd">HD</value>
+    </option>
+  </catalog_options>
+
+  <channel>
+    <title>Серия 1</title>
+    <stream_url>https://cdn.example/series/s01e01.m3u8</stream_url>
+    <description>Пример серии первого сезона.</description>
+  </channel>
+
+  <!--
+    Старое оформление названия: цветная метка качества и год.
+    sergPlayer сохранит цвет, другие плееры покажут обычный текст.
+  -->
+  <channel>
+    <title><![CDATA[Серия 2 <font color="gold">4K</font> <font color="silver">(2024)</font>]]></title>
+    <stream_url>https://cdn.example/series/s01e02.m3u8</stream_url>
+    <description><![CDATA[Пример второй серии с <b>оформленным</b> названием.]]></description>
+  </channel>
+</items>

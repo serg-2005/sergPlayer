@@ -1,0 +1,142 @@
+import type { JSX } from 'preact';
+import { useEffect } from 'preact/hooks';
+import { History, Trash2 } from 'lucide-preact';
+import type { MediaItem } from '../../data/models';
+import { clearHistory, history, removeHistory } from '../../store/history';
+import { findItem } from '../../store/data';
+import { getSource } from '../../store/sources';
+import { openDialog, toast } from '../../store/ui';
+import { focusedElement, setActiveScope } from '../../core/focus';
+import { pushKeyHandler } from '../../core/input';
+import { t } from '../../core/i18n';
+import { EmptyState, ListRow, ScreenHeader, SectionHead } from '../components/common';
+import { playSingle } from '../navigation';
+
+function asItem(entry: (typeof history.value)[number]): MediaItem {
+  return {
+    id: entry.itemId,
+    name: entry.name,
+    url: entry.url,
+    logo: entry.logo,
+    group: entry.group,
+    kind: entry.kind,
+  };
+}
+
+export function HistoryScreen(): JSX.Element {
+  const entries = history.value;
+
+  const play = (index: number): void => {
+    const entry = entries[index];
+    if (!entry) return;
+    const source = getSource(entry.sourceId);
+    playSingle(
+      findItem(entry.sourceId, entry.itemId) || asItem(entry),
+      entry.sourceId,
+      source?.name || t('nav.history'),
+      entry.position,
+    );
+  };
+
+  const askClear = (): void => {
+    openDialog({
+      kind: 'confirm',
+      title: t('history.clear'),
+      text: t('history.clearConfirm'),
+      danger: true,
+      confirmLabel: t('common.delete'),
+      onConfirm: () => {
+        clearHistory();
+        toast(t('toast.historyCleared'), 'info');
+      },
+    });
+  };
+
+  useEffect(() => {
+    if (entries.length) return;
+    requestAnimationFrame(() => {
+      if (!focusedElement()) setActiveScope('rail');
+    });
+  }, [entries.length]);
+
+  useEffect(() => {
+    const remove = pushKeyHandler((command) => {
+      if (!['menu', 'info'].includes(command)) return false;
+      const focused = focusedElement();
+      const key = focused?.closest<HTMLElement>('[data-item-id]')?.getAttribute('data-item-id');
+      const entry = history.value.find((item) => item.key === key);
+      if (!entry) return false;
+      openDialog({
+        kind: 'select',
+        title: entry.name,
+        options: [
+          { value: 'play', label: t('home.watch') },
+          { value: 'remove', label: t('common.delete') },
+          { value: 'info', label: t('player.info') },
+        ],
+        onSelect: (value) => {
+          if (value === 'remove') {
+            removeHistory(entry.key);
+            toast(t('common.delete'), 'info', 1500);
+          } else if (value === 'play') {
+            const source = getSource(entry.sourceId);
+            playSingle(asItem(entry), entry.sourceId, source?.name || t('nav.history'), entry.position);
+          } else {
+            openDialog({
+              kind: 'info',
+              title: entry.name,
+              text: [entry.group, entry.url].filter(Boolean).join('\n'),
+            });
+          }
+        },
+      });
+      return true;
+    });
+    return remove;
+  }, []);
+
+  return (
+    <div class="screen">
+      <ScreenHeader
+        title={t('history.title')}
+        subtitle={t('history.subtitle')}
+        actions={
+          entries.length ? (
+            <button class="btn danger" data-focusable onClick={askClear}>
+              <Trash2 size={19} /> {t('history.clear')}
+            </button>
+          ) : null
+        }
+      />
+
+      {entries.length === 0 ? (
+        <EmptyState icon={History} title={t('history.empty')} text={t('history.emptyText')} />
+      ) : (
+        <div class="list">
+          <SectionHead title={t('history.title')} more={`${entries.length}`} />
+          {entries.map((entry) => {
+            const source = getSource(entry.sourceId);
+            const progress = entry.duration > 0 ? Math.round((entry.position / entry.duration) * 100) : 0;
+            return (
+              <ListRow
+                key={entry.key}
+                dataId={entry.key}
+                icon={History}
+                title={entry.name}
+                subtitle={`${source?.name || t('nav.history')} · ${new Date(entry.updatedAt).toLocaleString(undefined, {
+                  day: '2-digit',
+                  month: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}`}
+                value={progress > 0 ? `${progress}%` : entry.kind === 'live' ? t('common.live') : ''}
+                chevron
+                onClick={() => play(entries.indexOf(entry))}
+              />
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

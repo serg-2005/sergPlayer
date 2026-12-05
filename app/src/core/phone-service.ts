@@ -1,0 +1,777 @@
+import type { SourceConfig } from '../data/models';
+import { fetchText } from '../data/fetch';
+import type {
+  ModuleActionItem,
+  ModuleInfo,
+  ModuleUploadItem,
+  PhonePlaylist,
+  PhoneServerInfo,
+} from './phone-add';
+import { normalisePhoneItem, phoneBackupUrl } from './phone-add';
+
+export { phoneBackupUrl };
+
+const SERVICE = 'luna://com.serg4.player.phone';
+
+interface WebOSHost {
+  webOS?: {
+    service?: {
+      request: (
+        service: string,
+        options: {
+          method: string;
+          parameters: Record<string, unknown>;
+          onSuccess: (result: unknown) => void;
+          onFailure: (error: unknown) => void;
+        },
+      ) => void;
+    };
+  };
+  PalmServiceBridge?: new () => {
+    call: (uri: string, params: string) => void;
+    onservicecallback: ((response: string) => void) | null;
+  };
+}
+
+interface ServiceReply {
+  ok: boolean;
+  data?: Record<string, unknown>;
+  error?: string;
+}
+
+function host(): WebOSHost {
+  return window as unknown as WebOSHost;
+}
+
+export function phoneServiceSupported(): boolean {
+  const current = host();
+  return !!(current.webOS?.service?.request || current.PalmServiceBridge);
+}
+
+function errorText(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const value = error as { errorText?: string; errorCode?: number; errorMessage?: string };
+    if (value.errorText) return value.errorText;
+    if (value.errorMessage) return value.errorMessage;
+    if (value.errorCode != null) return `Ошибка сервиса ${value.errorCode}`;
+  }
+  return typeof error === 'string' ? error : 'Сервис телефона недоступен';
+}
+
+function request(method: string, parameters: Record<string, unknown>): Promise<ServiceReply> {
+  const current = host();
+  if (current.webOS?.service?.request) {
+    return new Promise((resolve) => {
+      try {
+        current.webOS!.service!.request(SERVICE, {
+          method,
+          parameters,
+          onSuccess: (result) => resolve({ ok: true, data: (result || {}) as Record<string, unknown> }),
+          onFailure: (error) => resolve({ ok: false, error: errorText(error) }),
+        });
+      } catch (error) {
+        resolve({ ok: false, error: errorText(error) });
+      }
+    });
+  }
+  if (current.PalmServiceBridge) {
+    return new Promise((resolve) => {
+      const bridge = new current.PalmServiceBridge!();
+      const timer = setTimeout(() => resolve({ ok: false, error: 'Сервис телефона не ответил' }), 8000);
+      bridge.onservicecallback = (response) => {
+        clearTimeout(timer);
+        try {
+          const parsed = JSON.parse(response) as Record<string, unknown>;
+          if (parsed.returnValue === false || parsed.errorCode) {
+            resolve({ ok: false, error: errorText(parsed) });
+          } else {
+            resolve({ ok: true, data: parsed });
+          }
+        } catch {
+          resolve({ ok: false, error: response || 'Ошибка сервиса телефона' });
+        }
+      };
+      try {
+        bridge.call(`${SERVICE}/${method}`, JSON.stringify(parameters));
+      } catch (error) {
+        clearTimeout(timer);
+        resolve({ ok: false, error: errorText(error) });
+      }
+    });
+  }
+  return Promise.resolve({ ok: false, error: 'Добавление с телефона доступно только на телевизоре webOS' });
+}
+
+export interface PhoneSourceSummary {
+  id: string;
+  name: string;
+  type: string;
+  url: string;
+  epgUrl?: string;
+  username?: string;
+  hasPassword?: boolean;
+}
+
+export interface PhoneAction {
+  id: string;
+  action: 'update' | 'delete';
+  source: PhoneSourceSummary & { password?: string };
+}
+
+function summary(source: SourceConfig): PhoneSourceSummary {
+  return {
+    id: source.id,
+    name: source.name,
+    type: source.type,
+    url: source.url,
+    epgUrl: source.epgUrl || '',
+    username: source.username || '',
+    hasPassword: !!source.password,
+  };
+}
+
+async function httpJson(
+  info: PhoneServerInfo,
+  token: string,
+  path: string,
+  init?: RequestInit,
+): Promise<Record<string, unknown>> {
+  const hosts: string[] = [];
+  for (const host of ['127.0.0.1', ...info.ips]) {
+    if (host && !hosts.includes(host)) hosts.push(host);
+  }
+  let lastError: unknown = new Error('Сервер телефона недоступен');
+  for (const host of hosts) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2500);
+    try {
+      const separator = path.includes('?') ? '&' : '?';
+      const response = await fetch(`http://${host}:${info.port}${path}${separator}room=${encodeURIComponent(token)}`, {
+        cache: 'no-store',
+        credentials: 'omit',
+        ...init,
+        signal: controller.signal,
+      });
+      const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok || body.ok !== true) throw new Error(String(body.error || `HTTP ${response.status}`));
+      return body;
+    } catch (error) {
+      lastError = error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Сервер телефона недоступен');
+}
+
+/** Sends the current source list to the phone page. */
+export async function syncPhoneSources(
+  info: PhoneServerInfo,
+  token: string,
+  list: SourceConfig[],
+): Promise<void> {
+  const sources = list.map(summary);
+  try {
+    await httpJson(info, token, '/api/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sources }),
+    });
+  } catch {
+    await request('sync', { token, sources });
+  }
+}
+
+function normaliseAction(raw: unknown): PhoneAction | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const id = typeof value.id === 'string' ? value.id : '';
+  const action = value.action === 'delete' ? 'delete' : value.action === 'update' ? 'update' : null;
+  const source = value.source && typeof value.source === 'object' ? (value.source as Record<string, unknown>) : null;
+  if (!id || !action || !source) return null;
+  const sourceId = typeof source.id === 'string' ? source.id : '';
+  if (!sourceId) return null;
+  if (action === 'delete') {
+    return { id, action, source: { id: sourceId, name: '', type: 'auto', url: '' } };
+  }
+  const name = typeof source.name === 'string' ? source.name.trim() : '';
+  const url = typeof source.url === 'string' ? source.url.trim() : '';
+  if (!name || !url) return null;
+  return {
+    id,
+    action,
+    source: {
+      id: sourceId,
+      name: name.slice(0, 120),
+      type: typeof source.type === 'string' ? source.type : 'auto',
+      url: url.slice(0, 4096),
+      epgUrl: typeof source.epgUrl === 'string' ? source.epgUrl : '',
+      username: typeof source.username === 'string' ? source.username : '',
+      password: typeof source.password === 'string' ? source.password : '',
+    },
+  };
+}
+
+function normaliseActions(items: unknown[]): PhoneAction[] {
+  return items.map(normaliseAction).filter((item): item is PhoneAction => item !== null);
+}
+
+/** Takes the search query typed on the phone page ('' when none is pending). */
+export async function takePhoneSearch(info: PhoneServerInfo, token: string): Promise<string> {
+  try {
+    const body = (await httpJson(info, token, '/api/search-take')) as { query?: unknown };
+    return typeof body.query === 'string' ? body.query : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Returns pending edit/delete commands submitted by the phone page. */
+export async function fetchPhoneActions(info: PhoneServerInfo, token: string): Promise<PhoneAction[]> {
+  try {
+    const body = await httpJson(info, token, '/api/actions');
+    return normaliseActions(Array.isArray(body.items) ? body.items : []);
+  } catch {
+    const reply = await request('actions', { token });
+    if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+    const data = reply.data || {};
+    if (data.returnValue === false) throw new Error(errorText(data));
+    return normaliseActions(Array.isArray(data.items) ? data.items : []);
+  }
+}
+
+/** Acknowledges processed commands so the phone page does not repeat them. */
+export async function ackPhoneActions(info: PhoneServerInfo, token: string, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  try {
+    await httpJson(info, token, '/api/ack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+  } catch {
+    await request('ackActions', { token, ids });
+  }
+}
+
+export async function ackPhonePending(info: PhoneServerInfo, token: string): Promise<void> {
+  try {
+    await httpJson(info, token, '/api/ack-pending', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  } catch {
+    await request('ackPending', { token });
+  }
+}
+
+/* ── modules & backup (F2) ──────────────────────────────────────────────── */
+
+function normaliseUploadItem(raw: unknown): ModuleUploadItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const id = typeof value.id === 'string' ? value.id : '';
+  const name = typeof value.name === 'string' ? value.name : '';
+  const bytesBase64 = typeof value.bytesBase64 === 'string' ? value.bytesBase64 : '';
+  if (!id || !bytesBase64) return null;
+  return { id, name, bytesBase64 };
+}
+
+function normaliseUploadItems(items: unknown[]): ModuleUploadItem[] {
+  return items.map(normaliseUploadItem).filter((item): item is ModuleUploadItem => item !== null);
+}
+
+function normaliseModuleAction(raw: unknown): ModuleActionItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const id = typeof value.id === 'string' ? value.id : '';
+  const moduleId = typeof value.moduleId === 'string' ? value.moduleId : '';
+  const action =
+    value.action === 'enable' || value.action === 'disable' || value.action === 'delete'
+      ? value.action
+      : null;
+  if (!id || !moduleId || !action) return null;
+  return { id, moduleId, action };
+}
+
+function normaliseModuleActions(items: unknown[]): ModuleActionItem[] {
+  return items.map(normaliseModuleAction).filter((item): item is ModuleActionItem => item !== null);
+}
+
+/** Pushes the installed-module list to the phone page. */
+export async function syncPhoneModules(
+  info: PhoneServerInfo,
+  token: string,
+  modules: ModuleInfo[],
+): Promise<void> {
+  try {
+    await httpJson(info, token, '/api/modules-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modules }),
+    });
+  } catch {
+    await request('syncModules', { token, modules });
+  }
+}
+
+async function pendingModulesViaHttp(info: PhoneServerInfo, token: string): Promise<ModuleUploadItem[]> {
+  const hosts: string[] = [];
+  for (const host of ['127.0.0.1', ...info.ips]) {
+    if (host && !hosts.includes(host)) hosts.push(host);
+  }
+  let lastError: unknown = new Error('Сервер телефона недоступен');
+  for (const host of hosts) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2000);
+    try {
+      const url = `http://${host}:${info.port}/api/pending-modules?room=${encodeURIComponent(token)}&_=${Date.now()}`;
+      const response = await fetch(url, {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`Сервер телефона ответил HTTP ${response.status}`);
+      const body = (await response.json()) as { ok?: boolean; items?: unknown[]; error?: string };
+      if (!body || body.ok !== true) throw new Error(body?.error || 'Сервер телефона вернул ошибку');
+      return normaliseUploadItems(Array.isArray(body.items) ? body.items : []);
+    } catch (error) {
+      lastError = error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Сервер телефона недоступен');
+}
+
+async function pendingModulesViaLuna(token: string): Promise<ModuleUploadItem[]> {
+  const reply = await request('pendingModules', { token });
+  if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+  const data = reply.data || {};
+  if (data.returnValue === false) throw new Error(errorText(data));
+  return normaliseUploadItems(Array.isArray(data.items) ? data.items : []);
+}
+
+/**
+ * Returns module zips uploaded from the phone. Both transports run in
+ * parallel (as with playlists) and results are deduplicated by id.
+ */
+export async function pendingPhoneModules(
+  info: PhoneServerInfo,
+  token: string,
+): Promise<ModuleUploadItem[]> {
+  const [http, luna] = await Promise.all([
+    pendingModulesViaHttp(info, token).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+    pendingModulesViaLuna(token).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+  ]);
+  if (!http.ok && !luna.ok) {
+    throw http.error instanceof Error ? http.error : new Error('Сервер телефона недоступен');
+  }
+  const seen = new Set<string>();
+  const items: ModuleUploadItem[] = [];
+  for (const result of [http, luna]) {
+    if (!result.ok) continue;
+    for (const item of result.value) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push(item);
+    }
+  }
+  return items;
+}
+
+/** Acknowledges processed module uploads so the phone page does not repeat them. */
+export async function ackPhoneModules(info: PhoneServerInfo, token: string, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  try {
+    await httpJson(info, token, '/api/ack-modules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+  } catch {
+    await request('ackModules', { token, ids });
+  }
+}
+
+/** Returns pending module commands (enable/disable/delete) from the phone page. */
+export async function fetchPhoneModuleActions(
+  info: PhoneServerInfo,
+  token: string,
+): Promise<ModuleActionItem[]> {
+  try {
+    const body = await httpJson(info, token, '/api/module-actions');
+    return normaliseModuleActions(Array.isArray(body.items) ? body.items : []);
+  } catch {
+    const reply = await request('moduleActions', { token });
+    if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+    const data = reply.data || {};
+    if (data.returnValue === false) throw new Error(errorText(data));
+    return normaliseModuleActions(Array.isArray(data.items) ? data.items : []);
+  }
+}
+
+/** Acknowledges processed module commands. */
+export async function ackPhoneModuleActions(
+  info: PhoneServerInfo,
+  token: string,
+  ids: string[],
+): Promise<void> {
+  if (!ids.length) return;
+  try {
+    await httpJson(info, token, '/api/ack-module-actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+  } catch {
+    await request('ackModuleActions', { token, ids });
+  }
+}
+
+/** Uploads the app backup archive (base64) to the phone service. */
+export async function putPhoneBackup(
+  info: PhoneServerInfo,
+  token: string,
+  id: string,
+  name: string,
+  bytesBase64: string,
+): Promise<void> {
+  try {
+    await httpJson(info, token, '/api/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, name, bytesBase64 }),
+    });
+  } catch {
+    await request('putBackup', { token, id, name, bytesBase64 });
+  }
+}
+
+async function pendingImportViaHttp(
+  info: PhoneServerInfo,
+  token: string,
+): Promise<ModuleUploadItem | null> {
+  const body = await httpJson(info, token, '/api/pending-import');
+  return normaliseUploadItem(body.item);
+}
+
+async function pendingImportViaLuna(token: string): Promise<ModuleUploadItem | null> {
+  const reply = await request('pendingImport', { token });
+  if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+  const data = reply.data || {};
+  if (data.returnValue === false) throw new Error(errorText(data));
+  return normaliseUploadItem(data.item);
+}
+
+/**
+ * Returns the backup archive uploaded from the phone for restore, or null.
+ * HTTP is preferred; when both transports answer, a non-null item wins.
+ */
+export async function pendingPhoneImport(
+  info: PhoneServerInfo,
+  token: string,
+): Promise<ModuleUploadItem | null> {
+  const [http, luna] = await Promise.all([
+    pendingImportViaHttp(info, token).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+    pendingImportViaLuna(token).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+  ]);
+  if (!http.ok && !luna.ok) {
+    throw http.error instanceof Error ? http.error : new Error('Сервер телефона недоступен');
+  }
+  for (const result of [http, luna]) {
+    if (result.ok && result.value) return result.value;
+  }
+  return null;
+}
+
+/** Confirms the uploaded backup archive was consumed. */
+export async function ackPhoneImport(info: PhoneServerInfo, token: string): Promise<void> {
+  try {
+    await httpJson(info, token, '/api/ack-import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  } catch {
+    await request('ackImport', { token });
+  }
+}
+
+/* ── ads feed (dashboard → phone service → TV) ──────────────────────────── */
+
+async function pendingAdsViaHttp(info: PhoneServerInfo, token: string): Promise<unknown | null> {
+  const body = await httpJson(info, token, '/api/pending-ads');
+  return body.feed ?? null;
+}
+
+async function pendingAdsViaLuna(token: string): Promise<unknown | null> {
+  const reply = await request('pendingAds', { token });
+  if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+  const data = reply.data || {};
+  if (data.returnValue === false) throw new Error(errorText(data));
+  return data.feed ?? null;
+}
+
+/**
+ * Returns the raw ads feed pushed from the dashboard, or null. Validation is
+ * left to the caller (validateAdsFeed). HTTP is preferred; a non-null result
+ * from either transport wins, mirroring pendingPhoneImport.
+ */
+export async function pendingPhoneAds(info: PhoneServerInfo, token: string): Promise<unknown | null> {
+  const [http, luna] = await Promise.all([
+    pendingAdsViaHttp(info, token).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+    pendingAdsViaLuna(token).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+  ]);
+  if (!http.ok && !luna.ok) {
+    throw http.error instanceof Error ? http.error : new Error('Сервер телефона недоступен');
+  }
+  for (const result of [http, luna]) {
+    if (result.ok && result.value != null) return result.value;
+  }
+  return null;
+}
+
+/** Confirms the ads feed was consumed so the dashboard push is not repeated. */
+export async function ackPhoneAds(info: PhoneServerInfo, token: string): Promise<void> {
+  try {
+    await httpJson(info, token, '/api/ack-ads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  } catch {
+    await request('ackAds', { token });
+  }
+}
+
+/**
+ * Pushes the proxy whitelist (union of installed modules' `proxyHosts`) to the
+ * phone service. The service only fetches URLs whose host is on this list, so
+ * an empty list disables the proxy entirely. Off webOS (or when Luna is
+ * unavailable) the call is silently ignored — the proxy cannot be used anyway.
+ */
+/** Starts or stops the TV-side diagnostic sampler (Settings toggle). */
+export async function setDiagLog(on: boolean): Promise<void> {
+  if (!phoneServiceSupported()) return;
+  await request('diag', { on });
+}
+
+export async function setPhoneProxyHosts(hosts: string[]): Promise<void> {
+  if (!phoneServiceSupported()) return;
+  const clean = Array.from(
+    new Set(
+      (Array.isArray(hosts) ? hosts : [])
+        .map((host) => String(host).trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+  await request('setProxyHosts', { hosts: clean });
+}
+
+/** Starts the TV-side HTTP server and returns the QR connection details. */
+export async function startPhoneServer(): Promise<PhoneServerInfo> {
+  const reply = await request('start', {});
+  if (!reply.ok) throw new Error(reply.error || 'Не удалось запустить сервер телефона');
+  const data = reply.data || {};
+  if (data.returnValue === false) throw new Error(errorText(data));
+  const port = Number(data.port);
+  const token = typeof data.token === 'string' ? data.token : '';
+  const ips = Array.isArray(data.ips) ? data.ips.filter((ip): ip is string => typeof ip === 'string') : [];
+  if (!Number.isFinite(port) || port <= 0 || !token) {
+    throw new Error('Сервер телефона вернул некорректные данные');
+  }
+  const info = { port, token, ips };
+  // Right after the server comes up, push the current module proxy whitelist.
+  // Deferred import: core must not depend statically on the module system.
+  try {
+    const { collectProxyHosts } = await import('../modules/registry');
+    await setPhoneProxyHosts(collectProxyHosts());
+  } catch {
+    /* module system unavailable — the whitelist stays as the service has it */
+  }
+  return info;
+}
+
+/**
+ * Fetches text through the webOS service over Luna. Used as the fallback
+ * transport of the local proxy, because Luna works even on firmware where the
+ * webview cannot open a loopback/LAN HTTP connection to its own service.
+ */
+export async function fetchPhoneServiceText(url: string, info?: PhoneServerInfo): Promise<string> {
+  const server = info || (await startPhoneServer());
+  const reply = await request('fetch', { token: server.token, url });
+  if (!reply.ok) throw new Error(reply.error || 'Локальный прокси не ответил');
+  const data = reply.data || {};
+  if (data.returnValue === false) throw new Error(errorText(data));
+  const body = typeof data.body === 'string' ? data.body : '';
+  if (!body) throw new Error('Локальный прокси вернул пустой ответ');
+  return body;
+}
+
+/**
+ * Fetches a whitelisted URL through the local phone service, HTTP endpoint
+ * first (`/api/fetch`, proven by the phone page) with a Luna `fetch` fallback.
+ * This is the implementation behind `SpApi.http.fetchProxied`.
+ */
+export async function fetchProxiedText(
+  url: string,
+  info?: PhoneServerInfo,
+  headers?: Record<string, string>,
+  post?: { body: string },
+  withCookies?: boolean,
+): Promise<string> {
+  const server = info || (await startPhoneServer());
+  const hosts = Array.from(new Set(['127.0.0.1', ...server.ips])).slice(0, 5);
+  let lastError: unknown = new Error('Локальный прокси не ответил');
+  for (const host of hosts) {
+    try {
+      const base = `http://${host}:${server.port}`;
+      // Some TV firmwares cannot reach 127.0.0.1 from the webview; the phone
+      // page already proves the service on the TV's own LAN address.
+      await fetchText(`${base}/api/ping`, {
+        identity: false,
+        timeoutMs: 1800,
+        maxBytes: 4096,
+      });
+      return await fetchText(
+        `${base}/api/fetch?url=${encodeURIComponent(url)}&room=${encodeURIComponent(server.token)}${
+          headers && Object.keys(headers).length ? `&headers=${encodeURIComponent(JSON.stringify(headers))}` : ''
+        }${post ? `&method=POST&body=${encodeURIComponent(post.body)}` : ''}${withCookies ? '&cookies=1' : ''}`,
+        {
+          identity: false,
+          timeoutMs: 20_000,
+          maxBytes: 8 * 1024 * 1024,
+          headers: {
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8',
+          },
+        },
+      );
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  try {
+    const body = await fetchPhoneServiceText(url, server);
+    if (body) return body;
+  } catch (error) {
+    lastError = error;
+  }
+  throw lastError instanceof Error ? lastError : new Error('Локальный прокси не ответил');
+}
+
+/** Reads and clears playlists submitted by the phone. */
+function normaliseItems(items: unknown[], fallbackName: string): PhonePlaylist[] {
+  return items
+    .map((item) => normalisePhoneItem(item, fallbackName))
+    .filter((item): item is PhonePlaylist => item !== null);
+}
+
+/**
+ * The phone page and the app both talk to the same tiny HTTP server. Preferred
+ * transport is loopback HTTP: it is proven by the phone page and avoids any
+ * differences in Luna request payload handling on older webOS builds.
+ */
+async function pendingViaHttp(
+  info: PhoneServerInfo,
+  token: string,
+  fallbackName: string,
+): Promise<PhonePlaylist[]> {
+  const hosts: string[] = [];
+  for (const host of ['127.0.0.1', ...info.ips]) {
+    if (host && !hosts.includes(host)) hosts.push(host);
+  }
+  let lastError: unknown = new Error('Сервер телефона недоступен');
+  for (const host of hosts) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2000);
+    try {
+      const url = `http://${host}:${info.port}/api/pending?room=${encodeURIComponent(token)}&_=${Date.now()}`;
+      const response = await fetch(url, {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`Сервер телефона ответил HTTP ${response.status}`);
+      const body = (await response.json()) as { ok?: boolean; items?: unknown[]; error?: string };
+      if (!body || body.ok !== true) throw new Error(body?.error || 'Сервер телефона вернул ошибку');
+      return normaliseItems(Array.isArray(body.items) ? body.items : [], fallbackName);
+    } catch (error) {
+      lastError = error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Сервер телефона недоступен');
+}
+
+async function pendingViaLuna(token: string, fallbackName: string): Promise<PhonePlaylist[]> {
+  const reply = await request('pending', { token });
+  if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+  const data = reply.data || {};
+  if (data.returnValue === false) throw new Error(errorText(data));
+  return normaliseItems(Array.isArray(data.items) ? data.items : [], fallbackName);
+}
+
+/**
+ * Polls both transports. HTTP is the proven path used by the phone page; the
+ * Luna call doubles as a keepalive (HTTP requests alone do not reset the webOS
+ * service activity timer) and as a fallback when loopback is blocked.
+ */
+export async function pendingPhonePlaylists(
+  info: PhoneServerInfo,
+  token: string,
+  fallbackName: string,
+): Promise<PhonePlaylist[]> {
+  const [http, luna] = await Promise.all([
+    pendingViaHttp(info, token, fallbackName).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+    pendingViaLuna(token, fallbackName).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+  ]);
+  if (!http.ok && !luna.ok) {
+    throw http.error instanceof Error ? http.error : new Error('Сервер телефона недоступен');
+  }
+  const seen = new Set<string>();
+  const items: PhonePlaylist[] = [];
+  for (const result of [http, luna]) {
+    if (!result.ok) continue;
+    for (const item of result.value) {
+      if (seen.has(item.url)) continue;
+      seen.add(item.url);
+      items.push(item);
+    }
+  }
+  return items;
+}
+
+export async function stopPhoneServer(token: string): Promise<void> {
+  if (!token) return;
+  await request('stop', { token });
+}

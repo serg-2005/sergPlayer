@@ -1,0 +1,1032 @@
+import type { ComponentChildren, JSX } from 'preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { Check, ChevronRight, Send, Smartphone } from 'lucide-preact';
+import type { SourceConfig, SourceType } from '../../data/models';
+import { activeScopeId, focusFirst, setActiveScope, type ScopeId } from '../../core/focus';
+import { t, lang, localizeText } from '../../core/i18n';
+import { pushKeyHandler } from '../../core/input';
+import { openDialog, closeDialog, dialogStack, type DialogRequest, type SelectOption } from '../../store/ui';
+import { phoneSearchRequest } from '../../store/search';
+import { navigate } from '../../core/router';
+import { addSource, removeSource, sources, updateSource } from '../../store/sources';
+import { effectiveUserAgent, resolveProvider } from '../../core/identity';
+import { settings, updateSettings } from '../../core/settings';
+import { forgetSourceRuntime, ensurePlaylist } from '../../store/data';
+import { deletePlaylistCache } from '../../data/cache';
+import { toast } from '../../store/ui';
+import { loadSourceConfig } from '../../data/source-loader';
+import { describeFetchError } from '../../data/fetch';
+import { phonePageUrl, phonePlaylistName, type PhoneServerInfo } from '../../core/phone-add';
+import { activePhoneServer } from '../../core/phone-active';
+import { createHostDeps, isPhoneKeepAlive } from '../../modules/deps';
+import { installModuleZip, setModuleEnabled, uninstallModule } from '../../modules/installer';
+import { engines, findEngine, moduleRecords } from '../../modules/registry';
+import {
+  ackPhoneActions,
+  ackPhoneAds,
+  ackPhoneModuleActions,
+  ackPhoneModules,
+  ackPhonePending,
+  fetchPhoneActions,
+  takePhoneSearch,
+  fetchPhoneModuleActions,
+  pendingPhoneAds,
+  pendingPhoneModules,
+  pendingPhonePlaylists,
+  phoneServiceSupported,
+  startPhoneServer,
+  stopPhoneServer,
+  syncPhoneModules,
+  syncPhoneSources,
+} from '../../core/phone-service';
+import { validateAdsFeed } from '../../data/ads';
+import { setLocalAds } from '../../store/ads';
+import { QrCode } from './QrCode';
+import { Spinner } from './common';
+import { VirtualKeyboard } from './VirtualKeyboard';
+
+function DialogShell({
+  title,
+  wide,
+  children,
+  foot,
+}: {
+  title: string;
+  wide?: boolean;
+  children: ComponentChildren;
+  foot?: JSX.Element;
+}): JSX.Element {
+  return (
+    <div class={`dialog ${wide ? 'wide' : ''}`} role="dialog" aria-label={title}>
+      <div class="dialog-head">
+        <div class="dialog-title">{title}</div>
+      </div>
+      <div class="dialog-body">{children}</div>
+      {foot ? <div class="dialog-foot">{foot}</div> : null}
+    </div>
+  );
+}
+
+function ConfirmDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'confirm' }> }): JSX.Element {
+  return (
+    <DialogShell
+      title={dialog.title}
+      foot={
+        <>
+          <button class="btn" data-focusable data-autofocus onClick={() => closeDialog()}>
+            {dialog.cancelLabel || t('common.cancel')}
+          </button>
+          <button
+            class={`btn ${dialog.danger ? 'danger' : 'primary'}`}
+            data-focusable
+            onClick={() => {
+              closeDialog();
+              dialog.onConfirm();
+            }}
+          >
+            {dialog.confirmLabel || t('common.yes')}
+          </button>
+        </>
+      }
+    >
+      {dialog.text ? <div class="dialog-text" style={{ padding: 0 }}>{dialog.text}</div> : <span />}
+    </DialogShell>
+  );
+}
+
+function SelectDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'select' }> }): JSX.Element {
+  return (
+    <DialogShell
+      title={dialog.title}
+      foot={
+        <button class="btn" data-focusable onClick={() => closeDialog()}>
+          {t('common.cancel')}
+        </button>
+      }
+    >
+      {dialog.text ? <div class="dialog-text" style={{ padding: '0 0 0.8rem' }}>{dialog.text}</div> : null}
+      <div class="dialog-options">
+        {dialog.options.map((option: SelectOption) => {
+          const selected = option.value === dialog.value;
+          return (
+            <button
+              class="option-row"
+              data-focusable
+              data-autofocus={selected ? '' : undefined}
+              onClick={() => {
+                closeDialog();
+                // Let the focus restore from closeDialog run first; an option may
+                // open another dialog (source actions), and that dialog should
+                // remember the field/button underneath, not the closing row.
+                requestAnimationFrame(() => dialog.onSelect(option.value));
+              }}
+            >
+              <span class="list-main">
+                <span class="list-title">{option.label}</span>
+                {option.description ? <span class="list-sub">{option.description}</span> : null}
+              </span>
+              {selected ? (
+                <span class="option-check">
+                  <Check size={20} />
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    </DialogShell>
+  );
+}
+
+function InputDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'input' }> }): JSX.Element {
+  const [value, setValue] = useState(dialog.value);
+  const apply = (): void => {
+    dialog.onApply(value.trim());
+    closeDialog();
+  };
+  return (
+    <DialogShell
+      title={dialog.title}
+      wide
+      foot={
+        <>
+          <button class="btn" data-focusable onClick={() => closeDialog()}>
+            {t('common.cancel')}
+          </button>
+          <button class="btn primary" data-focusable onClick={apply}>
+            {t('common.ok')}
+          </button>
+        </>
+      }
+    >
+      <div class="dialog-label" style={{ marginBottom: '0.45rem' }}>{dialog.label || ''}</div>
+      {(dialog.native ?? settings.value.nativeKeyboard) ? (
+        <input
+          class="text-input"
+          data-autofocus
+          autofocus
+          type={dialog.password ? 'password' : 'text'}
+          value={value}
+          maxLength={dialog.maxLength}
+          placeholder={dialog.placeholder}
+          onInput={(event) => setValue((event.currentTarget as HTMLInputElement).value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') apply();
+          }}
+        />
+      ) : (
+        <VirtualKeyboard
+          value={value}
+          onChange={setValue}
+          onDone={apply}
+          language={dialog.language || 'en'}
+          maxLength={dialog.maxLength}
+          placeholder={dialog.placeholder}
+          masked={dialog.password}
+        />
+      )}
+    </DialogShell>
+  );
+}
+
+/** Module credentials: login and password in one dialog, password masked. */
+function AuthDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'auth' }> }): JSX.Element {
+  const [login, setLogin] = useState(dialog.login);
+  const [password, setPassword] = useState(dialog.password);
+  const ask = (title: string, value: string, onApply: (next: string) => void, masked = false): void => {
+    openDialog({ kind: 'input', title, value, language: 'en', password: masked, onApply });
+  };
+  return (
+    <DialogShell
+      wide
+      title={dialog.title}
+      foot={
+        <>
+          <button class="btn" data-focusable onClick={() => closeDialog()}>
+            {t('common.cancel')}
+          </button>
+          <button
+            class="btn primary"
+            data-focusable
+            onClick={() => {
+              dialog.onSubmit(login.trim(), password.trim());
+              closeDialog();
+            }}
+          >
+            {t('common.save')}
+          </button>
+        </>
+      }
+    >
+      <div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('sources.login')}</div>
+          <button class="field-button" data-focusable data-autofocus onClick={() => ask(t('sources.login'), login, setLogin)}>
+            <span class={`value ${login ? '' : 'is-empty'}`}>{login || t('sources.login')}</span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('sources.password')}</div>
+          <button class="field-button" data-focusable onClick={() => ask(t('sources.password'), password, setPassword, true)}>
+            <span class={`value ${password ? '' : 'is-empty'}`}>{password ? '••••••••' : t('sources.password')}</span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+      </div>
+    </DialogShell>
+  );
+}
+
+function InfoDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'info' }> }): JSX.Element {
+  return (
+    <DialogShell
+      title={dialog.title}
+      foot={
+        <button class="btn primary" data-focusable data-autofocus onClick={() => closeDialog()}>
+          {t('common.close')}
+        </button>
+      }
+    >
+      <div class="dialog-text" style={{ padding: 0, whiteSpace: 'pre-wrap' }}>{dialog.text}</div>
+    </DialogShell>
+  );
+}
+
+/** Presentation order of the source-type picker (membership comes from the engine registry). */
+const TYPE_ORDER: SourceType[] = ['auto', 'm3u', 'xtream', 'fxml', 'torrserve', 'json'];
+
+function typeOptions(): { value: SourceType; label: string; description: string }[] {
+  const byId = new Map(
+    engines.value
+      .filter((engine) => engine.kind === 'playlist' || engine.kind === 'api')
+      .map((engine) => [engine.id, engine] as const),
+  );
+  return TYPE_ORDER.map((type) => {
+    if (type === 'auto') {
+      return { value: 'auto' as SourceType, label: t('sources.auto'), description: 'M3U, Xtream, FXML, JSON' };
+    }
+    const engine = byId.get(type);
+    if (!engine) return null;
+    return { value: type, label: engine.name, description: engine.meta?.description || '' };
+  }).filter((option): option is NonNullable<typeof option> => option != null);
+}
+
+/** Downscales a picked image into a small cover data URL (max 640×360). */
+function coverDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      const scale = Math.min(1, 640 / image.width, 360 / image.height);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('no canvas'));
+        return;
+      }
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(objectUrl);
+      resolve(canvas.toDataURL('image/jpeg', 0.82));
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('bad image'));
+    };
+    image.src = objectUrl;
+  });
+}
+
+function SourceDialogView({
+  dialog,
+}: {
+  dialog: Extract<DialogRequest, { kind: 'source' }>;
+}): JSX.Element {
+  const existing = dialog.source;
+  const [type, setType] = useState<SourceType>(existing?.type ?? 'auto');
+  const [name, setName] = useState(existing?.name ?? '');
+  const [url, setUrl] = useState(existing?.url ?? '');
+  const [username, setUsername] = useState(existing?.username ?? '');
+  const [password, setPassword] = useState(existing?.password ?? '');
+  const [epgUrl, setEpgUrl] = useState(existing?.epgUrl ?? '');
+  const [pProxy, setPProxy] = useState(existing?.provider?.proxyTemplate ?? '');
+  const [pMac, setPMac] = useState(existing?.provider?.deviceMac ?? '');
+  const [pId, setPId] = useState(existing?.provider?.deviceId ?? '');
+  const [pUa, setPUa] = useState(existing?.provider?.userAgent ?? '');
+  const [poster, setPoster] = useState(existing?.poster ?? '');
+  const [makeDefault, setMakeDefault] = useState(!!existing && settings.value.defaultSourceId === existing.id);
+  const fileInput = useRef<HTMLInputElement | null>(null);
+  const [error, setError] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [checkResult, setCheckResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const options = typeOptions();
+  const typeLabel = options.find((option) => option.value === type)?.label ?? type;
+
+  const pickType = (): void => {
+    openDialog({
+      kind: 'select',
+      title: t('dialog.sourceType'),
+      options,
+      value: type,
+      onSelect: (value) => {
+        setType(value as SourceType);
+        setCheckResult(null);
+      },
+    });
+  };
+
+  const ask = (title: string, value: string, onApply: (next: string) => void, language: 'ru' | 'en' = 'en'): void => {
+    openDialog({
+      kind: 'input',
+      title,
+      value,
+      language,
+      placeholder: language === 'ru' ? 'Название' : 'https://…',
+      onApply,
+    });
+  };
+
+  const validate = (): string => {
+    if (!name.trim()) return t('sources.requiredName');
+    if (!url.trim()) return t('sources.requiredUrl');
+    if (type === 'xtream' && (!username.trim() || !password.trim())) return 'Xtream: нужны логин и пароль';
+    // Module engines validate their own URL shape (custom URL schemes) — the
+    // engine's meta.validateUrl decides.
+    const engine = findEngine(type);
+    if (engine?.meta?.validateUrl) {
+      return engine.meta.validateUrl(url.trim()) ?? '';
+    }
+    if (!/^https?:\/\//i.test(url) && !/^(demo|\.?\/)/i.test(url) && !/^player_api\.php/i.test(url)) {
+      return t('sources.invalidUrl');
+    }
+    return '';
+  };
+
+  // Per-playlist provider identity: only non-empty fields are stored, the
+  // rest inherit the global Settings values ('' can only be set via backup).
+  const buildProvider = (): SourceConfig['provider'] => {
+    const provider: NonNullable<SourceConfig['provider']> = {};
+    if (pProxy.trim()) provider.proxyTemplate = pProxy.trim();
+    if (pMac.trim()) provider.deviceMac = pMac.trim();
+    if (pId.trim()) provider.deviceId = pId.trim();
+    if (pUa.trim()) provider.userAgent = pUa.trim();
+    return Object.keys(provider).length ? provider : undefined;
+  };
+
+  const draft = (): SourceConfig => ({
+
+    id: existing?.id || 'draft',
+    name: name.trim(),
+    type,
+    url: url.trim(),
+    username: username.trim() || undefined,
+    password: password.trim() || undefined,
+    epgUrl: epgUrl.trim() || undefined,
+    provider: buildProvider(),
+    createdAt: existing?.createdAt || Date.now(),
+  });
+
+  const check = async (): Promise<void> => {
+    const validation = validate();
+    if (validation) {
+      setError(validation);
+      setCheckResult(null);
+      return;
+    }
+    setError('');
+    setChecking(true);
+    setCheckResult(null);
+    try {
+      const playlist = await loadSourceConfig(draft(), {
+        includeVod: false,
+        timeoutMs: settings.value.timeoutSec * 1000,
+      });
+      setCheckResult({
+        ok: true,
+        text: t('sources.checkOk', { n: playlist.items.length, g: playlist.groups.length }),
+      });
+    } catch (caught) {
+      setCheckResult({ ok: false, text: `${t('sources.checkFail')}: ${describeFetchError(caught)}` });
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const save = async (): Promise<void> => {
+    const validation = validate();
+    if (validation) {
+      setError(validation);
+      return;
+    }
+    setError('');
+    let saved: SourceConfig;
+    if (existing) {
+      updateSource(existing.id, {
+        name: name.trim(),
+        type,
+        url: url.trim(),
+        username: username.trim() || undefined,
+        password: password.trim() || undefined,
+        epgUrl: epgUrl.trim() || undefined,
+        poster: poster || undefined,
+        provider: buildProvider(),
+      });
+      await deletePlaylistCache(existing.id);
+      forgetSourceRuntime(existing.id);
+      saved = {
+        ...existing,
+        name: name.trim(),
+        type,
+        url: url.trim(),
+        username: username.trim() || undefined,
+        password: password.trim() || undefined,
+        epgUrl: epgUrl.trim() || undefined,
+        poster: poster || undefined,
+        provider: buildProvider(),
+        updatedAt: Date.now(),
+      };
+      toast(t('sources.updatedToast'), 'success');
+    } else {
+      saved = addSource({
+        name: name.trim(),
+        type,
+        url: url.trim(),
+        username: username.trim() || undefined,
+        password: password.trim() || undefined,
+        epgUrl: epgUrl.trim() || undefined,
+        poster: poster || undefined,
+        provider: buildProvider(),
+      });
+      toast(t('sources.added'), 'success');
+    }
+    if (makeDefault) updateSettings({ defaultSourceId: saved.id });
+    else if (settings.value.defaultSourceId === saved.id) updateSettings({ defaultSourceId: '' });
+    closeDialog();
+    dialog.onSaved?.(saved);
+  };
+
+  const onCoverFile = async (event: Event): Promise<void> => {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      setPoster(await coverDataUrl(file));
+    } catch {
+      setError(t('sources.posterFailed'));
+    }
+  };
+
+  const isXstream = type === 'xtream' || /player_api\.php|get\.php\?/i.test(url);
+
+  return (
+    <DialogShell
+      wide
+      title={existing ? t('dialog.editSource') : t('dialog.addSource')}
+      foot={
+        <>
+          <button class="btn" data-focusable onClick={() => closeDialog()}>
+            {t('common.cancel')}
+          </button>
+          <button class="btn" data-focusable data-disabled={checking ? 'true' : undefined} onClick={() => void check()} disabled={checking}>
+            {checking ? t('sources.checking') : t('sources.check')}
+          </button>
+          <button class="btn primary" data-focusable onClick={() => void save()}>
+            {existing ? t('dialog.saveEdit') : t('dialog.save')}
+          </button>
+        </>
+      }
+    >
+      <div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('sources.type')}</div>
+          <button class="field-button" data-focusable onClick={pickType}>
+            <span class="value">{typeLabel}</span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('sources.name')}</div>
+          <button class="field-button" data-focusable onClick={() => ask(t('sources.name'), name, setName, 'ru')}>
+            <span class={`value ${name ? '' : 'is-empty'}`}>{name || t('sources.requiredName')}</span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('sources.url')}</div>
+          <button class="field-button" data-focusable onClick={() => ask(t('sources.url'), url, setUrl, 'en')}>
+            <span class={`value ${url ? '' : 'is-empty'}`}>{url || 'https://…'}</span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('sources.poster')}</div>
+          <div class="source-poster-row">
+            {poster ? (
+              <img class="source-poster-thumb" src={poster} alt="" />
+            ) : (
+              <span class="source-poster-empty">{t('sources.posterNone')}</span>
+            )}
+            <button class="btn" data-focusable onClick={() => fileInput.current?.click()}>
+              {t('sources.posterPick')}
+            </button>
+            {poster ? (
+              <button class="btn" data-focusable onClick={() => setPoster('')}>
+                {t('sources.posterRemove')}
+              </button>
+            ) : null}
+            <input ref={fileInput} type="file" accept="image/*" hidden onChange={(event) => void onCoverFile(event)} />
+          </div>
+        </div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('sources.defaultTitle')}</div>
+          <button class="field-button" data-focusable onClick={() => setMakeDefault(!makeDefault)}>
+            <span class="value">{makeDefault ? t('common.on') : t('common.off')}</span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        {isXstream ? (
+          <>
+            <div class="dialog-field">
+              <div class="dialog-label">{t('sources.login')}</div>
+              <button class="field-button" data-focusable onClick={() => ask(t('sources.login'), username, setUsername, 'en')}>
+                <span class={`value ${username ? '' : 'is-empty'}`}>{username || '—'}</span>
+                <ChevronRight size={18} />
+              </button>
+            </div>
+            <div class="dialog-field">
+              <div class="dialog-label">{t('sources.password')}</div>
+              <button class="field-button" data-focusable onClick={() => ask(t('sources.password'), password, setPassword, 'en')}>
+                <span class={`value ${password ? '' : 'is-empty'}`}>{password ? '•'.repeat(Math.min(18, password.length)) : '—'}</span>
+                <ChevronRight size={18} />
+              </button>
+            </div>
+          </>
+        ) : null}
+        <div class="dialog-field">
+          <div class="dialog-label">{t('sources.epg')}</div>
+          <button class="field-button" data-focusable onClick={() => ask(t('sources.epg'), epgUrl, setEpgUrl, 'en')}>
+            <span class={`value ${epgUrl ? '' : 'is-empty'}`}>{epgUrl || 'https://…/xmltv.xml'}</span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        <div class="settings-group-title">{t('dialog.providerTitle')}</div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('dialog.providerProxy')}</div>
+          <button class="field-button" data-focusable onClick={() => ask(t('dialog.providerProxy'), pProxy, setPProxy, 'en')}>
+            <span class={`value ${pProxy ? '' : 'is-empty'}`}>
+              {pProxy || `${t('dialog.providerInherit')}: ${resolveProvider().proxyTemplate || '—'}`}
+            </span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('dialog.providerMac')}</div>
+          <button class="field-button" data-focusable onClick={() => ask(t('dialog.providerMac'), pMac, setPMac, 'en')}>
+            <span class={`value ${pMac ? '' : 'is-empty'}`}>
+              {pMac || `${t('dialog.providerInherit')}: ${resolveProvider().mac || '—'}`}
+            </span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('dialog.providerId')}</div>
+          <button class="field-button" data-focusable onClick={() => ask(t('dialog.providerId'), pId, setPId, 'en')}>
+            <span class={`value ${pId ? '' : 'is-empty'}`}>
+              {pId || `${t('dialog.providerInherit')}: ${resolveProvider().id || '—'}`}
+            </span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        <div class="dialog-field">
+          <div class="dialog-label">{t('dialog.providerUa')}</div>
+          <button class="field-button" data-focusable onClick={() => ask(t('dialog.providerUa'), pUa, setPUa, 'en')}>
+            <span class={`value ${pUa ? '' : 'is-empty'}`}>
+              {pUa || `${t('dialog.providerInherit')}: ${(resolveProvider().userAgent || effectiveUserAgent()).slice(0, 42)}`}
+            </span>
+            <ChevronRight size={18} />
+          </button>
+        </div>
+        {checkResult ? <div class={`check-result ${checkResult.ok ? 'ok' : 'err'}`}>{checkResult.text}</div> : null}
+        {error ? <div class="dialog-error">{error}</div> : null}
+      </div>
+    </DialogShell>
+  );
+}
+
+function PhoneImportDialogView({ search = false }: { search?: boolean }): JSX.Element {
+  const [server, setServer] = useState<PhoneServerInfo | null>(null);
+  const [phase, setPhase] = useState<'starting' | 'waiting' | 'imported' | 'error'>('starting');
+  const [message, setMessage] = useState('');
+  const url = phonePageUrl(server);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer = 0;
+    let token = '';
+    let serverInfo: PhoneServerInfo | null = null;
+    const handledPending = new Set<string>();
+    const handledActions = new Set<string>();
+    const handledModuleUploads = new Set<string>();
+    const handledModuleActions = new Set<string>();
+    const moduleDeps = createHostDeps();
+
+    const moduleInfos = (): { id: string; name: string; kind: 'engine' | 'parser' | 'plugin' | 'skin'; version: string; enabled: boolean; builtin: boolean }[] =>
+      moduleRecords.value.map((record) => ({
+        id: record.id,
+        name: localizeText(record.manifest.name, lang.value, record.id),
+        kind: record.manifest.kind,
+        version: record.manifest.version,
+        enabled: record.enabled,
+        builtin: record.builtin,
+      }));
+
+    if (!phoneServiceSupported()) {
+      setPhase('error');
+      setMessage(t('phone.onlyTv'));
+      return;
+    }
+
+    const applyAction = async (action: Awaited<ReturnType<typeof fetchPhoneActions>>[number]): Promise<boolean> => {
+      const existing = sources.value.find((source) => source.id === action.source.id);
+      if (!existing) return false;
+      if (action.action === 'delete') {
+        removeSource(existing.id);
+        forgetSourceRuntime(existing.id);
+        toast(t('phone.deleted'), 'info');
+        return true;
+      }
+      const patch: Partial<SourceConfig> = {
+        name: action.source.name,
+        type: action.source.type as SourceConfig['type'],
+        url: action.source.url,
+        epgUrl: action.source.epgUrl || undefined,
+        username: action.source.username || undefined,
+      };
+      if (action.source.password) patch.password = action.source.password;
+      updateSource(existing.id, patch);
+      forgetSourceRuntime(existing.id);
+      const updated = sources.value.find((source) => source.id === existing.id);
+      if (updated) void ensurePlaylist(updated).catch(() => undefined);
+      toast(t('phone.updated'), 'success');
+      return true;
+    };
+
+    const poll = async (): Promise<void> => {
+      if (cancelled || !token || !serverInfo) return;
+      let items;
+      try {
+        items = await pendingPhonePlaylists(serverInfo, token, t('phone.defaultName'));
+      } catch (error) {
+        if (cancelled) return;
+        setPhase('error');
+        setMessage(error instanceof Error ? error.message : t('phone.offline'));
+        timer = window.setTimeout(() => void poll(), 1500);
+        return;
+      }
+      const actions = await fetchPhoneActions(serverInfo, token).catch(() => []);
+      if (cancelled) return;
+
+      // A query typed on the phone: leave the dialog and run it on the TV.
+      const phoneQuery = await takePhoneSearch(serverInfo, token).catch(() => '');
+      if (cancelled) return;
+      if (phoneQuery) {
+        phoneSearchRequest.value = { query: phoneQuery, at: Date.now() };
+        closeDialog();
+        navigate({ name: 'search' });
+        return;
+      }
+
+      let changed = false;
+      const actionIds: string[] = [];
+      for (const action of actions) {
+        if (handledActions.has(action.id)) continue;
+        if (await applyAction(action)) {
+          handledActions.add(action.id);
+          actionIds.push(action.id);
+          changed = true;
+        }
+      }
+      if (actionIds.length) {
+        await ackPhoneActions(serverInfo, token, actionIds).catch(() => undefined);
+      }
+
+      for (const item of items) {
+        if (handledPending.has(item.url)) continue;
+        const existing = sources.value.find((source) => source.url === item.url);
+        if (existing) {
+          const fallback = phonePlaylistName(item.url, t('phone.defaultName'));
+          const patch: Partial<SourceConfig> = {
+            type: item.type === 'auto' ? existing.type : item.type,
+            epgUrl: item.epgUrl || existing.epgUrl,
+            username: item.username || existing.username,
+          };
+          if (item.name !== fallback) patch.name = item.name;
+          if (item.password) patch.password = item.password;
+          updateSource(existing.id, patch);
+          forgetSourceRuntime(existing.id);
+          const updated = sources.value.find((source) => source.id === existing.id);
+          if (updated) void ensurePlaylist(updated).catch(() => undefined);
+          handledPending.add(item.url);
+          toast(t('phone.updated'), 'success');
+          changed = true;
+        } else {
+          const source = addSource({
+            name: item.name,
+            type: item.type,
+            url: item.url,
+            epgUrl: item.epgUrl,
+            username: item.username,
+            password: item.password,
+          });
+          handledPending.add(item.url);
+          void ensurePlaylist(source).catch(() => undefined);
+          changed = true;
+        }
+      }
+      if (items.length) await ackPhonePending(serverInfo, token).catch(() => undefined);
+      if (changed) {
+        void syncPhoneSources(serverInfo, token, sources.value).catch(() => undefined);
+        setPhase('imported');
+        setMessage(items.length ? t('phone.added') : t('phone.updated'));
+        if (items.length) toast(t('phone.added'), 'success');
+      }
+
+      // Modules from the phone: uploaded zips and enable/disable/delete commands.
+      let modulesChanged = false;
+      const uploads = await pendingPhoneModules(serverInfo, token).catch(() => []);
+      if (cancelled) return;
+      const uploadIds: string[] = [];
+      for (const upload of uploads) {
+        if (handledModuleUploads.has(upload.id)) continue;
+        try {
+          const bytes = Uint8Array.from(atob(upload.bytesBase64), (c) => c.charCodeAt(0));
+          const result = await installModuleZip(bytes, moduleDeps);
+          if (result.ok) toast(t('modules.toastInstalled'), 'success');
+          else toast(`${t('modules.installFailed')}: ${result.error}`, 'error', 4500);
+        } catch {
+          toast(t('modules.invalidZip'), 'error', 4500);
+        }
+        handledModuleUploads.add(upload.id);
+        uploadIds.push(upload.id);
+        modulesChanged = true;
+      }
+      if (uploadIds.length) await ackPhoneModules(serverInfo, token, uploadIds).catch(() => undefined);
+
+      const moduleActions = await fetchPhoneModuleActions(serverInfo, token).catch(() => []);
+      if (cancelled) return;
+      const moduleActionIds: string[] = [];
+      for (const action of moduleActions) {
+        if (handledModuleActions.has(action.id)) continue;
+        if (!moduleRecords.value.some((record) => record.id === action.moduleId)) continue;
+        try {
+          if (action.action === 'enable') {
+            const result = await setModuleEnabled(action.moduleId, true, moduleDeps);
+            toast(result.ok ? t('modules.toastEnabled') : t('modules.installFailed'), result.ok ? 'success' : 'error');
+          } else if (action.action === 'disable') {
+            const result = await setModuleEnabled(action.moduleId, false, moduleDeps);
+            toast(result.ok ? t('modules.toastDisabled') : t('modules.installFailed'), result.ok ? 'success' : 'error');
+          } else {
+            const result = await uninstallModule(action.moduleId);
+            toast(result.ok ? t('modules.toastRemoved') : t('modules.installFailed'), result.ok ? 'success' : 'error');
+          }
+        } catch {
+          toast(t('modules.installFailed'), 'error', 4000);
+        }
+        handledModuleActions.add(action.id);
+        moduleActionIds.push(action.id);
+        modulesChanged = true;
+      }
+      if (moduleActionIds.length) await ackPhoneModuleActions(serverInfo, token, moduleActionIds).catch(() => undefined);
+      if (modulesChanged) void syncPhoneModules(serverInfo, token, moduleInfos()).catch(() => undefined);
+
+      // Ads feed pushed from the dashboard: validate, store locally, ack. The
+      // ack runs even on invalid input so a bad push is not retried every tick.
+      const adsRaw = await pendingPhoneAds(serverInfo, token).catch(() => null);
+      if (cancelled) return;
+      if (adsRaw != null) {
+        const validated = validateAdsFeed(adsRaw);
+        if (validated.ok) {
+          await setLocalAds(validated.feed);
+          toast(t('ads.updated'), 'success');
+        } else {
+          toast(`${t('ads.checkFail')}: ${validated.error}`, 'error', 4500);
+        }
+        await ackPhoneAds(serverInfo, token).catch(() => undefined);
+      }
+
+      timer = window.setTimeout(() => void poll(), 800);
+    };
+
+    const boot = async (): Promise<void> => {
+      try {
+        const started = await startPhoneServer();
+        if (cancelled) {
+          void stopPhoneServer(started.token);
+          return;
+        }
+        serverInfo = started;
+        token = started.token;
+        setServer(started);
+        // Publish the room for the backup panel (F1b): it polls the same
+        // server the phone page is talking to.
+        activePhoneServer.value = started;
+        if (!phonePageUrl(started)) {
+          setPhase('error');
+          setMessage(t('phone.noIp'));
+          return;
+        }
+        await syncPhoneSources(started, token, sources.value).catch(() => undefined);
+        void syncPhoneModules(started, token, moduleInfos()).catch(() => undefined);
+        setPhase('waiting');
+        void poll();
+      } catch (error) {
+        setPhase('error');
+        setMessage(error instanceof Error ? error.message : t('phone.startFailed'));
+      }
+    };
+
+    void boot();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      // Do not stop the service while a module (the torrent engine) holds a
+      // keep-alive: stopping it wipes the engine and the module would keep
+      // reporting "ready" while /torrent/* is dead.
+      if (token && !isPhoneKeepAlive()) void stopPhoneServer(token);
+      if (activePhoneServer.value && activePhoneServer.value.token === token) {
+        activePhoneServer.value = null;
+      }
+    };
+  }, []);
+
+  return (
+    <DialogShell
+      wide
+      title={search ? t('phone.searchTitle') : t('phone.title')}
+      foot={
+        <button class="btn" data-focusable data-autofocus onClick={() => closeDialog()}>
+          {t('common.close')}
+        </button>
+      }
+    >
+      <div class="phone-add">
+        <div class="phone-add-code">
+          {url ? <QrCode value={url} label={t('phone.qrLabel')} /> : <Smartphone size={92} />}
+        </div>
+        <div class="phone-add-copy">
+          <div class="phone-add-lead">{search ? t('phone.searchLead') : t('phone.lead')}</div>
+          <ol class="phone-add-steps">
+            <li>{t('phone.step1')}</li>
+            <li>{t('phone.step2')}</li>
+            <li>{t('phone.step3')}</li>
+          </ol>
+          {url ? (
+            <div class="phone-add-url" title={url}>
+              {url}
+            </div>
+          ) : null}
+          {phase === 'error' ? (
+            <div class="phone-add-status err">
+              <span>{message}</span>
+              <span class="phone-add-hint">{t('phone.offline')}</span>
+            </div>
+          ) : phase === 'imported' ? (
+            <div class="phone-add-status ok">{message}</div>
+          ) : (
+            <div class="phone-add-status">
+              <Spinner label="" />
+              <span>{phase === 'starting' ? t('phone.starting') : t('phone.waiting')}</span>
+            </div>
+          )}
+          <div class="phone-add-note">{t('phone.searchHint')}</div>
+          <div class="phone-add-note">{t('phone.sameNetwork')}</div>
+        </div>
+      </div>
+    </DialogShell>
+  );
+}
+
+function FeedbackDialogView(): JSX.Element {
+  return (
+    <DialogShell
+      title={t('feedback.title')}
+      foot={
+        <button class="btn" data-focusable data-autofocus onClick={() => closeDialog()}>
+          {t('common.close')}
+        </button>
+      }
+    >
+      <div class="feedback-card">
+        <img class="feedback-qr" src="./feedback-qr.png" alt={t('feedback.qrAlt')} />
+        <div class="feedback-copy">
+          <div class="feedback-title">
+            <Send size={22} /> @sergplayer_bot
+          </div>
+          <div class="feedback-text">{t('feedback.text')}</div>
+          <div class="feedback-hint">{t('feedback.hint')}</div>
+        </div>
+      </div>
+    </DialogShell>
+  );
+}
+
+function renderDialog(dialog: DialogRequest): JSX.Element {
+  switch (dialog.kind) {
+    case 'confirm':
+      return <ConfirmDialogView dialog={dialog} />;
+    case 'select':
+      return <SelectDialogView dialog={dialog} />;
+    case 'input':
+      return <InputDialogView dialog={dialog} />;
+    case 'info':
+      return <InfoDialogView dialog={dialog} />;
+    case 'auth':
+      return <AuthDialogView dialog={dialog} />;
+    case 'source':
+      return <SourceDialogView dialog={dialog} />;
+    case 'phone':
+      return <PhoneImportDialogView search={Boolean(dialog.search)} />;
+    case 'feedback':
+      return <FeedbackDialogView />;
+    default:
+      return <div />;
+  }
+}
+
+export function DialogLayer(): JSX.Element | null {
+  const stack = dialogStack.value;
+  const previousScope = useRef<ScopeId>('content');
+  const previousLength = useRef(0);
+
+  useEffect(() => {
+    const length = stack.length;
+    if (length) {
+      if (previousLength.current === 0) previousScope.current = activeScopeId();
+      setActiveScope('overlay', { focus: false });
+      if (length > previousLength.current) {
+        requestAnimationFrame(() => {
+          if (!focusFirst('overlay')) setTimeout(() => focusFirst('overlay'), 220);
+        });
+      }
+    } else {
+      setActiveScope(previousScope.current);
+    }
+    previousLength.current = length;
+  }, [stack.length]);
+
+  useEffect(() => {
+    const remove = pushKeyHandler((command) => {
+      if (command === 'back' && dialogStack.value.length) {
+        closeDialog();
+        return true;
+      }
+      return false;
+    });
+    return remove;
+  }, []);
+
+  if (!stack.length) return null;
+
+  return (
+    <>
+      {stack.map((dialog, index) => {
+        const active = index === stack.length - 1;
+        return (
+          <div
+            key={index}
+            class={`overlay-backdrop ${active && dialog.kind === 'input' && dialog.native ? 'native-keyboard' : ''}`}
+            data-nav-scope={active ? 'overlay' : undefined}
+            style={active ? undefined : { display: 'none' }}
+            aria-hidden={!active}
+          >
+            {renderDialog(dialog)}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+export function openInfoDialog(title: string, text: string): void {
+  openDialog({ kind: 'info', title, text });
+}
+
+export function openSourceDialog(source?: SourceConfig, onSaved?: (source: SourceConfig) => void): void {
+  openDialog({ kind: 'source', source, onSaved });
+}
+
+export function openPhoneImportDialog(): void {
+  openDialog({ kind: 'phone' });
+}
+
+export function openPhoneSearchDialog(): void {
+  openDialog({ kind: 'phone', search: true });
+}
+
+export function openFeedbackDialog(): void {
+  openDialog({ kind: 'feedback' });
+}

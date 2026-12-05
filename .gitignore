@@ -1,0 +1,23 @@
+# Dependencies and build output
+node_modules/
+MyTVApp/
+app/dist/
+app/test-results/
+app/playwright-report/
+
+# Private parser modules (sources + credentials) stay out of the public repo
+modules/
+
+# Packages and archives
+*.ipk
+*.apk
+*.aab
+*.tar.gz
+
+# Local-only config and logs
+.env.production
+.env.local
+service/*.log
+docs/*.pdf
+docs/**/*.pdf
+torrserv.matrix.app_0.3.9_all/

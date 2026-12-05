@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>sergPlayer — Ads Dashboard</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo">sergPlayer</span>
+      <span class="sub" data-i18n="subtitle">Панель рекламы</span>
+    </div>
+    <div class="lang-toggle" role="group" aria-label="Language">
+      <button type="button" id="lang-ru" class="lang-btn">RU</button>
+      <button type="button" id="lang-en" class="lang-btn">EN</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="col">
+      <div class="panel">
+        <div class="panel-head">
+          <h2 data-i18n="adsTitle">Объявления</h2>
+          <button type="button" id="add-ad" class="btn primary" data-i18n="addAd">Добавить</button>
+        </div>
+        <div id="ad-list" class="ad-list"></div>
+        <p id="empty-hint" class="hint" data-i18n="emptyHint">Пока нет объявлений. Добавьте первое.</p>
+      </div>
+
+      <div class="panel">
+        <h2 data-i18n="defaultsTitle">Параметры ленты</h2>
+        <div class="field-row">
+          <label for="every-n" data-i18n="everyN">Реклама после каждых N плиток</label>
+          <select id="every-n"></select>
+        </div>
+        <div class="field-row">
+          <label for="label-ru" data-i18n="labelRu">Пометка (RU)</label>
+          <input id="label-ru" type="text" maxlength="120" placeholder="Реклама" />
+        </div>
+        <div class="field-row">
+          <label for="label-en" data-i18n="labelEn">Пометка (EN)</label>
+          <input id="label-en" type="text" maxlength="120" placeholder="Ad" />
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2 data-i18n="actionsTitle">Действия</h2>
+        <div class="actions">
+          <button type="button" id="validate" class="btn" data-i18n="validate">Проверить JSON</button>
+          <button type="button" id="download" class="btn" data-i18n="download">Скачать feed.json</button>
+        </div>
+        <p class="hint" data-i18n="downloadHint">Именно этот feed.json кладите на хостинг — см. «Публикация для магазина» ниже.</p>
+        <div class="tv-send">
+          <h3 data-i18n="sendTitle">Отправить на ТВ</h3>
+          <div class="field-row triple">
+            <div>
+              <label for="tv-host" data-i18n="host">Адрес ТВ</label>
+              <input id="tv-host" type="text" placeholder="192.168.1.82" />
+            </div>
+            <div>
+              <label for="tv-port" data-i18n="port">Порт</label>
+              <input id="tv-port" type="number" placeholder="8977" />
+            </div>
+            <div>
+              <label for="tv-room" data-i18n="room">Room (из QR)</label>
+              <input id="tv-room" type="text" placeholder="room token" />
+            </div>
+          </div>
+          <button type="button" id="send" class="btn primary" data-i18n="send">Отправить на ТВ</button>
+          <p class="hint" data-i18n="sendHint">Room — токен из ссылки QR-кода («С телефона» на ТВ).</p>
+        </div>
+        <div id="result" class="result" hidden></div>
+      </div>
+
+      <div class="panel">
+        <h2 data-i18n="publishTitle">Публикация для магазина</h2>
+        <p class="hint" data-i18n="publishIntro">Все установки sergPlayer из магазина тянут рекламу с одного хостинга без настройки пользователем. Опубликуйте feed.json — этот URL уже задан в приложении по умолчанию.</p>
+        <ol class="steps">
+          <li data-i18n="publishStep1">Создайте публичный GitHub-репозиторий с именем sergplayer-ads.</li>
+          <li data-i18n="publishStep2">Положите feed.json (кнопка «Скачать feed.json» выше) в корень ветки main.</li>
+          <li data-i18n="publishStep3">URL ленты = https://raw.githubusercontent.com/&lt;логин&gt;/sergplayer-ads/main/feed.json — подставьте свой логин ниже.</li>
+        </ol>
+        <div class="field-row">
+          <label for="gh-user" data-i18n="ghUser">Ваш GitHub-логин</label>
+          <input id="gh-user" type="text" placeholder="your-github-login" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="field-row">
+          <label for="feed-url" data-i18n="feedUrlLabel">URL ленты</label>
+          <input id="feed-url" type="text" readonly spellcheck="false" />
+        </div>
+        <div class="actions">
+          <button type="button" id="copy-url" class="btn primary" data-i18n="copyUrl">Скопировать URL ленты</button>
+        </div>
+        <p class="hint" data-i18n="publishAlt">Альтернатива: GitHub Pages или любой статический хостинг с CORS (Access-Control-Allow-Origin: *). На хостинг кладите именно файл feed.json из «Скачать feed.json».</p>
+        <p class="hint" data-i18n="publishDefault">В магазинной версии лента владельца уже включена по умолчанию (DEFAULT_ADS_FEED_URL); пользователю ничего настраивать не нужно. Свой URL в настройках ТВ — только переопределение.</p>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="panel sticky">
+        <div class="panel-head">
+          <h2 data-i18n="previewTitle">Предпросмотр сетки</h2>
+          <span class="hint" data-i18n="previewHint">Как это выглядит в каталоге</span>
+        </div>
+        <div id="preview" class="preview-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

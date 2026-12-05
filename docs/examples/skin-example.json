@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "forest-example",
+  "name": "Forest Example",
+  "description": "Пример своего скина: тёмно-зелёный фон, зелёный акцент.",
+  "author": "sergPlayer",
+  "radius": "soft",
+  "font": "sans",
+  "body": "gradient",
+  "tokens": {
+    "bg0": "#03110b",
+    "bg1": "#061b12",
+    "bg2": "#0a2a1b",
+    "surface": "rgba(120, 255, 180, 0.06)",
+    "surface2": "rgba(120, 255, 180, 0.10)",
+    "surface3": "rgba(120, 255, 180, 0.16)",
+    "stroke": "rgba(120, 255, 180, 0.16)",
+    "strokeStrong": "rgba(120, 255, 180, 0.28)",
+    "text": "#f0fff6",
+    "text2": "#b0d0be",
+    "text3": "#7b9b87",
+    "accent": "#34d399",
+    "accent2": "#22d3ee",
+    "accentSoft": "rgba(52, 211, 153, 0.32)",
+    "danger": "#f05252",
+    "ok": "#34d399",
+    "warn": "#fbbf24",
+    "glow1": "rgba(52, 211, 153, 0.16)",
+    "glow2": "rgba(34, 211, 238, 0.12)",
+    "glow3": "transparent"
+  }
+}
