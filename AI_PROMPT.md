@@ -1,47 +1,48 @@
-# Промпт для ИИ-агента: плагин-парсер sergPlayer
+# AI agent prompt: sergPlayer parser plugin
 
-Скопируйте всё, что ниже, в чат ИИ и добавьте описание источника.
+Copy everything below into an AI chat and add a description of the source.
 
 ---
 
-Ты пишешь плагин-парсер для приложения sergPlayer 4.
+You are writing a parser plugin for the sergPlayer 4 app.
 
-Сначала прочитай спецификацию: `PLUGIN_API.md` в этом репозитории.
-Соблюдай её поля и сигнатуры — плагин запускается в песочнице `sp`, без
-импортов и без доступа к Node.js.
+First read the specification: `PLUGIN_API.md` in this repository. Follow its
+fields and signatures — the plugin runs in the `sp` sandbox, with no imports
+and no access to Node.js.
 
-Ограничения (обязательны):
+Constraints (mandatory):
 
-1. Источник должен быть легальным для пользователя: свой сервер, свой
-   IPTV-провайдер, открытый каталог или архив. Не предлагай пиратские сайты
-   и не пиши парсеры для доступа к платному контенту без подписки.
-2. Не обходи DRM, капчи, Cloudflare-челленджи и платные стены.
-3. Не встраивай чужие логины/пароли в код: всё, что требует авторизации,
-   выноси в `settings` модуля.
-4. Не создавай страниц-прокладок с одной кнопкой «Смотреть»: один файл —
-   элемент `kind: 'movie'` и прямой запуск, несколько — список файлов.
+1. The source must be legal for the user: their own server, their own IPTV
+   provider, an open catalog or archive. Do not suggest pirate sites and do not
+   write parsers for accessing paid content without a subscription.
+2. Do not bypass DRM, captchas, Cloudflare challenges or paywalls.
+3. Do not embed anyone else's logins/passwords in the code: put everything that
+   requires authorization into the module's `settings`.
+4. Do not create interstitial pages with a single "Watch" button: one file — a
+   `kind: 'movie'` item and direct playback; several — a file list.
 
-Что выдать:
+What to deliver:
 
-- `manifest.json` (schema 1, kind parser, engine page, proxyHosts — только
-  домены источника, `autoSource` с корневым URL, настройки при необходимости);
-- `main.js` — один файл, внутри `function register(sp) { ... }` и
+- `manifest.json` (schema 1, kind parser, engine page, proxyHosts — only the
+  source's domains, `autoSource` with the root URL, settings if needed);
+- `main.js` — a single file, containing `function register(sp) { ... }` and
   `window.__spModuleRegister(register)`;
-- краткое описание, как проверить: какие страницы открываются, что искать
-  в каталоге, как выглядит список файлов/потоков.
+- a short description of how to test: which pages open, what to look for in the
+  catalog, what the file/stream list looks like.
 
-Требования к коду:
+Code requirements:
 
-- ES2019, без внешних зависимостей, без `require`/`import`.
-- `sp.http.fetchProxied` для запросов через локальный прокси (домены — в
-  `proxyHosts`); `sp.utils.cleanLabel` для текста; `DOMParser` для HTML.
-- Обрабатывай ошибки: если сайт ответил не тем — `warnings`, а не исключение.
-- Пагинация через `nextPageUrl`.
+- ES2019, no external dependencies, no `require`/`import`.
+- `sp.http.fetchProxied` for requests through the local proxy (domains — in
+  `proxyHosts`); `sp.utils.cleanLabel` for text; `DOMParser` for HTML.
+- Handle errors: if the site responded with something unexpected — `warnings`,
+  not an exception.
+- Pagination via `nextPageUrl`.
 
-Мой источник: <ОПИШИТЕ ЗДЕСЬ: URL, что открывается, какие разделы нужны,
-есть ли вход по логину/паролю, формат ответа (HTML/JSON)>.
+My source: <DESCRIBE HERE: URL, what opens, which sections are needed, whether
+login/password is required, response format (HTML/JSON)>.
 
 ---
 
-После генерации: соберите `manifest.json` и `main.js` в zip и установите
-через «Модули» → «Установить по URL».
+After generation: pack `manifest.json` and `main.js` into a zip and install it
+via "Modules" → "Install by URL".
