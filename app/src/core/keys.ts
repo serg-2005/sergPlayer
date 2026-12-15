@@ -4,6 +4,7 @@ export type NavCommand =
   | 'left'
   | 'right'
   | 'ok'
+  | 'long-ok'
   | 'back'
   | 'exit'
   | 'menu'

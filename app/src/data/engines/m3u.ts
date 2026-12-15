@@ -7,6 +7,7 @@ import type { LoadedPlaylist, MediaItem, ParserPage } from '../models';
 import { fetchText } from '../fetch';
 import { parseM3U } from '../parsers/m3u';
 import { settings } from '../../core/settings';
+import { t } from '../../core/i18n';
 import { hashString, normalizeGithubUrl } from '../../core/utils';
 
 type EngineDef = Omit<EngineRegistration, 'moduleId' | 'builtin'>;
@@ -43,7 +44,7 @@ export const m3uEngine: EngineDef = {
     if (parsed.hlsMediaPlaylist && parsed.items.length === 0) {
       // An HLS media playlist describes segments, not channels: expose the
       // stream itself as a single live item.
-      let name = url.split('/').pop()?.replace(/\.m3u8?$/i, '') || 'Поток';
+      let name = url.split('/').pop()?.replace(/\.m3u8?$/i, '') || t('data.m3u.stream');
       try {
         name = decodeURIComponent(name);
       } catch {
@@ -54,14 +55,14 @@ export const m3uEngine: EngineDef = {
         name,
         url,
         kind: 'live',
-        group: 'Потоки',
+        group: t('data.m3u.streamsGroup'),
       };
       return {
         sourceId: ctx.sourceId,
         type: 'm3u',
         title: name,
         items: [item],
-        groups: ['Потоки'],
+        groups: [t('data.m3u.streamsGroup')],
         warnings: ['m3u.singleStream'],
         fetchedAt: Date.now(),
       };
@@ -86,12 +87,18 @@ export const m3uEngine: EngineDef = {
     const parsed = parseM3U(text, absolute);
     return {
       url: absolute,
-      title: ctx.titleHint || 'Плейлист',
+      title: ctx.titleHint || t('data.m3u.playlist'),
       items: parsed.items,
       groups: parsed.groups,
       warnings: parsed.warnings,
       fetchedAt: Date.now(),
     };
   },
-  meta: { label: 'M3U', icon: 'm3u', description: 'IPTV-плейлист' },
+  meta: {
+    label: 'M3U',
+    icon: 'm3u',
+    get description() {
+      return t('data.m3u.desc');
+    },
+  },
 };

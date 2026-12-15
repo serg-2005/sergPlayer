@@ -24,9 +24,9 @@ describe('splitEpgUrls', () => {
     expect(splitEpgUrls(undefined)).toEqual([]);
   });
 
-  it('resolves bundled and relative addresses', () => {
-    expect(splitEpgUrls('demo/demo.xmltv, http://a.test/g.xml')).toEqual([
-      new URL('demo/demo.xmltv', window.location.href).href,
+  it('resolves relative addresses', () => {
+    expect(splitEpgUrls('epg/guide.xml, http://a.test/g.xml')).toEqual([
+      new URL('epg/guide.xml', window.location.href).href,
       'http://a.test/g.xml',
     ]);
   });

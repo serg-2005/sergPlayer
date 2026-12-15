@@ -1,8 +1,18 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { favorites, isFavorite, toggleFavorite } from '../../src/store/favorites';
+import {
+  activeFavoriteEntries,
+  classifyFavoriteCategory,
+  FAV_ITEMS_KEY,
+  favoriteEntries,
+  favorites,
+  isFavorite,
+  pruneFavoritesForSource,
+  toggleFavorite,
+} from '../../src/store/favorites';
 import { clearHistory, continueList, history, recordPlay, updatePosition } from '../../src/store/history';
-import { addDemoSources, addSource, removeSource, sources } from '../../src/store/sources';
-import type { MediaItem } from '../../src/data/models';
+import { addSource, removeSource, sources } from '../../src/store/sources';
+import { registerParser, parsers } from '../../src/modules/registry';
+import type { MediaItem, SourceConfig } from '../../src/data/models';
 
 const movie: MediaItem = {
   id: 'film',
@@ -23,8 +33,10 @@ const live: MediaItem = {
 beforeEach(() => {
   localStorage.clear();
   favorites.value = [];
+  favoriteEntries.value = [];
   history.value = [];
   sources.value = [];
+  parsers.value = [];
 });
 
 describe('favorites store', () => {
@@ -35,6 +47,43 @@ describe('favorites store', () => {
     expect(JSON.parse(localStorage.getItem('asp4.favorites.v1') || '[]')).toEqual(['src|one']);
     expect(toggleFavorite('src', 'one')).toBe(false);
     expect(isFavorite('src', 'one')).toBe(false);
+  });
+
+  it('persists full FavoriteEntry metadata and classifies playlists vs parsers', () => {
+    const m3uSource: SourceConfig = { id: 'm3u1', name: 'My TV', type: 'm3u', url: 'http://tv/list.m3u', createdAt: 1 };
+    const fxmlSource: SourceConfig = { id: 'fx1', name: 'Catalog', type: 'fxml', url: 'http://cat/index.fxml', createdAt: 1 };
+
+    expect(classifyFavoriteCategory(m3uSource, live)).toBe('playlists');
+    expect(classifyFavoriteCategory(fxmlSource, { ...movie, kind: 'movie' })).toBe('parsers');
+    expect(classifyFavoriteCategory(fxmlSource, live)).toBe('playlists');
+
+    registerParser({
+      id: 'freetv-test',
+      name: 'FreeTV',
+      engine: 'page',
+      moduleId: 'freetv-mod',
+      favoriteCategory: 'playlists',
+      match: (u) => u.startsWith('freetv://'),
+    });
+    expect(
+      classifyFavoriteCategory(
+        { id: 'ftv', name: 'Бесплатное ТВ', type: 'auto', url: 'freetv://', createdAt: 1 },
+        { id: 'ftv:0', name: 'News', url: 'freetv://group/News', kind: 'page' },
+      ),
+    ).toBe('playlists');
+
+    expect(toggleFavorite('m3u1', live.id, { item: live, source: m3uSource })).toBe(true);
+    expect(toggleFavorite('fx1', movie.id, { item: movie, source: fxmlSource })).toBe(true);
+    expect(activeFavoriteEntries.value).toHaveLength(2);
+    expect(activeFavoriteEntries.value.find((e) => e.key === 'm3u1|channel')?.category).toBe('playlists');
+    expect(activeFavoriteEntries.value.find((e) => e.key === 'fx1|film')?.category).toBe('parsers');
+
+    const stored = JSON.parse(localStorage.getItem(FAV_ITEMS_KEY) || '[]') as { key: string }[];
+    expect(stored.map((e) => e.key).sort()).toEqual(['fx1|film', 'm3u1|channel']);
+
+    pruneFavoritesForSource('m3u1');
+    expect(favorites.value).toEqual(['fx1|film']);
+    expect(activeFavoriteEntries.value.map((e) => e.key)).toEqual(['fx1|film']);
   });
 });
 
@@ -70,11 +119,5 @@ describe('sources store', () => {
     expect(source.id).toMatch(/^src_/);
     removeSource(source.id);
     expect(sources.value).toHaveLength(0);
-  });
-
-  it('adds demo sources once', () => {
-    expect(addDemoSources()).toBe(2);
-    expect(addDemoSources()).toBe(0);
-    expect(sources.value.map((source) => source.id).sort()).toEqual(['demo-fxml', 'demo-m3u']);
   });
 });

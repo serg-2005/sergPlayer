@@ -19,7 +19,7 @@ import {
 } from '../../src/data/backup';
 import { DEFAULT_SETTINGS, saveSettings, settings } from '../../src/core/settings';
 import type { SkinDefinition } from '../../src/core/skins';
-import { favorites } from '../../src/store/favorites';
+import { favoriteEntries, favorites, toggleFavorite } from '../../src/store/favorites';
 import { history } from '../../src/store/history';
 import { addSource, sources } from '../../src/store/sources';
 import { clearPortalCache, loadPortalPage } from '../../src/data/portal-service';
@@ -353,28 +353,36 @@ describe('restoreBackup', () => {
     expect(sources.value).toHaveLength(2);
   });
 
-  it('restores provider identity and an inline poster', async () => {
+  it('restores an inline poster and strips legacy provider identity', async () => {
     const poster = `data:image/jpeg;base64,${'A'.repeat(64)}`;
-    const provider = {
-      proxyTemplate: 'http://proxy.local/?url={url}',
-      deviceMac: 'AA:BB:CC:DD:EE:FF',
-      deviceId: 'device-1',
-      userAgent: 'TV-UA',
-      sendIdentity: false,
-    };
     const bytes = archive({
-      'sources.json': JSON.stringify([{ id: 'src-p', name: 'P', type: 'm3u', url: 'http://a/x.m3u', provider, poster }]),
+      'sources.json': JSON.stringify([
+        {
+          id: 'src-p',
+          name: 'P',
+          type: 'm3u',
+          url: 'http://a/x.m3u',
+          provider: {
+            proxyTemplate: 'http://proxy.local/?url={url}',
+            deviceMac: 'AA:BB:CC:DD:EE:FF',
+            deviceId: 'device-1',
+            userAgent: 'TV-UA',
+            sendIdentity: false,
+          },
+          poster,
+        },
+      ]),
     });
 
     const result = await restoreBackup(bytes, stubDeps);
 
     expect(result.sources).toBe(1);
     const restored = sources.value.find((source) => source.id === 'src-p');
-    expect(restored?.provider).toEqual(provider);
+    expect((restored as unknown as Record<string, unknown>)?.provider).toBeUndefined();
     expect(restored?.poster).toBe(poster);
   });
 
-  it('drops non-image/oversized posters and clamps provider fields', async () => {
+  it('drops non-image/oversized posters on restore', async () => {
     const bytes = archive({
       'sources.json': JSON.stringify([
         {
@@ -383,12 +391,6 @@ describe('restoreBackup', () => {
           type: 'm3u',
           url: 'http://a/y.m3u',
           poster: 'http://evil.example/cover.png',
-          provider: {
-            proxyTemplate: 'p'.repeat(900),
-            userAgent: 'u'.repeat(900),
-            deviceMac: 42,
-            sendIdentity: 'yes',
-          },
         },
         {
           id: 'src-r',
@@ -404,10 +406,6 @@ describe('restoreBackup', () => {
 
     const q = sources.value.find((source) => source.id === 'src-q');
     expect(q?.poster).toBeUndefined();
-    expect(q?.provider?.proxyTemplate).toHaveLength(512);
-    expect(q?.provider?.userAgent).toHaveLength(512);
-    expect(q?.provider?.deviceMac).toBeUndefined();
-    expect(q?.provider?.sendIdentity).toBeUndefined();
     const r = sources.value.find((source) => source.id === 'src-r');
     expect(r?.poster).toBeUndefined();
   });
@@ -455,6 +453,32 @@ describe('restoreBackup', () => {
     expect(history.value).toHaveLength(1);
     expect(history.value[0]).toMatchObject({ key: 'src-a|two', position: 5 });
     expect(JSON.parse(localStorage.getItem('asp4.history.v1') || '[]')).toHaveLength(1);
+  });
+
+  it('round-trips favorite-items.json across buildBackup and restoreBackup', async () => {
+    favorites.value = [];
+    favoriteEntries.value = [];
+    toggleFavorite('src-x', 'item-1', {
+      item: { id: 'item-1', name: 'Canal 1', url: 'http://tv/1.m3u8', kind: 'live' },
+      sourceName: 'TV List',
+      category: 'playlists',
+    });
+
+    const bytes = await buildBackup({ ...defaultBackupSelection(), sources: [], settings: [], plugins: [], engines: [], parsers: [], skins: [], history: false });
+    const files = unzipSync(bytes);
+    expect(files['favorite-items.json']).toBeDefined();
+
+    favorites.value = [];
+    favoriteEntries.value = [];
+    const result = await restoreBackup(bytes, stubDeps);
+    expect(result.favorites).toBe(true);
+    expect(favorites.value).toEqual(['src-x|item-1']);
+    expect(favoriteEntries.value).toHaveLength(1);
+    expect(favoriteEntries.value[0]).toMatchObject({
+      key: 'src-x|item-1',
+      category: 'playlists',
+      sourceName: 'TV List',
+    });
   });
 
   it('installs modules through installModuleRecord and skips built-ins', async () => {

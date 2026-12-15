@@ -81,7 +81,7 @@ cd .. && node modules/build.mjs sp.torrent.local
    распространяется через обычный канал модулей.
 3. **Один артефакт.** Раньше было три варианта ipk (store/full/companion) и
    отдельный сервис `com.serg4.player.torrent.engine`. Теперь вариант один:
-   `ares-package MyTVApp service -o .` (`node tools/package-variants.mjs`), а
+   `node tools/package-variants.mjs --full` (`ares-package MyTVApp service -o .`), а
    torrent-возможность добавляется установкой модуля — без root, без второго
    ipk, без внешнего TorrServer.
 

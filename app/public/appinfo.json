@@ -1,6 +1,6 @@
 {
   "id": "com.serg4.player",
-  "version": "4.6.1",
+  "version": "4.6.43",
   "vendor": "aSerg",
   "type": "web",
   "main": "index.html",
@@ -12,5 +12,9 @@
   "supportGIP": true,
   "uiRevision": 2,
   "disableBackHistoryAPI": true,
-  "handlesRelaunch": true
+  "handlesRelaunch": true,
+  "requiredACG": [
+    "application.launcher",
+    "deviceinfo.query"
+  ]
 }

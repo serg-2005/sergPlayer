@@ -9,6 +9,7 @@ import type { LoadedPlaylist, ParserPage } from '../models';
 import { fetchText } from '../fetch';
 import { parsePortalJson, parsePortalXml } from '../parsers/portal';
 import { settings } from '../../core/settings';
+import { t } from '../../core/i18n';
 import { normalizeGithubUrl } from '../../core/utils';
 
 type EngineDef = Omit<EngineRegistration, 'moduleId' | 'builtin'>;
@@ -62,7 +63,7 @@ export const fxmlEngine: EngineDef = {
     const parsed = parsePortalXml(text, absolute);
     return {
       url: absolute,
-      title: ctx.titleHint || parsed.title || 'Каталог',
+      title: ctx.titleHint || parsed.title || t('data.portal.catalog'),
       items: parsed.items,
       groups: parsed.groups,
       warnings: parsed.warnings,
@@ -75,7 +76,14 @@ export const fxmlEngine: EngineDef = {
       forceList: parsed.forceList,
     };
   },
-  meta: { label: 'FXML', icon: 'fxml', description: 'Страница-каталог', catalog: true },
+  meta: {
+    label: 'FXML',
+    icon: 'fxml',
+    get description() {
+      return t('data.portal.fxmlDesc');
+    },
+    catalog: true,
+  },
 };
 
 export const jsonEngine: EngineDef = {
@@ -112,7 +120,7 @@ export const jsonEngine: EngineDef = {
     const parsed = parsePortalJson(text, absolute);
     return {
       url: absolute,
-      title: ctx.titleHint || parsed.title || 'Каталог',
+      title: ctx.titleHint || parsed.title || t('data.portal.catalog'),
       items: parsed.items,
       groups: parsed.groups,
       warnings: parsed.warnings,
@@ -121,5 +129,12 @@ export const jsonEngine: EngineDef = {
       forceList: parsed.forceList,
     };
   },
-  meta: { label: 'JSON', icon: 'json', description: 'JSON-каталог', catalog: true },
+  meta: {
+    label: 'JSON',
+    icon: 'json',
+    get description() {
+      return t('data.portal.jsonDesc');
+    },
+    catalog: true,
+  },
 };

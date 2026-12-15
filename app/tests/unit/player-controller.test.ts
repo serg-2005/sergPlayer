@@ -75,7 +75,7 @@ import { PlayerController } from '../../src/media/player';
 import { initialPlayerState, player } from '../../src/media/player-state';
 import { DEFAULT_SETTINGS, saveSettings } from '../../src/core/settings';
 import { clearHistory, history, recordPlay, updatePosition } from '../../src/store/history';
-import { favorites } from '../../src/store/favorites';
+import { activeFavoriteEntries, favoriteEntries, favorites } from '../../src/store/favorites';
 import { infoProviders } from '../../src/modules/registry';
 
 const ORIGINAL_UA = navigator.userAgent;
@@ -170,6 +170,7 @@ describe('PlayerController', () => {
     hlsMock.state.instances.length = 0;
     localStorage.clear();
     favorites.value = [];
+    favoriteEntries.value = [];
     clearHistory();
     player.value = { ...initialPlayerState };
     saveSettings({ ...DEFAULT_SETTINGS, timeoutSec: 5, bufferSec: 30, autoplay: true });
@@ -278,6 +279,62 @@ describe('PlayerController', () => {
       expect(player.value.resumeOffer).toBeUndefined();
     });
 
+    it('resumes a release file after a module rewrote the stream item', () => {
+      const release: MediaItem = {
+        id: 'rutor:42:file:2',
+        name: 'Серия 02.mkv',
+        url: 'http://TORRSERVE_IP:8090/stream/s02.mkv?link=abc&index=2&play',
+        kind: 'movie',
+        group: 'Файлы',
+      };
+      const list = {
+        pageUrl: 'rutor://torrent/42',
+        pageTitle: 'Тестовый сериал',
+        itemId: release.id,
+        index: 1,
+      };
+      recordPlay('src1', release, { list });
+      updatePosition('src1|rutor:42:file:2', 42, 100);
+
+      // The TorrServe handler opens a rewritten item with a fresh stream id.
+      const stream: MediaItem = {
+        id: 'hash-of-local-stream',
+        name: 's02.mkv',
+        url: 'http://127.0.0.1:8099/torrent/stream/s02.mkv?link=abc&index=2&room=8',
+        kind: 'movie',
+      };
+      controller.setIntent({
+        sourceId: 'src1',
+        itemId: release.id,
+        url: release.url,
+        name: release.name,
+        group: release.group,
+        kind: release.kind,
+        startAt: 0,
+        list,
+      });
+      controller.open([stream], 0, 'src1', 'Source 1');
+
+      expect(player.value.resumeOffer).toEqual({ position: 42, duration: 100 });
+      // The entry keeps the catalog identity and context instead of spawning
+      // a second history row for the stream hash.
+      expect(history.value).toHaveLength(1);
+      expect(history.value[0]).toMatchObject({ itemId: release.id, list });
+      expect(history.value[0].url).toBe(stream.url);
+    });
+
+    it('offers the start position carried by a pending intent', () => {
+      const stream: MediaItem = {
+        id: 'hash-2',
+        name: 's03.mkv',
+        url: 'http://127.0.0.1:8099/torrent/stream/s03.mkv',
+        kind: 'movie',
+      };
+      controller.setIntent({ sourceId: 'src1', itemId: 'rutor:42:file:3', url: 'http://TORRSERVE_IP/s03', startAt: 37 });
+      controller.open([stream], 0, 'src1', 'Source 1');
+      expect(player.value.resumeOffer).toEqual({ position: 37, duration: 0 });
+    });
+
     it('saves the watch position on close for VOD', () => {
       controller.open([MOVIE], 0, 'src1', 'Source 1');
       video.__setDuration(60);
@@ -303,10 +360,26 @@ describe('PlayerController', () => {
       controller.toggleFavorite();
       expect(player.value.favorite).toBe(true);
       expect(favorites.value).toContain('src1|m1');
+      expect(activeFavoriteEntries.value.some((e) => e.key === 'src1|m1' && e.item.name === MOVIE.name)).toBe(true);
 
       controller.close();
       controller.open([MOVIE], 0, 'src1', 'Source 1');
       expect(player.value.favorite).toBe(true);
+    });
+
+    it('persists live TV channel into playlists favorites and respects item.sourceId', () => {
+      const chA: MediaItem = { ...LIVE_A, sourceId: 'srcA' };
+      const chB: MediaItem = { ...LIVE_B, sourceId: 'srcB' };
+      controller.open([chA, chB], 0, 'srcA', 'Source A');
+      controller.toggleFavorite();
+      expect(favorites.value).toContain('srcA|l1');
+      expect(activeFavoriteEntries.value.find((e) => e.key === 'srcA|l1')?.category).toBe('playlists');
+
+      controller.zap(1);
+      expect(player.value.favorite).toBe(false);
+      controller.toggleFavorite();
+      expect(favorites.value).toContain('srcB|l2');
+      expect(activeFavoriteEntries.value.find((e) => e.key === 'srcB|l2')?.category).toBe('playlists');
     });
   });
 
@@ -469,6 +542,39 @@ describe('PlayerController', () => {
       expect(video.play).not.toHaveBeenCalled();
       expect(player.value.status).toBe('paused');
       expect(player.value.controls).toBe(true);
+
+      // Watchdog must NOT kill a paused stream when autoplay is off.
+      vi.advanceTimersByTime(10_000);
+      expect(player.value.status).toBe('paused');
+    });
+
+    it('does not trigger startup timeout while paused on the resume offer', () => {
+      controller.open([MOVIE], 0, 'src1', 'Source 1', 120);
+      expect(player.value.resumeOffer).toBeDefined();
+      video.__setPaused(false);
+      video.dispatchEvent(new Event('playing'));
+      expect(player.value.status).toBe('paused');
+
+      vi.advanceTimersByTime(10_000);
+      expect(player.value.status).toBe('paused');
+      expect(player.value.error).toBeUndefined();
+    });
+
+    it('clears lastSeekTarget after 2.5s even if the decoder snapped > 1.5s to a keyframe', () => {
+      controller.open([MOVIE], 0, 'src1', 'Source 1');
+      video.__setPaused(false);
+      video.dispatchEvent(new Event('playing'));
+      video.__setDuration(100);
+
+      controller.seekToRatio(0.5); // target = 50
+      video.currentTime = 46; // keyframe snapped 4s away (> 1.5s)
+      video.dispatchEvent(new Event('timeupdate'));
+      expect(player.value.currentTime).toBe(50);
+
+      vi.advanceTimersByTime(2600);
+      video.currentTime = 47;
+      video.dispatchEvent(new Event('timeupdate'));
+      expect(player.value.currentTime).toBe(47);
     });
 
     it('moves the slider while a seek key is held, commits on release and only falls back after 6 s', () => {
@@ -723,6 +829,19 @@ describe('PlayerController', () => {
       expect(player.value.controls).toBe(true);
     });
 
+    it('includes MediaError code and message in native stream errors when present', () => {
+      controller.open([MOVIE], 0, 'src1', 'Source 1');
+      Object.defineProperty(video, 'error', {
+        configurable: true,
+        value: { code: 4, message: 'DEMUXER_ERROR_NO_SUPPORTED_STREAMS' },
+      });
+      video.dispatchEvent(new Event('error'));
+
+      expect(player.value.status).toBe('error');
+      expect(player.value.error).toContain('MEDIA_ERR_SRC_NOT_SUPPORTED (4)');
+      expect(player.value.error).toContain('DEMUXER_ERROR_NO_SUPPORTED_STREAMS');
+    });
+
     it('retries alternate URLs before giving up (native)', () => {
       const item: MediaItem = { ...MOVIE, altUrls: ['http://cdn.example/backup.mp4'] };
       controller.open([item], 0, 'src1', 'Source 1');
@@ -845,6 +964,33 @@ describe('PlayerController', () => {
       controller.attach(video);
       expect(video.src).toContain('movie.mp4');
       expect(player.value.status).toBe('loading');
+    });
+  });
+
+  describe('playback rate control', () => {
+    it('steps and sets playback rate on VOD, reapplies on metadata, ignores live, and resets on close', () => {
+      controller.open([MOVIE], 0, 'src1', 'Source 1');
+      expect(player.value.playbackRate).toBe(1);
+
+      expect(controller.stepPlaybackRate(1)).toBe(1.25);
+      expect(player.value.playbackRate).toBe(1.25);
+      expect(video.playbackRate).toBe(1.25);
+
+      video.playbackRate = 1;
+      video.__setDuration(120);
+      video.dispatchEvent(new Event('loadedmetadata'));
+      expect(video.playbackRate).toBe(1.25);
+
+      expect(controller.stepPlaybackRate(-1)).toBe(1);
+      expect(controller.stepPlaybackRate(-1)).toBe(0.75);
+      expect(player.value.playbackRate).toBe(0.75);
+
+      controller.close();
+      expect(player.value.playbackRate).toBe(1);
+
+      controller.open([LIVE_A], 0, 'src1', 'Source 1');
+      expect(controller.setPlaybackRate(1.5)).toBe(1);
+      expect(player.value.playbackRate).toBe(1);
     });
   });
 });

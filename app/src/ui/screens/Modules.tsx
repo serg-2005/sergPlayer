@@ -1,6 +1,6 @@
 import { Fragment, type JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { Blocks, Cpu, Download, ListChecks, Magnet, Palette, Puzzle, Search, Settings2, SlidersHorizontal, Smartphone } from 'lucide-preact';
+import { Blocks, Cpu, Download, ListChecks, Magnet, Palette, Puzzle, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone } from 'lucide-preact';
 import { lang, localizeText, t } from '../../core/i18n';
 import { describeFetchError } from '../../data/fetch';
 import { createHostDeps } from '../../modules/deps';
@@ -51,6 +51,8 @@ const MENU_ICONS: Record<string, IconComponent> = {
   settings: Settings2,
   torrserve: Magnet,
   magnet: Magnet,
+  update: RefreshCw,
+  download: Download,
 };
 
 function kindGroupLabel(kind: ModuleKind): string {
@@ -82,7 +84,7 @@ function settingGroups(defs: ModuleSettingDef[]): { title: string; defs: ModuleS
   const groups: { title: string; defs: ModuleSettingDef[] }[] = [];
   for (const def of defs) {
     if (def.hidden) continue;
-    const title = def.section || '';
+    const title = localized(def.section, '');
     let group = groups.find((entry) => entry.title === title);
     if (!group) {
       group = { title, defs: [] };

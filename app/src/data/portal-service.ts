@@ -1,11 +1,12 @@
-import type { SourceConfig } from './models';
-import type { MediaItem, PortalControl, SortOption } from './models';
+import type { CardSearchContext, MediaItem, PortalControl, SortOption, SourceConfig } from './models';
 import { engineForContent, engineForSource } from '../modules/registry';
 import { fetchText } from './fetch';
 import { logger } from '../core/logger';
 import { settings } from '../core/settings';
 import { normalizeGithubUrl, resolveUrl } from '../core/utils';
 import { resolveModulePage } from '../core/module-pages';
+import { t } from '../core/i18n';
+import { LruMap } from '../core/lru';
 
 export interface PortalPage {
   url: string;
@@ -29,9 +30,17 @@ export interface PortalPage {
   /** A release/file-list page renders as a list only: its value is the
    *  description panel, not artwork. */
   forceList?: boolean;
+  /** Optional card search context for background missing-resource & "Find more" resolution. */
+  card?: CardSearchContext;
 }
 
-const cache = new Map<string, PortalPage>();
+const cache = new LruMap<string, PortalPage>(40);
+
+export function peekPortalPage(url: string): PortalPage | undefined {
+  const injected = resolveModulePage(url);
+  if (injected) return injected;
+  return cache.get(normalizeGithubUrl(resolveUrl(url)));
+}
 
 /**
  * Loads any page inside a portal (FXML, XML, JSON or even an M3U sub-list).
@@ -76,8 +85,8 @@ export async function loadPortalPage(
   });
   const engine = engineForContent(text, absolute);
   if (!engine?.loadPage) {
-    if (engine?.id === 'xmltv') throw new Error('Это XMLTV-гид, а не каталог');
-    throw new Error('Формат страницы не поддерживается');
+    if (engine?.id === 'xmltv') throw new Error(t('data.portalXmltvError'));
+    throw new Error(t('data.portalUnsupported'));
   }
   const loaded = await engine.loadPage({ sourceId: options.source?.id ?? '', url: absolute, titleHint, text, source: options.source });
   const page: PortalPage = { ...loaded };

@@ -22,7 +22,7 @@ archive with a `manifest.json`.
 | kind | Purpose | Code? | Example |
 |---|---|---|---|
 | `engine` | **Parser engine** — machinery for a class of sources (playlist format, site API, catalog) | yes (`entry`) | `sp.engine.page` (engine `'page'`), `sp.engine.jsonapi` (engine `'jsonapi'`), torrserve |
-| `parser` | **Parser** — a concrete catalog/site on top of an engine | optional | rutor, liftw on engine `'page'`; declarative configs on `'jsonapi'` |
+| `parser` | **Parser** — a concrete catalog/site on top of an engine | optional | rutor, nnmclub, filmix, seasonvar, freetv, liftw on engine `'page'`; declarative configs on `'jsonapi'` |
 | `plugin` | **Plugin** — features: settings, menu items, URL handlers, gates, player overlays | yes (`entry`) | torrserve client, parental (PIN), eim |
 | `skin` | **Skin** — appearance (data only, no code) | no | user themes |
 
@@ -37,7 +37,10 @@ my-module.zip
 Archive limit — **5 MB**, unpacked — **25 MB**. Build:
 `node modules/build.mjs <id>` (takes `modules/<id>/`, **validates it** and
 writes the zip to `modules/dist/`). Check without building:
-`node modules/validate.mjs <dir|zip>`.
+`node modules/validate.mjs <dir|zip>`. Service folders and files (`src/`,
+`*.backpressure`) never reach the zip: the builder skips them, so
+`sp.torrent.local-2.26.6.zip` contains exactly `engine.js`, `main.js` and
+`manifest.json`.
 
 ### manifest.json
 
@@ -108,8 +111,10 @@ crash never takes the app down: the module is marked broken and disabled.
 
 For modules that need real Node (TCP/DHT, stream processing, etc. — e.g.
 `sp.torrent.local`), the app's phone service (`com.serg4.player.phone`)
-provides a **generic Node host**. No module code ends up in the app ipk: the
-module uploads its engine into the service at runtime.
+provides a **generic Node host**. The built code has no module code at all:
+the engine arrives inside the module's zip and is uploaded into the service at
+runtime (archives in the ipk's `modules/` folder are installed on the first
+launch).
 
 - **Manifest**: `"nodeEngine": { "entry": "engine.js" }` — the file must be in
   the archive; the installer and `modules/validate.mjs` check it like `entry`.
@@ -405,23 +410,33 @@ const off = sp.events.onLocal('ping', (p) => {}); // subscribe to your own event
 
 ## 6. Installation and management
 
-1. **From a phone**: in the app "Sources → From phone" (QR) → on the phone page
-   open the **Modules** tab → pick the zip. Or the **Backup** tab → upload a
-   whole archive.
+1. **From a phone**: "Sources → From phone" (QR) → the phone page's
+   **"Установить файл"** (install file) field on the Playlists tab. The type
+   is detected from the content: playlist (text or a zip containing one),
+   module/skin (zip with `manifest.json`), bundle (module + playlist in one
+   zip), backup (`backup.json`). An `.ipk` is not installed from this page:
+   it goes through LG Content Store / `ares-install`. Modules can also be
+   installed one zip at a time on the **Modules** tab.
 2. **From the app**: Settings → "Modules" category → "Install module" → archive URL.
 3. Enable/disable/delete — there or from the phone. Built-in engines
    (M3U, Xtream, FXML/XML, JSON, XMLTV) can be disabled but not deleted.
 4. Modules and their settings are part of the backup archive ("Transfer" in
    settings).
+5. **The ipk** carries `modules/` and the `<meta name="sp-full">` marker; on
+   the first launch the app installs those archives through the normal
+   installer (dependencies first) and remembers the pass in `localStorage`
+   (`asp4.embedded.done`).
 
 ## 7. Rules for "store" apps
 
-Modules are not part of the ipk and are never installed automatically: a clean
-sergPlayer is just a playlist player. If you write a module that deals with
-content or services requiring caution (torrents, bypasses), it remains the
-responsibility of the user who installed it. Do not bypass DRM, captchas or
-authorization; do not use `eval`; set `identity: false` for third-party
-requests so the device MAC/User-Agent never leaks.
+The distributed ipk carries every built module and installs them on the first
+launch through the same installer; the user can still disable or remove them.
+New modules are installed from the phone or by URL. If you write a module that
+deals with content or
+services requiring caution (torrents, bypasses), it remains the responsibility
+of the user who installed it. Do not bypass DRM, captchas or authorization; do
+not use `eval`; set `identity: false` for third-party requests so the device
+MAC/User-Agent never leaks.
 
 Engine page context (`loadPage(ctx)`) may carry `ctx.source` with a `provider`
 block (`proxyTemplate`, `deviceMac`, `deviceId`, `userAgent`, `sendIdentity`):
@@ -434,8 +449,10 @@ module passes its own context.
 
 Working modules in the repository: `modules/torrserve/` (engine + magnet
 handler + buffering overlay + settings), `modules/page-engine/`,
-`modules/jsonapi/` (engine for declarative JSON API configs), `modules/liftw/`,
-`modules/rutor/` (catalog parsers), `modules/parental/` (PIN gate),
+`modules/jsonapi/` (engine for declarative JSON API configs),
+`modules/torrent-local/` (local torrent engine), `modules/liftw/`,
+`modules/rutor/`, `modules/nnmclub/`, `modules/filmix/`, `modules/seasonvar/`,
+`modules/freetv/` (catalog parsers), `modules/parental/` (PIN gate),
 `modules/eim/` (TV input registration). Module tests:
 `app/tests/unit/*-module.test.ts`, `module-events/strings/jsonapi/installer-extras/modules-cli`
 (zip install → registrations → scenarios).

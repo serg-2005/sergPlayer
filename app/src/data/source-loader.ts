@@ -2,6 +2,7 @@ import type { LoadedPlaylist, SourceConfig, SourceType } from './models';
 import type { EngineLoadOptions, EngineParseContext } from '../modules/types';
 import { engineForContent, engineForSource, findEngine, parserForUrl } from '../modules/registry';
 import { fetchText } from './fetch';
+import { t } from '../core/i18n';
 import { normalizeGithubUrl, resolveUrl } from '../core/utils';
 
 export type LoadSourceOptions = EngineLoadOptions;
@@ -26,7 +27,7 @@ export async function loadSourceContent(
   // (b) An explicitly configured type resolves to the engine with that id.
   if (type !== 'auto') {
     const engine = findEngine(type);
-    if (!engine) throw new Error(`Парсер «${type}» отключён`);
+    if (!engine) throw new Error(t('data.loaderParserDisabled', { type }));
     return engine.parse(ctx);
   }
 
@@ -40,7 +41,7 @@ export async function loadSourceContent(
   const targetUrl = normalizeGithubUrl(url);
   const text = options.text ?? (await fetchText(targetUrl, options));
   const detected = engineForContent(text, targetUrl);
-  if (!detected) throw new Error('Не удалось определить формат источника');
+  if (!detected) throw new Error(t('data.loaderUnknownFormat'));
   return detected.parse({ ...ctx, url: targetUrl, options: { ...options, text } });
 }
 
@@ -61,7 +62,7 @@ export async function loadSourceConfig(
   const withSource: LoadSourceOptions = { ...options, source };
   const ctx: EngineParseContext = { sourceId: source.id, url, type: source.type, options: withSource, source };
   if (source.engine && !findEngine(source.engine)) {
-    throw new Error(`Движок «${source.engine}» отключён`);
+    throw new Error(t('data.loaderEngineDisabled', { engine: source.engine }));
   }
   const engine = engineForSource(source);
   if (engine) return engine.parse(ctx);

@@ -263,11 +263,13 @@ export class MkvDemuxer implements Demuxer {
   private clusterEnd = -1; // absolute offset; -1 = unknown size
   private clusterTimecode = 0;
   private resyncing = false;
+  private skipBytes = 0;
   // After a seek the byte estimate can land mid-GOP; the first fragment must
   // start at a random-access point or MSE cannot decode it. Drop leading
   // non-keyframes until the first keyframe of the new position.
   private awaitingKeyframe = false;
   private tracksParsed = false;
+  private hasSourceAudio = false;
 
   setFileSize(size: number): void {
     this.fileSize = size;
@@ -320,6 +322,7 @@ export class MkvDemuxer implements Demuxer {
     this.inCluster = false;
     this.clusterEnd = -1;
     this.resyncing = true;
+    this.skipBytes = 0;
     this.awaitingKeyframe = true;
     for (const track of this.tracks) {
       track.samples = [];
@@ -338,6 +341,7 @@ export class MkvDemuxer implements Demuxer {
 
   stop(): void {
     this.stopped = true;
+    this.skipBytes = 0;
     this.pending = new Uint8Array(0);
     this.tracks = [];
     this.muxer = null;
@@ -373,10 +377,26 @@ export class MkvDemuxer implements Demuxer {
   private parse(): void {
     for (;;) {
       if (this.stopped) return;
-      if (this.resyncing && !this.resync()) return;
       const bytes = this.pending;
       const pos = this.cursor;
-      if (pos >= bytes.length) return;
+      if (this.skipBytes > 0) {
+        const avail = bytes.length - pos;
+        const take = Math.min(this.skipBytes, avail);
+        this.cursor = pos + take;
+        this.skipBytes -= take;
+        if (this.skipBytes > 0) {
+          this.pendingStart += this.cursor;
+          this.pending = new Uint8Array(0);
+          this.cursor = 0;
+          return;
+        }
+        this.compact();
+        continue;
+      }
+      if (this.resyncing && !this.resync()) return;
+      const activeBytes = this.pending;
+      const activePos = this.cursor;
+      if (activePos >= activeBytes.length) return;
 
       if (this.inCluster) {
         // Exit a sized cluster once we reach its end.
@@ -384,30 +404,30 @@ export class MkvDemuxer implements Demuxer {
           this.inCluster = false;
           continue;
         }
-        const id = readId(bytes, pos);
+        const id = readId(activeBytes, activePos);
         if (!id) return;
         // For unknown-size clusters, a top-level ID marks the cluster's end.
         if (this.clusterEnd < 0 && isTopLevel(id.id)) {
           this.inCluster = false;
           continue;
         }
-        const size = readSize(bytes, pos + id.length);
+        const size = readSize(activeBytes, activePos + id.length);
         if (!size) return;
-        const dataStart = pos + id.length + size.length;
+        const dataStart = activePos + id.length + size.length;
         const dataEnd = dataStart + size.value;
-        if (size.value !== UNKNOWN_SIZE && dataEnd > bytes.length) return; // wait for full child
-        this.handleClusterChild(id.id, bytes, dataStart, size.value);
+        if (size.value !== UNKNOWN_SIZE && dataEnd > activeBytes.length) return; // wait for full child
+        this.handleClusterChild(id.id, activeBytes, dataStart, size.value);
         this.cursor = size.value === UNKNOWN_SIZE ? dataStart : dataEnd;
         this.compact();
         continue;
       }
 
-      const id = readId(bytes, pos);
+      const id = readId(activeBytes, activePos);
       if (!id) return;
-      const size = readSize(bytes, pos + id.length);
+      const size = readSize(activeBytes, activePos + id.length);
       if (!size) return;
       const headerLen = id.length + size.length;
-      const dataStart = pos + headerLen;
+      const dataStart = activePos + headerLen;
 
       if (id.id === ID_SEGMENT) {
         this.cursor = dataStart; // descend into Segment children
@@ -422,11 +442,26 @@ export class MkvDemuxer implements Demuxer {
         this.compact();
         continue;
       }
-      // Non-cluster elements: wait for the full body, then parse or skip.
-      if (size.value !== UNKNOWN_SIZE && dataStart + size.value > bytes.length) return;
+      // Info/Tracks must be buffered for parsing (capped at 16 MB); large skippable
+      // elements (Void, Attachments, Cues, Tags) are discarded incrementally.
+      if (id.id === ID_INFO || id.id === ID_TRACKS) {
+        if (size.value !== UNKNOWN_SIZE && size.value > 16 * 1024 * 1024) {
+          this.onError?.('mkv-oversize-header');
+          this.stopped = true;
+          return;
+        }
+        if (size.value !== UNKNOWN_SIZE && dataStart + size.value > activeBytes.length) return;
+      } else if (size.value !== UNKNOWN_SIZE && dataStart + size.value > activeBytes.length) {
+        const already = activeBytes.length - dataStart;
+        this.skipBytes = size.value - already;
+        this.pendingStart += activeBytes.length;
+        this.pending = new Uint8Array(0);
+        this.cursor = 0;
+        return;
+      }
       const bodyLen = size.value === UNKNOWN_SIZE ? 0 : size.value;
-      if (id.id === ID_INFO) this.parseInfo(bytes, dataStart, bodyLen);
-      else if (id.id === ID_TRACKS) this.parseTracks(bytes, dataStart, bodyLen);
+      if (id.id === ID_INFO) this.parseInfo(activeBytes, dataStart, bodyLen);
+      else if (id.id === ID_TRACKS) this.parseTracks(activeBytes, dataStart, bodyLen);
       // EBML header, SeekHead, Cues, Tags, etc. are skipped.
       this.cursor = dataStart + bodyLen;
       this.compact();
@@ -759,6 +794,7 @@ export class MkvDemuxer implements Demuxer {
       pos = ds + size.value;
     }
     if (!track.number || !track.codecId) return;
+    if (track.type === 'audio') this.hasSourceAudio = true;
     const codec = codecString(track);
     if (!codec) {
       logger.warn('mkv-demux', `unsupported codec ${track.codecId} (track ${track.number})`);
@@ -856,6 +892,12 @@ export class MkvDemuxer implements Demuxer {
     );
     if (heAac) {
       if (this.tracksParsed) this.onError?.('unsupported-audio-he-aac');
+      return;
+    }
+    // Never play silent video when the MKV has audio tracks (AC3/EAC3/DTS/etc.)
+    // that MSE cannot decode: fail fast so the player falls back to native with sound.
+    if (this.hasSourceAudio && !this.tracks.some((t) => t.type === 'audio')) {
+      if (this.tracksParsed) this.onError?.('unsupported:audio');
       return;
     }
     this.muxer = new Fmp4Muxer(configs);

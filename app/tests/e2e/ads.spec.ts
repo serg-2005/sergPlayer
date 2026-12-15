@@ -22,7 +22,6 @@ async function openDemoGrid(page: Page): Promise<void> {
   });
   await waitForApp(page);
   await page.evaluate(() => {
-    window.__asp.addDemoSources();
     window.__asp.navigate({
       name: 'portal',
       sourceId: 'demo-fxml',
@@ -141,7 +140,6 @@ test('owner feed loads by default with no custom URL and no test hook', async ({
   });
   await waitForApp(page);
   await page.evaluate(() => {
-    window.__asp.addDemoSources();
     window.__asp.navigate({
       name: 'portal',
       sourceId: 'demo-fxml',

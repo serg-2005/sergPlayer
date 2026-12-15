@@ -2,14 +2,21 @@ import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Check, ChevronRight, Send, Smartphone } from 'lucide-preact';
 import type { SourceConfig, SourceType } from '../../data/models';
-import { activeScopeId, focusFirst, setActiveScope, type ScopeId } from '../../core/focus';
+import { activeScopeId, focusFirst, recoverFocusInScope, setActiveScope, type ScopeId } from '../../core/focus';
 import { t, lang, localizeText } from '../../core/i18n';
 import { pushKeyHandler } from '../../core/input';
-import { openDialog, closeDialog, dialogStack, type DialogRequest, type SelectOption } from '../../store/ui';
+import {
+  openDialog,
+  closeDialog,
+  dialogStack,
+  peekPendingRestore,
+  type DialogRequest,
+  type SelectOption,
+} from '../../store/ui';
+import { playerOpen } from '../../media/player-state';
 import { phoneSearchRequest } from '../../store/search';
 import { navigate } from '../../core/router';
 import { addSource, removeSource, sources, updateSource } from '../../store/sources';
-import { effectiveUserAgent, resolveProvider } from '../../core/identity';
 import { settings, updateSettings } from '../../core/settings';
 import { forgetSourceRuntime, ensurePlaylist } from '../../store/data';
 import { deletePlaylistCache } from '../../data/cache';
@@ -44,6 +51,8 @@ import { setLocalAds } from '../../store/ads';
 import { QrCode } from './QrCode';
 import { Spinner } from './common';
 import { VirtualKeyboard } from './VirtualKeyboard';
+import { openExternalUrl } from '../../core/external';
+import { launchHomebrewChannel, skipUpdateVersion, type UpdateInfo } from '../../core/updates';
 
 function DialogShell({
   title,
@@ -115,10 +124,7 @@ function SelectDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: '
               data-autofocus={selected ? '' : undefined}
               onClick={() => {
                 closeDialog();
-                // Let the focus restore from closeDialog run first; an option may
-                // open another dialog (source actions), and that dialog should
-                // remember the field/button underneath, not the closing row.
-                requestAnimationFrame(() => dialog.onSelect(option.value));
+                dialog.onSelect(option.value);
               }}
             >
               <span class="list-main">
@@ -163,6 +169,7 @@ function InputDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'i
       {(dialog.native ?? settings.value.nativeKeyboard) ? (
         <input
           class="text-input"
+          data-focusable
           data-autofocus
           autofocus
           type={dialog.password ? 'password' : 'text'}
@@ -312,10 +319,6 @@ function SourceDialogView({
   const [username, setUsername] = useState(existing?.username ?? '');
   const [password, setPassword] = useState(existing?.password ?? '');
   const [epgUrl, setEpgUrl] = useState(existing?.epgUrl ?? '');
-  const [pProxy, setPProxy] = useState(existing?.provider?.proxyTemplate ?? '');
-  const [pMac, setPMac] = useState(existing?.provider?.deviceMac ?? '');
-  const [pId, setPId] = useState(existing?.provider?.deviceId ?? '');
-  const [pUa, setPUa] = useState(existing?.provider?.userAgent ?? '');
   const [poster, setPoster] = useState(existing?.poster ?? '');
   const [makeDefault, setMakeDefault] = useState(!!existing && settings.value.defaultSourceId === existing.id);
   const fileInput = useRef<HTMLInputElement | null>(null);
@@ -344,7 +347,7 @@ function SourceDialogView({
       title,
       value,
       language,
-      placeholder: language === 'ru' ? 'Название' : 'https://…',
+      placeholder: language === 'ru' ? t('sources.namePlaceholder') : t('sources.urlPlaceholder'),
       onApply,
     });
   };
@@ -352,32 +355,20 @@ function SourceDialogView({
   const validate = (): string => {
     if (!name.trim()) return t('sources.requiredName');
     if (!url.trim()) return t('sources.requiredUrl');
-    if (type === 'xtream' && (!username.trim() || !password.trim())) return 'Xtream: нужны логин и пароль';
+    if (type === 'xtream' && (!username.trim() || !password.trim())) return t('dialog.xtreamNeedCreds');
     // Module engines validate their own URL shape (custom URL schemes) — the
     // engine's meta.validateUrl decides.
     const engine = findEngine(type);
     if (engine?.meta?.validateUrl) {
       return engine.meta.validateUrl(url.trim()) ?? '';
     }
-    if (!/^https?:\/\//i.test(url) && !/^(demo|\.?\/)/i.test(url) && !/^player_api\.php/i.test(url)) {
+    if (!/^https?:\/\//i.test(url) && !/^\.?\//i.test(url) && !/^player_api\.php/i.test(url)) {
       return t('sources.invalidUrl');
     }
     return '';
   };
 
-  // Per-playlist provider identity: only non-empty fields are stored, the
-  // rest inherit the global Settings values ('' can only be set via backup).
-  const buildProvider = (): SourceConfig['provider'] => {
-    const provider: NonNullable<SourceConfig['provider']> = {};
-    if (pProxy.trim()) provider.proxyTemplate = pProxy.trim();
-    if (pMac.trim()) provider.deviceMac = pMac.trim();
-    if (pId.trim()) provider.deviceId = pId.trim();
-    if (pUa.trim()) provider.userAgent = pUa.trim();
-    return Object.keys(provider).length ? provider : undefined;
-  };
-
   const draft = (): SourceConfig => ({
-
     id: existing?.id || 'draft',
     name: name.trim(),
     type,
@@ -385,7 +376,6 @@ function SourceDialogView({
     username: username.trim() || undefined,
     password: password.trim() || undefined,
     epgUrl: epgUrl.trim() || undefined,
-    provider: buildProvider(),
     createdAt: existing?.createdAt || Date.now(),
   });
 
@@ -432,7 +422,6 @@ function SourceDialogView({
         password: password.trim() || undefined,
         epgUrl: epgUrl.trim() || undefined,
         poster: poster || undefined,
-        provider: buildProvider(),
       });
       await deletePlaylistCache(existing.id);
       forgetSourceRuntime(existing.id);
@@ -445,7 +434,6 @@ function SourceDialogView({
         password: password.trim() || undefined,
         epgUrl: epgUrl.trim() || undefined,
         poster: poster || undefined,
-        provider: buildProvider(),
         updatedAt: Date.now(),
       };
       toast(t('sources.updatedToast'), 'success');
@@ -458,7 +446,6 @@ function SourceDialogView({
         password: password.trim() || undefined,
         epgUrl: epgUrl.trim() || undefined,
         poster: poster || undefined,
-        provider: buildProvider(),
       });
       toast(t('sources.added'), 'success');
     }
@@ -534,7 +521,14 @@ function SourceDialogView({
               {t('sources.posterPick')}
             </button>
             {poster ? (
-              <button class="btn" data-focusable onClick={() => setPoster('')}>
+              <button
+                class="btn"
+                data-focusable
+                onClick={() => {
+                  setPoster('');
+                  requestAnimationFrame(() => recoverFocusInScope('overlay'));
+                }}
+              >
                 {t('sources.posterRemove')}
               </button>
             ) : null}
@@ -570,43 +564,6 @@ function SourceDialogView({
           <div class="dialog-label">{t('sources.epg')}</div>
           <button class="field-button" data-focusable onClick={() => ask(t('sources.epg'), epgUrl, setEpgUrl, 'en')}>
             <span class={`value ${epgUrl ? '' : 'is-empty'}`}>{epgUrl || 'https://…/xmltv.xml'}</span>
-            <ChevronRight size={18} />
-          </button>
-        </div>
-        <div class="settings-group-title">{t('dialog.providerTitle')}</div>
-        <div class="dialog-field">
-          <div class="dialog-label">{t('dialog.providerProxy')}</div>
-          <button class="field-button" data-focusable onClick={() => ask(t('dialog.providerProxy'), pProxy, setPProxy, 'en')}>
-            <span class={`value ${pProxy ? '' : 'is-empty'}`}>
-              {pProxy || `${t('dialog.providerInherit')}: ${resolveProvider().proxyTemplate || '—'}`}
-            </span>
-            <ChevronRight size={18} />
-          </button>
-        </div>
-        <div class="dialog-field">
-          <div class="dialog-label">{t('dialog.providerMac')}</div>
-          <button class="field-button" data-focusable onClick={() => ask(t('dialog.providerMac'), pMac, setPMac, 'en')}>
-            <span class={`value ${pMac ? '' : 'is-empty'}`}>
-              {pMac || `${t('dialog.providerInherit')}: ${resolveProvider().mac || '—'}`}
-            </span>
-            <ChevronRight size={18} />
-          </button>
-        </div>
-        <div class="dialog-field">
-          <div class="dialog-label">{t('dialog.providerId')}</div>
-          <button class="field-button" data-focusable onClick={() => ask(t('dialog.providerId'), pId, setPId, 'en')}>
-            <span class={`value ${pId ? '' : 'is-empty'}`}>
-              {pId || `${t('dialog.providerInherit')}: ${resolveProvider().id || '—'}`}
-            </span>
-            <ChevronRight size={18} />
-          </button>
-        </div>
-        <div class="dialog-field">
-          <div class="dialog-label">{t('dialog.providerUa')}</div>
-          <button class="field-button" data-focusable onClick={() => ask(t('dialog.providerUa'), pUa, setPUa, 'en')}>
-            <span class={`value ${pUa ? '' : 'is-empty'}`}>
-              {pUa || `${t('dialog.providerInherit')}: ${(resolveProvider().userAgent || effectiveUserAgent()).slice(0, 42)}`}
-            </span>
             <ChevronRight size={18} />
           </button>
         </div>
@@ -934,6 +891,63 @@ function FeedbackDialogView(): JSX.Element {
   );
 }
 
+function UpdateDialogView({ info }: { info: UpdateInfo }): JSX.Element {
+  return (
+    <DialogShell
+      wide
+      title={t('update.title')}
+      foot={
+        <>
+          <button class="btn" data-focusable onClick={() => closeDialog()}>
+            {t('update.later')}
+          </button>
+          <button
+            class="btn"
+            data-focusable
+            onClick={() => {
+              skipUpdateVersion(info.version);
+              closeDialog();
+            }}
+          >
+            {t('update.skipVersion')}
+          </button>
+          <button
+            class="btn"
+            data-focusable
+            onClick={() => {
+              void launchHomebrewChannel().then((ok) => {
+                if (!ok) toast(t('update.homebrewMissing'), 'info');
+              });
+            }}
+          >
+            {t('update.openHomebrew')}
+          </button>
+          <button
+            class="btn primary"
+            data-focusable
+            data-autofocus
+            onClick={() => {
+              openExternalUrl(info.htmlUrl);
+            }}
+          >
+            {t('update.openBrowser')}
+          </button>
+        </>
+      }
+    >
+      <div class="feedback-card">
+        <QrCode value={info.ipkUrl || info.htmlUrl} />
+        <div class="feedback-copy">
+          <div class="feedback-title">{t('update.versions', { current: info.currentVersion, next: info.version })}</div>
+          <div class="feedback-hint" style={{ marginTop: '0.35rem' }}>{t('update.whatsNew')}</div>
+          <div class="update-notes">{info.notes || t('update.noNotes')}</div>
+          <div class="feedback-hint">{t('update.howToInstall')}</div>
+        </div>
+      </div>
+    </DialogShell>
+  );
+}
+
 function renderDialog(dialog: DialogRequest): JSX.Element {
   switch (dialog.kind) {
     case 'confirm':
@@ -952,6 +966,8 @@ function renderDialog(dialog: DialogRequest): JSX.Element {
       return <PhoneImportDialogView search={Boolean(dialog.search)} />;
     case 'feedback':
       return <FeedbackDialogView />;
+    case 'update':
+      return <UpdateDialogView info={dialog.info} />;
     default:
       return <div />;
   }
@@ -961,6 +977,7 @@ export function DialogLayer(): JSX.Element | null {
   const stack = dialogStack.value;
   const previousScope = useRef<ScopeId>('content');
   const previousLength = useRef(0);
+  const activeBackdropRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const length = stack.length;
@@ -971,11 +988,42 @@ export function DialogLayer(): JSX.Element | null {
         requestAnimationFrame(() => {
           if (!focusFirst('overlay')) setTimeout(() => focusFirst('overlay'), 220);
         });
+      } else if (length < previousLength.current) {
+        requestAnimationFrame(() => recoverFocusInScope('overlay'));
       }
+    } else if (playerOpen.value) {
+      const pending = peekPendingRestore();
+      const fromPlayer = Boolean(pending && document.contains(pending) && pending.closest('.player-layer'));
+      setActiveScope('overlay', { focus: fromPlayer });
     } else {
       setActiveScope(previousScope.current);
     }
     previousLength.current = length;
+  }, [stack.length]);
+
+  useEffect(() => {
+    const root = activeBackdropRef.current;
+    if (!stack.length || !root || typeof MutationObserver === 'undefined') return;
+    let raf = 0;
+    const observer = new MutationObserver(() => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (dialogStack.value.length && activeScopeId() === 'overlay') {
+          recoverFocusInScope('overlay');
+        }
+      });
+    });
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['disabled', 'data-disabled', 'hidden'],
+    });
+    return () => {
+      observer.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, [stack.length]);
 
   useEffect(() => {
@@ -995,10 +1043,17 @@ export function DialogLayer(): JSX.Element | null {
     <>
       {stack.map((dialog, index) => {
         const active = index === stack.length - 1;
+        // The platform keyboard owns the lower third of the screen: lift the
+        // dialogs that use it. The effective setting counts, not only the
+        // per-request `native` flag (the search box relies on the setting).
+        const top =
+          dialog.kind === 'input' &&
+          (dialog.top ?? (dialog.native ?? settings.value.nativeKeyboard));
         return (
           <div
             key={index}
-            class={`overlay-backdrop ${active && dialog.kind === 'input' && dialog.native ? 'native-keyboard' : ''}`}
+            ref={active ? activeBackdropRef : undefined}
+            class={`overlay-backdrop ${active && top ? 'dialog-top' : ''}`}
             data-nav-scope={active ? 'overlay' : undefined}
             style={active ? undefined : { display: 'none' }}
             aria-hidden={!active}
@@ -1021,6 +1076,10 @@ export function openSourceDialog(source?: SourceConfig, onSaved?: (source: Sourc
 
 export function openPhoneImportDialog(): void {
   openDialog({ kind: 'phone' });
+}
+
+export function openUpdateDialog(info: UpdateInfo): void {
+  openDialog({ kind: 'update', info });
 }
 
 export function openPhoneSearchDialog(): void {

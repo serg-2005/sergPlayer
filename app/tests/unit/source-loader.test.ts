@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { loadSourceConfig, loadSourceContent } from '../../src/data/source-loader';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { strToU8, zipSync } from 'fflate';
+import { loadSourceContent } from '../../src/data/source-loader';
 import { builtinEngineDefs } from '../../src/data/engines';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('built-in engines', () => {
   it('exposes all built-in engines', () => {
@@ -53,38 +58,27 @@ describe('loadSourceContent', () => {
       /формат/,
     );
   });
-});
 
-describe('demo fixtures', () => {
-  it('loads the bundled demo M3U without network access', async () => {
-    const playlist = await loadSourceConfig(
-      {
-        id: 'demo-m3u',
-        name: 'Demo',
-        type: 'm3u',
-        url: 'demo/demo.m3u',
-        epgUrl: 'demo/demo.xmltv',
-        createdAt: 0,
-        demo: true,
-      },
-      { includeVod: false },
+  it('loads a zipped M3U playlist fetched from the network', async () => {
+    const m3u = '#EXTM3U\n#EXTINF:-1 group-title="G",One\nhttp://host/one.m3u8';
+    const zip = zipSync({ 'list.m3u': new Uint8Array(strToU8(m3u)) });
+    const buffer = new Uint8Array(zip).buffer;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: { get: () => 'application/zip' },
+        body: null,
+        arrayBuffer: async () => buffer,
+        text: async () => '',
+      })),
     );
-    expect(playlist.items.length).toBeGreaterThanOrEqual(8);
-    expect(playlist.groups).toContain('Демо · Фильмы');
-    expect(playlist.items.some((item) => item.url.endsWith('/demo/sample.mp4'))).toBe(true);
-  });
 
-  it('loads the bundled demo FXML catalog', async () => {
-    const playlist = await loadSourceConfig({
-      id: 'demo-fxml',
-      name: 'Catalog',
-      type: 'fxml',
-      url: 'demo/demo.fxml',
-      createdAt: 0,
-      demo: true,
-    });
-    expect(playlist.items.length).toBe(6);
-    expect(playlist.items.some((item) => item.kind === 'page')).toBe(true);
-    expect(playlist.items.some((item) => item.name === 'Tears of Steel')).toBe(true);
+    const playlist = await loadSourceContent('s1', 'http://host/upload.zip', 'auto');
+    expect(playlist.type).toBe('m3u');
+    expect(playlist.items.map((item) => item.name)).toEqual(['One']);
+    expect(playlist.items[0].url).toBe('http://host/one.m3u8');
   });
 });

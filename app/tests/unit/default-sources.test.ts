@@ -1,10 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addTestSource, ensureDefaultSources, sources } from '../../src/store/sources';
 
 beforeEach(() => {
   localStorage.clear();
   sources.value = [];
+  vi.stubEnv('VITE_TEST_SOURCE', 'http://192.168.1.82/test.xml');
   Object.defineProperty(navigator, 'webdriver', { value: false, configurable: true });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('default test playlist', () => {

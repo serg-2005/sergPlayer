@@ -409,6 +409,26 @@ function cleanText(value: unknown, max: number): string {
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
 }
 
+const SKIN_DESCRIPTIONS: Record<string, { ru: string; en: string }> = {
+  default: { ru: 'Базовый тёмный скин sergPlayer с синим акцентом.', en: 'Default dark sergPlayer skin with blue accent.' },
+  oled: { ru: 'Чистый чёрный фон для OLED-панелей; минимум свечения.', en: 'Pure black background for OLED screens; minimal glow.' },
+  midnight: { ru: 'Глубокий синий фон с голубым акцентом.', en: 'Deep navy background with cyan-blue accent.' },
+  graphite: { ru: 'Графитовый интерфейс с оранжевым акцентом и резкими углами.', en: 'Graphite interface with orange accent and sharp corners.' },
+  forest: { ru: 'Тёмно-зелёный скин с мягким лаймовым свечением.', en: 'Dark forest green skin with soft lime glow.' },
+  ocean: { ru: 'Морской бирюзовый скин с плавными формами.', en: 'Deep ocean teal skin with smooth rounded shapes.' },
+  wine: { ru: 'Винный фон с розово-красным акцентом.', en: 'Burgundy background with rose-crimson accent.' },
+  sand: { ru: 'Тёплый тёмно-песочный интерфейс с янтарным акцентом.', en: 'Warm dark sand interface with amber accent.' },
+  classic: { ru: 'Старый интерфейс ForkPlayer/aSergPlayer: Georgia, прозрачные блоки, красный прогресс.', en: 'Classic ForkPlayer/aSergPlayer look: Georgia, translucent panels, red progress.' },
+  neon: { ru: 'Неоновый фиолетовый скин с яркими розовыми и циановыми акцентами.', en: 'Neon violet skin with bright magenta and cyan accents.' },
+};
+
+/** Localized description of a built-in or user-installed skin. */
+export function skinDescription(skin: SkinDefinition, language: 'ru' | 'en' = 'ru'): string {
+  const entry = SKIN_DESCRIPTIONS[skin.id];
+  if (entry) return language === 'en' ? entry.en : entry.ru;
+  return skin.description || '';
+}
+
 /** Human-readable reasons a skin was rejected, by language. */
 const SKIN_ERRORS: Record<'ru' | 'en', Record<string, string>> = {
   ru: {

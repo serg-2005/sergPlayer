@@ -3,7 +3,7 @@ import { addDemoThroughUi, focusText, railTo, waitForApp } from './helpers';
 
 test('boots into Sources when no default playlist is selected', async ({ page }) => {
   await waitForApp(page);
-  await expect(page.locator('.rail-item')).toHaveCount(7);
+  await expect(page.locator('.rail-item')).toHaveCount(6);
   await expect(page.getByRole('heading', { name: 'Источники' })).toBeVisible();
   expect(await focusText(page)).toBe('Добавить источник');
 
@@ -24,9 +24,6 @@ test('visits every rail destination with the D-pad', async ({ page }) => {
 
   await railTo(page, 'Поиск');
   await expect(page.getByRole('heading', { name: 'Поиск' })).toBeVisible();
-
-  await railTo(page, 'Избранное');
-  await expect(page.getByRole('heading', { name: 'Избранное' })).toBeVisible();
 
   await railTo(page, 'История');
   await expect(page.getByRole('heading', { name: 'История' })).toBeVisible();

@@ -101,6 +101,37 @@ export async function readEpgCache(key: string): Promise<{ data: EpgData; savedA
 
 export async function writeEpgCache(key: string, data: EpgData): Promise<void> {
   await write(STORE_EPG, key, data);
+  void pruneEpgCache();
+}
+
+export async function pruneEpgCache(maxAgeMs = 72 * 3600_000, maxEntries = 6): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const transaction = db.transaction(STORE_EPG, 'readwrite');
+      const store = transaction.objectStore(STORE_EPG);
+      const request = store.getAll();
+      request.onsuccess = () => {
+        const records = (request.result as RecordWrapper<EpgData>[] | undefined) ?? [];
+        const now = Date.now();
+        const fresh: RecordWrapper<EpgData>[] = [];
+        for (const rec of records) {
+          if (now - rec.savedAt > maxAgeMs) store.delete(rec.key);
+          else fresh.push(rec);
+        }
+        if (fresh.length > maxEntries) {
+          fresh.sort((a, b) => b.savedAt - a.savedAt);
+          for (let i = maxEntries; i < fresh.length; i++) store.delete(fresh[i].key);
+        }
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => resolve();
+      transaction.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
 }
 
 export async function clearPlaylistsCache(): Promise<void> {

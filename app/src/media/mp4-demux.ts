@@ -81,6 +81,18 @@ export class Mp4Demuxer implements Demuxer {
       this.onError?.(`unsupported:${codecs}`);
       return;
     }
+    if (info.audioTracks.length > 0) {
+      const audioCodec = this.audioTrack?.codec || '';
+      const mseAudioOk =
+        Boolean(audioCodec) &&
+        (typeof MediaSource === 'undefined' ||
+          typeof MediaSource.isTypeSupported !== 'function' ||
+          MediaSource.isTypeSupported(`audio/mp4; codecs="${audioCodec}"`));
+      if (!mseAudioOk) {
+        this.onError?.('unsupported:audio');
+        return;
+      }
+    }
     const fragmentOpts = {
       nbSamplesPerFragment: SAMPLES_PER_FRAGMENT,
       rapAlignement: true,

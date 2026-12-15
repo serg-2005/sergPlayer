@@ -118,6 +118,7 @@ export class AviDemuxer implements Demuxer {
   private moviEnd = -1;
   private resyncing = false;
   private unsupported = false;
+  private skipBytes = 0;
 
   setFileSize(size: number): void {
     this.fileSize = size;
@@ -155,13 +156,22 @@ export class AviDemuxer implements Demuxer {
 
   seek(timeSec: number): number | null {
     if (this.fileSize <= 0 || this.durationSec <= 0) return 0;
-    const offset = Math.max(0, Math.floor((timeSec / this.durationSec) * this.fileSize) - 8192);
+    const safeTime = Math.max(0, timeSec);
+    const offset = Math.max(0, Math.floor((safeTime / this.durationSec) * this.fileSize) - 8192);
     this.pending = new Uint8Array(0);
     this.cursor = 0;
     this.inMovi = true; // assume we land inside movi
     this.moviEnd = -1;
     this.resyncing = true;
-    for (const s of this.streams) s.samples = [];
+    this.skipBytes = 0;
+    for (const s of this.streams) {
+      s.samples = [];
+      if (s.kind === 'video') {
+        s.frameIndex = Math.round((safeTime * (s.rate || 25)) / (s.scale || 1));
+      } else {
+        s.audioDts = Math.round(safeTime * (s.sampleRate || 44100));
+      }
+    }
     return offset;
   }
 
@@ -172,6 +182,7 @@ export class AviDemuxer implements Demuxer {
 
   stop(): void {
     this.stopped = true;
+    this.skipBytes = 0;
     this.pending = new Uint8Array(0);
     this.streams = [];
     this.muxer = null;
@@ -184,6 +195,20 @@ export class AviDemuxer implements Demuxer {
       if (this.stopped || this.unsupported) return;
       const bytes = this.pending;
       const pos = this.cursor;
+      if (this.skipBytes > 0) {
+        const avail = bytes.length - pos;
+        const take = Math.min(this.skipBytes, avail);
+        this.cursor = pos + take;
+        this.skipBytes -= take;
+        if (this.skipBytes > 0) {
+          this.pendingStart += this.cursor;
+          this.pending = new Uint8Array(0);
+          this.cursor = 0;
+          return;
+        }
+        this.compact();
+        continue;
+      }
       if (this.resyncing) {
         if (!this.resync()) return;
         continue;
@@ -220,15 +245,28 @@ export class AviDemuxer implements Demuxer {
       const id = fourcc(bytes, pos);
       const size = u32le(bytes, pos + 4);
       const dataStart = pos + 8;
-      if (id === 'LIST' && dataStart + 4 <= bytes.length && fourcc(bytes, dataStart) === 'movi') {
-        this.inMovi = true;
-        this.moviEnd = this.pendingStart + dataStart + size;
-        this.cursor = dataStart + 4;
-        this.compact();
-        continue;
+      if (id === 'LIST') {
+        if (dataStart + 4 > bytes.length) return;
+        if (fourcc(bytes, dataStart) === 'movi') {
+          this.inMovi = true;
+          this.moviEnd = this.pendingStart + dataStart + size;
+          this.cursor = dataStart + 4;
+          this.compact();
+          continue;
+        }
       }
-      if (dataStart + size > bytes.length) return;
-      this.cursor = dataStart + size + (size & 1);
+      const paddedSize = size + (size & 1);
+      if (dataStart + paddedSize > bytes.length) {
+        const already = bytes.length - dataStart;
+        if (already >= 0) {
+          this.skipBytes = paddedSize - already;
+          this.pendingStart += bytes.length;
+          this.pending = new Uint8Array(0);
+          this.cursor = 0;
+        }
+        return;
+      }
+      this.cursor = dataStart + paddedSize;
       this.compact();
     }
   }
@@ -238,9 +276,16 @@ export class AviDemuxer implements Demuxer {
     const bytes = this.pending;
     // Look for a '##dc'/'##db' chunk whose data begins with an SPS/IDR start code.
     for (let i = this.cursor; i + 8 <= bytes.length; i++) {
+      const c0 = bytes[i];
+      const c1 = bytes[i + 1];
       const c2 = bytes[i + 2];
       const c3 = bytes[i + 3];
-      if ((c3 === 0x63 || c3 === 0x62) && c2 >= 0x30 && c2 <= 0x39) {
+      if (
+        c0 >= 0x30 && c0 <= 0x39 &&
+        c1 >= 0x30 && c1 <= 0x39 &&
+        c2 === 0x64 &&
+        (c3 === 0x63 || c3 === 0x62)
+      ) {
         // '##dc' or '##db'
         const size = u32le(bytes, i + 4);
         if (size > 0 && size < 8 * 1024 * 1024 && i + 8 + size <= bytes.length) {
@@ -419,7 +464,11 @@ export class AviDemuxer implements Demuxer {
       stream.samples.push({ data: frame, dts: stream.audioDts, pts: stream.audioDts, duration: frameDuration, keyframe: true });
       stream.audioDts += frameDuration;
     }
-    if (stream.samples.length >= 64) this.emit(stream, stream.samples.splice(0));
+    if (this.ready && stream.samples.length >= 64) {
+      this.emit(stream, stream.samples.splice(0));
+    } else if (!this.ready && stream.samples.length > 256) {
+      stream.samples.splice(0, stream.samples.length - 256);
+    }
   }
 
   private splitMp3(data: Uint8Array): Uint8Array[] {
@@ -452,7 +501,7 @@ export class AviDemuxer implements Demuxer {
   private emit(stream: AviStream, samples: Fmp4Sample[]): void {
     if (!this.ready || !this.muxer || samples.length === 0 || !stream.config) {
       // Buffer until the init segment has been emitted.
-      if (!this.ready && samples.length) stream.samples.unshift(...samples);
+      if (!this.ready && samples.length) stream.samples.push(...samples);
       return;
     }
     const seg = this.muxer.mediaSegment(stream.config.id, samples);
@@ -475,14 +524,29 @@ export class AviDemuxer implements Demuxer {
     const vid = this.video;
     vid.config = { id: 1, kind: 'video', timescale: vid.rate || 25, codec: 'avc1.42c01e', width: vid.width || 320, height: vid.height || 240, avcC: vid.avcC };
     configs.push(vid.config);
-    if (this.audio && (this.audio.codec === '0055' || this.audio.codec === '00ff')) {
+    if (this.audio) {
+      if (this.audio.codec !== '0055' && this.audio.codec !== '00ff') {
+        this.unsupported = true;
+        this.onError?.('unsupported:audio');
+        return;
+      }
       const aud = this.audio;
       const isMp3 = aud.codec === '0055';
+      const audioCodec = isMp3 ? 'mp4a.6b' : 'mp4a.40.2';
+      if (
+        typeof MediaSource !== 'undefined' &&
+        typeof MediaSource.isTypeSupported === 'function' &&
+        !MediaSource.isTypeSupported(`audio/mp4; codecs="${audioCodec}"`)
+      ) {
+        this.unsupported = true;
+        this.onError?.('unsupported:audio');
+        return;
+      }
       aud.config = {
         id: 2,
         kind: 'audio',
         timescale: aud.sampleRate || 44100,
-        codec: isMp3 ? 'mp4a.6b' : 'mp4a.40.2',
+        codec: audioCodec,
         audio: { objectType: isMp3 ? 0x6b : 0x40, sampleRate: aud.sampleRate || 44100, channels: aud.channels || 2, asc: isMp3 ? undefined : new Uint8Array([0x12, 0x10]) },
       };
       configs.push(aud.config);
@@ -507,5 +571,8 @@ export class AviDemuxer implements Demuxer {
       initSegment: this.muxer.initSegment(),
     });
     logger.info('avi-demux', `ready ${this.muxer.codecString()}`);
+    if (this.audio?.samples.length) {
+      this.emit(this.audio, this.audio.samples.splice(0));
+    }
   }
 }

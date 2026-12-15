@@ -4,7 +4,6 @@ import { installModuleForTest, waitForApp } from './helpers';
 async function openDemoCatalog(page: import('@playwright/test').Page): Promise<void> {
   await waitForApp(page);
   await page.evaluate(() => {
-    window.__asp.addDemoSources();
     window.__asp.navigate({
       name: 'portal',
       sourceId: 'demo-fxml',

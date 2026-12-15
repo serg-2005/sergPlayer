@@ -1,6 +1,7 @@
 import type { MediaItem, PortalControl, SortOption } from '../models';
 import { cleanLabel, hashString, isMediaUrl, mediaKind, prepareDescriptionHtml, prepareNameHtml, resolveUrl } from '../../core/utils';
 import { handlerForUrl } from '../../modules/registry';
+import { t } from '../../core/i18n';
 
 export interface PortalParseResult {
   title: string;
@@ -168,7 +169,7 @@ function tagRaw(block: string, tag: string): string {
 function parseTolerantXml(xml: string, baseUrl: string): PortalParseResult {
   const items: MediaItem[] = [];
   const seen = new Set<string>();
-  const title = tagValue(xml, 'playlist_name') || tagValue(xml, 'title') || 'Каталог';
+  const title = tagValue(xml, 'playlist_name') || tagValue(xml, 'title') || t('data.portal.catalog');
   const blocks = xml.split(/<channel(?:\s[^>]*)?>/i).slice(1);
   for (const block of blocks) {
     const segment = block.split(/<channel(?:\s|>)/i)[0];
@@ -182,7 +183,7 @@ function parseTolerantXml(xml: string, baseUrl: string): PortalParseResult {
     if (seen.has(key)) continue;
     seen.add(key);
     const logo = tagValue(segment, 'logo_30x30') || tagValue(segment, 'logo') || tagValue(segment, 'img');
-    const group = tagValue(segment, 'group') || tagValue(segment, 'category') || 'Без группы';
+    const group = tagValue(segment, 'group') || tagValue(segment, 'category') || t('portal.noGroup');
     const navigation = !stream && !isPlayableLink(link);
     const descriptionRaw = tagRaw(segment, 'description');
     const audioNames: string[] = [];
@@ -218,7 +219,7 @@ function parseTolerantXml(xml: string, baseUrl: string): PortalParseResult {
     const link = cleanLabel(stripCdata(nextMatch[2]));
     if (link) nextPageUrl = resolveUrl(link, baseUrl);
   }
-  const groups = Array.from(new Set(items.map((item) => item.group || 'Без группы')));
+  const groups = Array.from(new Set(items.map((item) => item.group || t('portal.noGroup'))));
   return {
     title,
     items,
@@ -294,7 +295,7 @@ function parseCatalogOptions(xml: string, baseUrl: string): {
       controls.push({
         id: xmlAttribute(attrs, 'id') || `search:${searchParam}`,
         type: 'search',
-        label: title || 'Поиск',
+        label: title || t('common.search'),
         param: searchParam,
         value: queryValue(baseUrl, searchParam) || xmlAttribute(attrs, 'value') || undefined,
         placeholder: xmlAttribute(attrs, 'placeholder') || undefined,
@@ -408,7 +409,7 @@ export function parsePortalXml(xml: string, baseUrl: string): PortalParseResult 
       nameHtml: prepareNameHtml(nameRaw),
       url,
       kind: navigation ? 'page' : mediaKind(url),
-      group: plainText(group) || 'Без группы',
+      group: plainText(group) || t('portal.noGroup'),
       logo: logo ? resolveUrl(logo, baseUrl) : undefined,
       description,
       descriptionHtml: prepareDescriptionHtml(descriptionRaw),
@@ -431,7 +432,7 @@ export function parsePortalXml(xml: string, baseUrl: string): PortalParseResult 
     if (tolerant.items.length) return tolerant;
     warnings.push('portal.empty');
   }
-  const groups = Array.from(new Set(items.map((item) => item.group || 'Без группы')));
+  const groups = Array.from(new Set(items.map((item) => item.group || t('portal.noGroup'))));
   return {
     title: cleanLabel(title),
     items,
@@ -496,7 +497,7 @@ function walkJson(
         name: plainText(name),
         url,
         kind: navigation ? 'page' : mediaKind(url),
-        group: plainText(group) || 'Без группы',
+        group: plainText(group) || t('portal.noGroup'),
         logo: logo ? resolveUrl(logo, baseUrl) : undefined,
         description: descriptionRaw ? plainText(descriptionRaw).slice(0, 400) : undefined,
         descriptionHtml: prepareDescriptionHtml(descriptionRaw),
@@ -548,7 +549,7 @@ export function parsePortalJson(text: string, baseUrl: string): PortalParseResul
   const seen = new Set<string>();
   walkJson(data, baseUrl, '', items, seen, 0);
   if (!items.length) warnings.push('portal.empty');
-  const groups = Array.from(new Set(items.map((item) => item.group || 'Без группы')));
+  const groups = Array.from(new Set(items.map((item) => item.group || t('portal.noGroup'))));
   return {
     title: cleanLabel(title),
     items,

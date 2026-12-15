@@ -23,13 +23,13 @@ test('URL keyboard has http://, https://, / and . keys', async ({ page }) => {
   await page.keyboard.press('Escape');
 });
 
-test('network identity settings are available', async ({ page }) => {
+test('network identity settings are removed', async ({ page }) => {
   await waitForApp(page);
   await railTo(page, 'Настройки');
   await page.getByRole('button', { name: /Источники и данные/ }).click();
-  await expect(page.getByText('Передавать MAC и User-Agent')).toBeVisible();
-  await expect(page.getByText('MAC-адрес')).toBeVisible();
-  await expect(page.getByText('User-Agent', { exact: true })).toBeVisible();
+  await expect(page.getByText('EPG и кэш')).toBeVisible();
+  await expect(page.getByText('Сеть и идентификация')).toHaveCount(0);
+  await expect(page.getByText('MAC-адрес')).toHaveCount(0);
   const focused = await focusText(page);
   expect(focused.length).toBeGreaterThan(0);
 });

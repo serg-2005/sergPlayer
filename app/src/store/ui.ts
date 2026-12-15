@@ -1,6 +1,8 @@
 import { signal } from '@preact/signals';
 import type { SourceConfig, ToastMessage } from '../data/models';
-import { focusElement, focusFirst } from '../core/focus';
+import type { UpdateInfo } from '../core/updates';
+import { focusElement, focusedElement, recoverFocusInScope } from '../core/focus';
+import { playerOpen } from '../media/player-state';
 
 export const toasts = signal<ToastMessage[]>([]);
 let toastId = 1;
@@ -49,6 +51,9 @@ export type DialogRequest =
       password?: boolean;
       /** Use the platform text field (system keyboard) instead of the on-screen one. */
       native?: boolean;
+      /** Keep the dialog in the upper third (the system keyboard covers the
+       *  bottom of the screen). Defaults to true for a native input field. */
+      top?: boolean;
       onApply: (value: string) => void;
     }
   | {
@@ -75,27 +80,58 @@ export type DialogRequest =
     }
   | {
       kind: 'feedback';
+    }
+  | {
+      kind: 'update';
+      info: UpdateInfo;
     };
 
 export const dialogStack = signal<DialogRequest[]>([]);
 const focusMemory: (HTMLElement | null)[] = [];
+let pendingRestore: HTMLElement | null = null;
 export const currentDialog = () => dialogStack.value[dialogStack.value.length - 1] ?? null;
 
+export function peekPendingRestore(): HTMLElement | null {
+  return pendingRestore;
+}
+
 export function openDialog(dialog: DialogRequest): void {
-  focusMemory.push(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  const remembered =
+    pendingRestore && document.contains(pendingRestore)
+      ? pendingRestore
+      : focusedElement() || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  pendingRestore = null;
+  focusMemory.push(remembered);
   dialogStack.value = [...dialogStack.value, dialog];
 }
 
 export function closeDialog(): boolean {
   if (!dialogStack.value.length) return false;
   const previous = focusMemory.pop() || null;
+  pendingRestore = previous;
   dialogStack.value = dialogStack.value.slice(0, -1);
   requestAnimationFrame(() => {
-    if (previous && document.contains(previous) && previous.offsetParent !== null) {
-      focusElement(previous);
+    const target = pendingRestore;
+    pendingRestore = null;
+    if (dialogStack.value.length === 0 && playerOpen.value) {
+      if (target && document.contains(target) && target.closest('.player-layer') && !target.hasAttribute('data-disabled')) {
+        focusElement(target);
+      }
       return;
     }
-    if (dialogStack.value.length) focusFirst('overlay');
+    if (
+      target &&
+      document.contains(target) &&
+      target.offsetParent !== null &&
+      !target.hasAttribute('data-disabled') &&
+      !(target as HTMLButtonElement).disabled
+    ) {
+      focusElement(target);
+      return;
+    }
+    if (dialogStack.value.length) {
+      recoverFocusInScope('overlay');
+    }
   });
   return true;
 }

@@ -1,8 +1,13 @@
-import type { MediaItem, SourceConfig } from '../data/models';
-import { ensureAllPlaylists, collectLoadedItems } from '../store/data';
-import { favorites, favoriteKey } from '../store/favorites';
+import type { FavoriteCategory, FavoriteEntry, MediaItem, SourceConfig } from '../data/models';
+import { ensureAllPlaylists, collectLoadedItems, findItem } from '../store/data';
+import {
+  activeFavoriteEntries,
+  classifyFavoriteCategory,
+  favorites,
+  favoriteKey,
+} from '../store/favorites';
 import { loadPortalPage, withPageParam, withSearch } from './portal-service';
-import { sources } from '../store/sources';
+import { getSource, sources } from '../store/sources';
 import { resolveUrl, sortRu } from '../core/utils';
 import { engineForSource, findEngine } from '../modules/registry';
 
@@ -18,7 +23,8 @@ function localHits(query: string, limit: number, loaded: ReturnType<typeof colle
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const hits: SearchHit[] = [];
   for (const { source, item } of loaded) {
-    const haystack = `${item.name} ${item.group || ''}`.toLowerCase();
+    const credits = `${(item.actors || []).join(' ')} ${(item.directors || []).join(' ')}`;
+    const haystack = `${item.name} ${item.origTitle || ''} ${item.group || ''} ${credits}`.toLowerCase();
     if (tokens.every((token) => haystack.includes(token))) {
       hits.push({ sourceId: source.id, sourceName: source.name, item });
       if (hits.length >= limit) break;
@@ -206,13 +212,59 @@ export interface FavoriteHit {
   item: MediaItem;
 }
 
-export async function favoriteItems(): Promise<FavoriteHit[]> {
+export async function resolveFavoriteEntries(category?: FavoriteCategory): Promise<FavoriteEntry[]> {
   if (!favorites.value.length) return [];
-  await ensureAllPlaylists();
-  const wanted = new Set(favorites.value);
+  const stored = activeFavoriteEntries.value;
+  const storedKeys = new Set(stored.map((entry) => entry.key));
+  const result: FavoriteEntry[] = [];
+
+  for (const entry of stored) {
+    if (category && entry.category !== category) continue;
+    const fresh = findItem(entry.sourceId, entry.item.id);
+    const source = getSource(entry.sourceId);
+    result.push({
+      ...entry,
+      sourceName: source?.name || entry.sourceName,
+      item: fresh ? { ...entry.item, ...fresh } : entry.item,
+    });
+  }
+
+  const missingKeys = favorites.value.filter((key) => !storedKeys.has(key));
+  if (missingKeys.length) {
+    await ensureAllPlaylists();
+    const wantedMissing = new Set(missingKeys);
+    for (const { source, item } of collectLoadedItems()) {
+      const key = favoriteKey(source.id, item.id);
+      if (!wantedMissing.has(key)) continue;
+      wantedMissing.delete(key);
+      const entryCategory = classifyFavoriteCategory(source, item);
+      if (category && entryCategory !== category) continue;
+      result.push({
+        key,
+        category: entryCategory,
+        sourceId: source.id,
+        sourceName: source.name,
+        item,
+        addedAt: 0,
+      });
+    }
+  }
+
+  return result;
+}
+
+export async function favoriteItems(category?: FavoriteCategory): Promise<FavoriteHit[]> {
+  const entries = await resolveFavoriteEntries(category);
   const result: FavoriteHit[] = [];
-  for (const { source, item } of collectLoadedItems()) {
-    if (wanted.has(favoriteKey(source.id, item.id))) result.push({ source, item });
+  for (const entry of entries) {
+    const source = getSource(entry.sourceId) ?? {
+      id: entry.sourceId,
+      name: entry.sourceName || entry.sourceId,
+      type: 'auto',
+      url: entry.item.url,
+      createdAt: entry.addedAt || 0,
+    };
+    result.push({ source, item: entry.item });
   }
   return result;
 }

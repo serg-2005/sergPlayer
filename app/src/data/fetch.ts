@@ -1,25 +1,6 @@
+import { unzipSync } from 'fflate';
 import type { SourceConfig } from './models';
-import { applyIdentityToUrl, applyProxyTemplate } from '../core/identity';
-
-const DEMO_FIXTURES = import.meta.glob('../demo/*', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-
-/** Bundled demo fixture for a URL, when the URL points at `demo/` on this origin. */
-export function demoPayload(url: string): string | null {
-  try {
-    const resolved = new URL(url, window.location.href);
-    if (resolved.origin !== window.location.origin && resolved.protocol !== 'file:') return null;
-    const pathname = resolved.pathname;
-    if (!/\/demo\//.test(pathname)) return null;
-    const file = pathname.split('/').pop();
-    if (!file) return null;
-    for (const [path, payload] of Object.entries(DEMO_FIXTURES)) {
-      if (path.endsWith(`/${file}`)) return payload;
-    }
-  } catch {
-    /* not a URL */
-  }
-  return null;
-}
+import { t } from '../core/i18n';
 
 function detectCharset(bytes: Uint8Array, contentType: string | null): string {
   // BOM wins over a lying HTTP header (common on legacy PHP portals).
@@ -45,19 +26,64 @@ function decodeBytes(bytes: Uint8Array, contentType: string | null): string {
   }
 }
 
+/* A playlist uploaded from the phone can arrive as a zip (a plain .m3u inside
+ * often carries non-text names, and phones share archives). One entry is
+ * enough: the format sniffer reads the text afterwards. */
+const PLAYLIST_ENTRY_RE = /\.(m3u8?|txt|xml|fxml|json)$/i;
+const MAX_UNPACKED_ENTRY = 8 * 1024 * 1024;
+
+function isZipBytes(bytes: Uint8Array): boolean {
+  return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+}
+
+/** Text of the first playlist-like entry in a zip, or null when there is none.
+ * Module archives (manifest.json + main.js) are NOT playlists: skip them so a
+ * parser zip uploaded as a playlist fails with a clear error instead of being
+ * parsed as a JSON "playlist". */
+function playlistFromZip(bytes: Uint8Array): string | null {
+  if (!isZipBytes(bytes)) return null;
+  let files: Record<string, Uint8Array>;
+  try {
+    files = unzipSync(bytes, {
+      filter: (file) =>
+        PLAYLIST_ENTRY_RE.test(file.name) &&
+        file.name.indexOf('__MACOSX/') !== 0 &&
+        file.name !== 'manifest.json' &&
+        file.name !== 'package.json' &&
+        file.originalSize <= MAX_UNPACKED_ENTRY,
+    });
+  } catch {
+    return null;
+  }
+  const name = Object.keys(files)[0];
+  if (!name) return null;
+  return decodeBytes(files[name], null);
+}
+
+function decodePayload(bytes: Uint8Array, contentType: string | null): string {
+  if (isZipBytes(bytes)) {
+    const text = playlistFromZip(bytes);
+    if (text === null) {
+      throw new FetchError('format', t('data.fetchNoPlaylist'));
+    }
+    return text;
+  }
+  return decodeBytes(bytes, contentType);
+}
+
 export interface FetchOptions {
   timeoutMs?: number;
   headers?: Record<string, string>;
   maxBytes?: number;
   signal?: AbortSignal;
-  /** Send MAC/User-Agent identity params and headers (default true). */
+  /** Deprecated: kept for module call compatibility; no device identity is sent. */
   identity?: boolean;
-  /** Provider context: this source's identity/proxy override the globals. */
+  /** Deprecated: kept for caller compatibility. */
   source?: SourceConfig;
 }
 
 export class FetchError extends Error {
-  readonly kind: 'network' | 'http' | 'timeout' | 'tooLarge' | 'aborted';
+  readonly kind: 'network' | 'http' | 'timeout' | 'tooLarge' | 'aborted' | 'format';
 
   constructor(kind: FetchError['kind'], message: string) {
     super(message);
@@ -71,12 +97,9 @@ export class FetchError extends Error {
  * no service worker/proxy of its own, so error messages mention CORS hints.
  */
 export async function fetchText(url: string, options: FetchOptions = {}): Promise<string> {
-  if (options.signal?.aborted) throw new FetchError('aborted', 'Запрос отменён');
-  const demo = demoPayload(url);
-  if (demo != null) return demo;
+  if (options.signal?.aborted) throw new FetchError('aborted', t('data.fetchAborted'));
   const { timeoutMs = 20_000, headers: extraHeaders = {}, maxBytes = 24 * 1024 * 1024, signal } = options;
-  const useIdentity = options.identity !== false;
-  const targetUrl = useIdentity ? applyProxyTemplate(applyIdentityToUrl(url, options.source), options.source) : url;
+  const targetUrl = url;
   const headers = extraHeaders;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -94,17 +117,17 @@ export async function fetchText(url: string, options: FetchOptions = {}): Promis
         cache: 'no-store',
       });
     } catch (error) {
-      if (signal?.aborted) throw new FetchError('aborted', 'Запрос отменён');
-      if (controller.signal.aborted) throw new FetchError('timeout', 'Превышено время ожидания');
-      throw new FetchError('network', error instanceof Error ? error.message : 'Сетевая ошибка');
+      if (signal?.aborted) throw new FetchError('aborted', t('data.fetchAborted'));
+      if (controller.signal.aborted) throw new FetchError('timeout', t('data.fetchTimeout'));
+      throw new FetchError('network', error instanceof Error ? error.message : t('data.epgNetwork'));
     }
     if (!response.ok) throw new FetchError('http', `HTTP ${response.status} ${response.statusText}`.trim());
 
     const contentLength = Number(response.headers.get('content-length') || 0);
-    if (contentLength && contentLength > maxBytes) throw new FetchError('tooLarge', 'Файл слишком большой');
+    if (contentLength && contentLength > maxBytes) throw new FetchError('tooLarge', t('data.fetchTooLarge'));
 
     const contentType = response.headers.get('content-type');
-    if (!response.body) return decodeBytes(new Uint8Array(await response.arrayBuffer()), contentType);
+    if (!response.body) return decodePayload(new Uint8Array(await response.arrayBuffer()), contentType);
 
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -116,7 +139,7 @@ export async function fetchText(url: string, options: FetchOptions = {}): Promis
         total += value.byteLength;
         if (total > maxBytes) {
           await reader.cancel();
-          throw new FetchError('tooLarge', 'Файл слишком большой');
+          throw new FetchError('tooLarge', t('data.fetchTooLarge'));
         }
         chunks.push(value);
       }
@@ -127,12 +150,12 @@ export async function fetchText(url: string, options: FetchOptions = {}): Promis
       merged.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return decodeBytes(merged, contentType);
+    return decodePayload(merged, contentType);
   } catch (error) {
     if (error instanceof FetchError) throw error;
-    if (signal?.aborted) throw new FetchError('aborted', 'Запрос отменён');
-    if (controller.signal.aborted) throw new FetchError('timeout', 'Превышено время ожидания');
-    throw new FetchError('network', error instanceof Error ? error.message : 'Неизвестная ошибка');
+    if (signal?.aborted) throw new FetchError('aborted', t('data.fetchAborted'));
+    if (controller.signal.aborted) throw new FetchError('timeout', t('data.fetchTimeout'));
+    throw new FetchError('network', error instanceof Error ? error.message : t('data.fetchUnknown'));
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
@@ -143,18 +166,18 @@ export function describeFetchError(error: unknown): string {
   if (error instanceof FetchError) {
     switch (error.kind) {
       case 'timeout':
-        return 'Сервер не ответил вовремя';
+        return t('data.fetchTimeoutHint');
       case 'network':
-        return 'Не удалось соединиться (проверьте адрес или CORS)';
+        return t('data.fetchNetworkHint');
       case 'http':
         return error.message;
       case 'tooLarge':
-        return 'Файл слишком большой';
+        return t('data.fetchTooLarge');
       case 'aborted':
-        return 'Запрос отменён';
+        return t('data.fetchAborted');
       default:
         return error.message;
     }
   }
-  return error instanceof Error ? error.message : 'Неизвестная ошибка';
+  return error instanceof Error ? error.message : t('data.fetchUnknown');
 }

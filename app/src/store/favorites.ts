@@ -1,8 +1,20 @@
 import { computed, signal } from '@preact/signals';
+import type {
+  FavoriteCategory,
+  FavoriteEntry,
+  LoadedPlaylist,
+  MediaItem,
+  PlaybackListContext,
+  SourceConfig,
+} from '../data/models';
+import { isPortalSource } from '../data/source-kind';
+import { findParser, parserForUrl } from '../modules/registry';
 
-const FAV_KEY = 'asp4.favorites.v1';
+export const FAV_KEY = 'asp4.favorites.v1';
+export const FAV_ITEMS_KEY = 'asp4.favorites.items.v2';
+const DESC_MAX_CHARS = 4000;
 
-function load(): string[] {
+function loadKeys(): string[] {
   try {
     const raw = localStorage.getItem(FAV_KEY);
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
@@ -12,8 +24,166 @@ function load(): string[] {
   }
 }
 
-export const favorites = signal<string[]>(load());
+export function sanitizeFavoriteItem(item: MediaItem): MediaItem {
+  const copy: MediaItem = {
+    id: item.id,
+    name: item.name,
+    url: item.url,
+    kind: item.kind,
+  };
+  if (item.logo) copy.logo = item.logo;
+  if (item.group) copy.group = item.group;
+  if (item.description) copy.description = item.description.slice(0, DESC_MAX_CHARS);
+  if (item.descriptionHtml) copy.descriptionHtml = item.descriptionHtml.slice(0, DESC_MAX_CHARS);
+  if (item.nameHtml) copy.nameHtml = item.nameHtml;
+  if (item.searchOn) copy.searchOn = item.searchOn;
+  if (typeof item.number === 'number') copy.number = item.number;
+  if (item.tvgId) copy.tvgId = item.tvgId;
+  if (item.catchup) copy.catchup = item.catchup;
+  if (item.catchupSource) copy.catchupSource = item.catchupSource;
+  if (item.altUrls?.length) copy.altUrls = [...item.altUrls];
+  if (item.headers && Object.keys(item.headers).length) copy.headers = { ...item.headers };
+  if (item.audioNames?.length) copy.audioNames = [...item.audioNames];
+  if (item.forceHlsjs != null) copy.forceHlsjs = item.forceHlsjs;
+  if (item.rating) copy.rating = item.rating;
+  if (item.ratingImdb) copy.ratingImdb = item.ratingImdb;
+  if (item.origTitle) copy.origTitle = item.origTitle;
+  if (item.year) copy.year = item.year;
+  if (item.country) copy.country = item.country;
+  if (item.genres) copy.genres = item.genres;
+  if (typeof item.durationMin === 'number') copy.durationMin = item.durationMin;
+  if (item.badge) copy.badge = item.badge;
+  if (item.translation) copy.translation = item.translation;
+  if (item.actors?.length) copy.actors = [...item.actors];
+  if (item.actorProfiles?.length) {
+    copy.actorProfiles = item.actorProfiles.slice(0, 12).map((actor) => ({
+      name: actor.name,
+      ...(actor.photo ? { photo: actor.photo } : {}),
+      ...(actor.slug ? { slug: actor.slug } : {}),
+      ...(actor.id ? { id: actor.id } : {}),
+    }));
+  }
+  if (item.directors?.length) copy.directors = [...item.directors];
+  if (item.quality) copy.quality = item.quality;
+  if (typeof item.duration === 'number') copy.duration = item.duration;
+  if (item.standalone != null) copy.standalone = item.standalone;
+  if (item.detailUrl) copy.detailUrl = item.detailUrl;
+  if (item.parserId) copy.parserId = item.parserId;
+  if (item.directPlay != null) copy.directPlay = item.directPlay;
+  if (item.keepInList != null) copy.keepInList = item.keepInList;
+  if (item.size) copy.size = item.size;
+  if (typeof item.seeds === 'number') copy.seeds = item.seeds;
+  if (typeof item.leeches === 'number') copy.leeches = item.leeches;
+  return copy;
+}
+
+export function sanitizeFavoriteEntry(raw: unknown): FavoriteEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Partial<FavoriteEntry>;
+  if (typeof candidate.sourceId !== 'string' || !candidate.sourceId) return null;
+  if (!candidate.item || typeof candidate.item !== 'object') return null;
+  const item = candidate.item as Partial<MediaItem>;
+  if (typeof item.id !== 'string' || !item.id || typeof item.name !== 'string') return null;
+  const url = typeof item.url === 'string' ? item.url : '';
+  const kind = item.kind === 'live' || item.kind === 'movie' || item.kind === 'page' || item.kind === 'item'
+    ? item.kind
+    : 'item';
+  const category: FavoriteCategory = candidate.category === 'playlists' ? 'playlists' : 'parsers';
+  const key = typeof candidate.key === 'string' && candidate.key ? candidate.key : favoriteKey(candidate.sourceId, item.id);
+  const entry: FavoriteEntry = {
+    key,
+    category,
+    sourceId: candidate.sourceId,
+    sourceName: typeof candidate.sourceName === 'string' ? candidate.sourceName : '',
+    item: sanitizeFavoriteItem({ ...(item as MediaItem), url, kind }),
+    addedAt: typeof candidate.addedAt === 'number' ? candidate.addedAt : Date.now(),
+  };
+  if (candidate.list && typeof candidate.list === 'object' && typeof candidate.list.pageUrl === 'string') {
+    entry.list = {
+      pageUrl: candidate.list.pageUrl,
+      pageTitle: typeof candidate.list.pageTitle === 'string' ? candidate.list.pageTitle : undefined,
+      itemId: typeof candidate.list.itemId === 'string' ? candidate.list.itemId : item.id,
+      index: typeof candidate.list.index === 'number' ? candidate.list.index : undefined,
+    };
+  }
+  return entry;
+}
+
+function loadEntries(): FavoriteEntry[] {
+  try {
+    const raw = localStorage.getItem(FAV_ITEMS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: FavoriteEntry[] = [];
+    for (const item of parsed) {
+      const entry = sanitizeFavoriteEntry(item);
+      if (!entry || seen.has(entry.key)) continue;
+      seen.add(entry.key);
+      result.push(entry);
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export const favorites = signal<string[]>(loadKeys());
 export const favoriteSet = computed(() => new Set(favorites.value));
+export const favoriteEntries = signal<FavoriteEntry[]>(loadEntries());
+export const activeFavoriteEntries = computed(() =>
+  favoriteEntries.value.filter((entry) => favoriteSet.value.has(entry.key)),
+);
+
+/** Title fingerprint used to recognise a favourite across catalogs (Home rows vs. module pages). */
+export function favoriteNameKey(name?: string): string {
+  if (!name) return '';
+  const base = name
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/^\[[^\]]*\]\s*/, '')
+    .split(/\s*(?:[/|(\[\u00b7\u2014\u2013]|\s-\s+(?:\d{2}[.-]\d{2}|\d{4}|\u0441\u0435\u0437\u043e\u043d|\u0432\u044b\u043f\u0443\u0441\u043a|season|ep))/i)[0];
+  const norm = base.toLowerCase().replace(/\u0451/g, '\u0435').replace(/[^\p{L}\p{N}]+/gu, '');
+  return norm.length >= 3 ? norm : '';
+}
+
+/** Title fingerprints of the active non-live favourite entries. */
+export const favoriteNameSet = computed(() => {
+  const set = new Set<string>();
+  for (const entry of activeFavoriteEntries.value) {
+    if (entry.item.kind === 'live') continue;
+    const k = favoriteNameKey(entry.item.name);
+    if (k) set.add(k);
+    const origK = favoriteNameKey(entry.item.origTitle);
+    if (origK) set.add(origK);
+  }
+  return set;
+});
+
+/** Item IDs of the active non-live favourite entries (cross-source fallback). */
+export const favoriteItemIdSet = computed(() => {
+  const set = new Set<string>();
+  for (const entry of activeFavoriteEntries.value) {
+    if (entry.item.kind === 'live') continue;
+    if (entry.item.id) set.add(entry.item.id);
+  }
+  return set;
+});
+
+function persistKeys(keys: string[]): void {
+  try {
+    localStorage.setItem(FAV_KEY, JSON.stringify(keys));
+  } catch {
+    /* ignore quota errors */
+  }
+}
+
+function persistEntries(entries: FavoriteEntry[]): void {
+  try {
+    localStorage.setItem(FAV_ITEMS_KEY, JSON.stringify(entries));
+  } catch {
+    /* ignore quota errors */
+  }
+}
 
 export function favoriteKey(sourceId: string, itemId: string): string {
   return `${sourceId}|${itemId}`;
@@ -23,34 +193,117 @@ export function isFavorite(sourceId: string, itemId: string): boolean {
   return favoriteSet.value.has(favoriteKey(sourceId, itemId));
 }
 
+export function classifyFavoriteCategory(source?: SourceConfig, item?: MediaItem): FavoriteCategory {
+  if (item?.kind === 'live') return 'playlists';
+  if (source && !isPortalSource(source)) return 'playlists';
+  const parser =
+    (item?.parserId ? findParser(item.parserId) : undefined) ||
+    (item?.url ? parserForUrl(item.url) : undefined) ||
+    (source ? parserForUrl(source.url) : undefined);
+  if (parser?.favoriteCategory === 'playlists') return 'playlists';
+  // Fallback for already-installed FreeTV module archives lacking favoriteCategory.
+  if (/^freetv:/i.test(item?.url || '') || /^freetv:/i.test(item?.id || '')) return 'playlists';
+  if (source && /\/Dimonovich\/TV\//i.test(source.url)) return 'playlists';
+  return 'parsers';
+}
+
+export function setFavoriteEntries(entries: FavoriteEntry[]): void {
+  const seen = new Set<string>();
+  const cleaned: FavoriteEntry[] = [];
+  for (const raw of entries) {
+    const entry = sanitizeFavoriteEntry(raw);
+    if (!entry || seen.has(entry.key)) continue;
+    seen.add(entry.key);
+    cleaned.push(entry);
+  }
+  favoriteEntries.value = cleaned;
+  persistEntries(cleaned);
+}
+
 export function pruneFavoritesForSource(sourceId: string): void {
   const prefix = `${sourceId}|`;
-  const next = favorites.value.filter((key) => !key.startsWith(prefix));
-  if (next.length === favorites.value.length) return;
-  favorites.value = next;
-  try {
-    localStorage.setItem(FAV_KEY, JSON.stringify(next));
-  } catch {
-    /* ignore */
+  const nextKeys = favorites.value.filter((key) => !key.startsWith(prefix));
+  if (nextKeys.length !== favorites.value.length) {
+    favorites.value = nextKeys;
+    persistKeys(nextKeys);
+  }
+  const nextEntries = favoriteEntries.value.filter((entry) => entry.sourceId !== sourceId && !entry.key.startsWith(prefix));
+  if (nextEntries.length !== favoriteEntries.value.length) {
+    favoriteEntries.value = nextEntries;
+    persistEntries(nextEntries);
   }
 }
 
-export function toggleFavorite(sourceId: string, itemId: string): boolean {
+export interface ToggleFavoriteContext {
+  item?: MediaItem;
+  source?: SourceConfig;
+  sourceName?: string;
+  category?: FavoriteCategory;
+  list?: PlaybackListContext;
+}
+
+export function toggleFavorite(sourceId: string, itemId: string, ctx?: ToggleFavoriteContext): boolean {
   const key = favoriteKey(sourceId, itemId);
   const set = new Set(favorites.value);
   let added: boolean;
   if (set.has(key)) {
     set.delete(key);
     added = false;
+    const nextEntries = favoriteEntries.value.filter((entry) => entry.key !== key);
+    if (nextEntries.length !== favoriteEntries.value.length) {
+      favoriteEntries.value = nextEntries;
+      persistEntries(nextEntries);
+    }
   } else {
     set.add(key);
     added = true;
+    if (ctx?.item) {
+      const category = ctx.category ?? classifyFavoriteCategory(ctx.source, ctx.item);
+      const entry: FavoriteEntry = {
+        key,
+        category,
+        sourceId,
+        sourceName: ctx.sourceName ?? ctx.source?.name ?? '',
+        item: sanitizeFavoriteItem(ctx.item),
+        addedAt: Date.now(),
+        ...(ctx.list ? { list: ctx.list } : {}),
+      };
+      const nextEntries = [entry, ...favoriteEntries.value.filter((existing) => existing.key !== key)];
+      favoriteEntries.value = nextEntries;
+      persistEntries(nextEntries);
+    }
   }
   favorites.value = Array.from(set);
-  try {
-    localStorage.setItem(FAV_KEY, JSON.stringify(favorites.value));
-  } catch {
-    /* ignore quota errors */
-  }
+  persistKeys(favorites.value);
   return added;
+}
+
+export function favoriteCounts(
+  sourceList: SourceConfig[],
+  runtimesMap: Record<string, { playlist?: LoadedPlaylist }>,
+): { playlists: number; parsers: number } {
+  const active = activeFavoriteEntries.value;
+  const knownKeys = new Set(active.map((entry) => entry.key));
+  let playlists = 0;
+  let parsers = 0;
+  for (const entry of active) {
+    if (entry.category === 'playlists') playlists += 1;
+    else parsers += 1;
+  }
+  if (knownKeys.size < favorites.value.length) {
+    const byId = new Map(sourceList.map((source) => [source.id, source]));
+    for (const key of favorites.value) {
+      if (knownKeys.has(key)) continue;
+      const sep = key.indexOf('|');
+      if (sep <= 0) continue;
+      const sourceId = key.slice(0, sep);
+      const itemId = key.slice(sep + 1);
+      const source = byId.get(sourceId);
+      const item = runtimesMap[sourceId]?.playlist?.items.find((candidate) => candidate.id === itemId);
+      if (!source || !item) continue;
+      if (classifyFavoriteCategory(source, item) === 'playlists') playlists += 1;
+      else parsers += 1;
+    }
+  }
+  return { playlists, parsers };
 }

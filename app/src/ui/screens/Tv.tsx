@@ -128,7 +128,7 @@ export function TvScreen({ sourceId }: { sourceId?: string }): JSX.Element {
     if (!playlist) return [];
     const counts = new Map<string, number>();
     for (const item of playlist.items) {
-      const group = item.group || 'Без группы';
+      const group = item.group || t('portal.noGroup');
       counts.set(group, (counts.get(group) || 0) + 1);
     }
     const entries: GroupEntry[] = [
@@ -158,12 +158,12 @@ export function TvScreen({ sourceId }: { sourceId?: string }): JSX.Element {
       if (groupKey === 'fav') {
         if (!favSet.has(`${source?.id}|${item.id}`)) return false;
       } else if (groupKey.startsWith('g:')) {
-        if ((item.group || 'Без группы') !== groupKey.slice(2)) return false;
+        if ((item.group || t('portal.noGroup')) !== groupKey.slice(2)) return false;
       }
       if (needle && !item.name.toLowerCase().includes(needle)) return false;
       return true;
     });
-  }, [playlist, groupKey, nameFilter, favSet, source?.id]);
+  }, [playlist, groupKey, nameFilter, favSet, source?.id, lang.value]);
 
   const openFilter = (): void => {
     openDialog({
@@ -194,7 +194,7 @@ export function TvScreen({ sourceId }: { sourceId?: string }): JSX.Element {
     const lines = [
       item.name,
       `${t('common.channel')}: ${item.number ?? '—'}`,
-      `${t('common.groups')}: ${item.group || 'Без группы'}`,
+      `${t('common.groups')}: ${item.group || t('portal.noGroup')}`,
       `${t('common.now')}: ${now ? `${formatClock(new Date(now.start), tz)} ${now.title}` : t('tv.epgNone')}`,
       `${t('common.next')}: ${next ? `${formatClock(new Date(next.start), tz)} ${next.title}` : '—'}`,
       now?.description || '',

@@ -19,16 +19,17 @@ import { settings, updateSettings, type Settings } from '../core/settings';
 import { sanitizeSkin, type SkinDefinition } from '../core/skins';
 import { lang, localizeText, t } from '../core/i18n';
 import { toast } from '../store/ui';
-import { favorites } from '../store/favorites';
+import { activeFavoriteEntries, favorites, sanitizeFavoriteEntry, setFavoriteEntries } from '../store/favorites';
 import { history } from '../store/history';
 import { addSource, sources, updateSource } from '../store/sources';
 import { forgetAllRuntimes } from '../store/data';
 import { clearPortalCache } from './portal-service';
 import { moduleRecords } from '../modules/registry';
 import { installModuleRecord, type InstallResult } from '../modules/installer';
+import { createHostDeps } from '../modules/deps';
 import type { HostApiDeps } from '../modules/host-api';
 import type { ModuleRecord } from '../modules/types';
-import type { HistoryEntry, SourceConfig, SourceProvider, SourceType } from './models';
+import type { FavoriteEntry, HistoryEntry, SourceConfig, SourceType } from './models';
 
 export type GroupSelection = 'all' | string[];
 
@@ -90,7 +91,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
   {
     id: 'general',
     labelKey: 'backup.settingsGroup.general',
-    keys: ['language', 'startScreen', 'defaultSourceId', 'autoplay', 'sendIdentity', 'deviceMac', 'deviceId', 'userAgent'],
+    keys: ['language', 'startScreen', 'defaultSourceId', 'autoplay'],
   },
   {
     id: 'playback',
@@ -103,6 +104,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     keys: [
       'uiScale',
       'descriptionFontScale',
+      'descriptionPosterScale',
       'descriptionFontControls',
       'nativeKeyboard',
       'tileScale',
@@ -120,7 +122,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
   {
     id: 'data',
     labelKey: 'backup.settingsGroup.data',
-    keys: ['epgUrl', 'refreshHours', 'timezoneOffset', 'proxyTemplate', 'debugLog', 'diagLog', 'adsEnabled', 'adsFeedUrl', 'adsEveryN'],
+    keys: ['epgUrl', 'refreshHours', 'timezoneOffset', 'debugLog', 'diagLog', 'adsEnabled', 'adsFeedUrl', 'adsEveryN'],
   },
 ];
 
@@ -184,13 +186,13 @@ function unzip(bytes: Uint8Array): Record<string, Uint8Array> {
   }
   const names = Object.keys(files);
   if (names.length > BACKUP_MAX_ENTRIES) {
-    throw new Error('В архиве слишком много файлов (лимит 2000)');
+    throw new Error(t('data.backupTooManyFiles'));
   }
   let total = 0;
   for (const name of names) {
     total += files[name].byteLength;
     if (total > BACKUP_MAX_UNPACKED) {
-      throw new Error('Архив слишком большой после распаковки (лимит 50 МБ)');
+      throw new Error(t('data.backupTooLarge'));
     }
   }
   return files;
@@ -245,28 +247,10 @@ function readSettingsGroups(files: Record<string, Uint8Array>): Record<string, P
 
 const SOURCE_TYPES: SourceType[] = ['m3u', 'xtream', 'fxml', 'json', 'xmltv', 'torrserve', 'auto'];
 
-/** Restore limits for the untrusted archive: identity strings are clamped and
- *  a poster must be a bounded inline image (the form stores a 640×360 JPEG). */
-const PROVIDER_LIMITS: { [K in Exclude<keyof SourceProvider, 'sendIdentity'>]-?: number } = {
-  proxyTemplate: 512,
-  deviceMac: 64,
-  deviceId: 128,
-  userAgent: 512,
-};
+/** Restore limits for the untrusted archive: a poster must be a bounded
+ *  inline image (the form stores a 640×360 JPEG). */
 const POSTER_MAX_CHARS = 512_000;
 const POSTER_DATA_URL = /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i;
-
-/** Validated per-source provider overrides; empty strings stay explicit. */
-function normaliseProvider(raw: unknown): SourceProvider | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const value = raw as Record<string, unknown>;
-  const provider: SourceProvider = {};
-  for (const [key, limit] of Object.entries(PROVIDER_LIMITS) as [keyof typeof PROVIDER_LIMITS, number][]) {
-    if (typeof value[key] === 'string') provider[key] = value[key].trim().slice(0, limit);
-  }
-  if (typeof value.sendIdentity === 'boolean') provider.sendIdentity = value.sendIdentity;
-  return Object.keys(provider).length ? provider : undefined;
-}
 
 /** Only a bounded `data:image/...;base64,` URL is accepted as a cover. */
 function normalisePoster(raw: unknown): string | undefined {
@@ -296,11 +280,8 @@ function normaliseSource(raw: unknown): SourceConfig | null {
   if (typeof value.username === 'string' && value.username.trim()) source.username = value.username.trim().slice(0, 120);
   if (typeof value.password === 'string' && value.password.trim()) source.password = value.password.trim().slice(0, 120);
   if (typeof value.engine === 'string' && value.engine.trim()) source.engine = value.engine.trim().slice(0, 64);
-  const provider = normaliseProvider(value.provider);
-  if (provider) source.provider = provider;
   const poster = normalisePoster(value.poster);
   if (poster) source.poster = poster;
-  if (value.demo === true) source.demo = true;
   return source;
 }
 
@@ -346,7 +327,12 @@ export async function buildBackup(selection: BackupSelection): Promise<Uint8Arra
   files['sources.json'] = encode(sources.value.filter((source) => includes(selection.sources, source.id)));
   files['custom-skins.json'] = encode(settings.value.customSkins.filter((skin) => includes(selection.skins, skin.id)));
 
-  if (selection.favorites) files['favorites.json'] = encode(favorites.value);
+  if (selection.favorites) {
+    files['favorites.json'] = encode(favorites.value);
+    if (activeFavoriteEntries.value.length) {
+      files['favorite-items.json'] = encode(activeFavoriteEntries.value);
+    }
+  }
   if (selection.history) files['history.json'] = encode(history.value);
 
   return zipSync(files, { level: 6 });
@@ -434,7 +420,6 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
       delete next.id;
       delete next.createdAt;
       delete next.updatedAt;
-      delete next.demo;
       updateSource(existing.id, next);
     } else {
       addSource(source);
@@ -473,6 +458,15 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
     } catch {
       /* quota — the in-memory signal is still updated */
     }
+    const keySet = new Set(list);
+    if (files['favorite-items.json']) {
+      const entries = readJsonArray(files['favorite-items.json'])
+        .map((raw) => sanitizeFavoriteEntry(raw))
+        .filter((entry): entry is FavoriteEntry => !!entry && keySet.has(entry.key));
+      setFavoriteEntries(entries);
+    } else {
+      setFavoriteEntries(activeFavoriteEntries.value.filter((entry) => keySet.has(entry.key)));
+    }
     result.favorites = true;
   }
   if (files['history.json']) {
@@ -496,7 +490,7 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
     .filter((name) => name.startsWith('modules/') && name.endsWith('.json'))
     .sort();
   if (moduleNames.length) {
-    const hostDeps: HostApiDeps = deps || (await import('../modules/deps')).createHostDeps();
+    const hostDeps: HostApiDeps = deps || createHostDeps();
     for (const name of moduleNames) {
       const fallbackId = name.slice('modules/'.length, -'.json'.length);
       let record: ModuleRecord | null = null;
@@ -506,7 +500,7 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
         /* broken entry */
       }
       if (!record || typeof record !== 'object' || !record.manifest || typeof record.id !== 'string') {
-        result.modules.push({ id: fallbackId, name: fallbackId, ok: false, error: 'Повреждённая запись модуля' });
+        result.modules.push({ id: fallbackId, name: fallbackId, ok: false, error: t('data.backupBrokenModule') });
         continue;
       }
       if (record.builtin) {
@@ -517,7 +511,7 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
       try {
         applied = await installModuleRecord(record, hostDeps);
       } catch (error) {
-        applied = { ok: false, error: error instanceof Error ? error.message : 'Не удалось установить модуль' };
+        applied = { ok: false, error: error instanceof Error ? error.message : t('data.backupInstallFailed') };
       }
       result.modules.push({
         id: record.id,

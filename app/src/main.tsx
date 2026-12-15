@@ -1,3 +1,4 @@
+import './polyfills';
 import { render } from 'preact';
 import './ui/styles/theme.css';
 import { App } from './ui/App';
@@ -10,27 +11,40 @@ import { logger } from './core/logger';
 import { LEGACY_FEATURES } from './core/legacy';
 import { focusDebug } from './core/focus';
 import { openSourceDialog } from './ui/components/Dialogs';
-import { addDemoSources, addSource, ensureDefaultSources } from './store/sources';
+import { checkForUpdates } from './core/updates';
+import { toast } from './store/ui';
+import { t } from './core/i18n';
+import { addSource, ensureDefaultSources } from './store/sources';
 import { STORE_BUILD } from './core/build';
 import { ensurePlaylist, epgRuntimes, runtimes } from './store/data';
-import { applyDetectedIdentity } from './core/identity';
 import { routeForSource } from './core/startup';
 import { navigate } from './core/router';
 import { initModules } from './modules/bootstrap';
 import { createHostDeps } from './modules/deps';
 import { createHostApi, hydrateModuleSettings } from './modules/host-api';
 import { installModuleZip, uninstallModule } from './modules/installer';
+import { installEmbeddedModules } from './core/embedded-modules';
+import { hydratePosterCache } from './data/poster-cache';
 import { base64ToBytes, buildBackup, bytesToBase64, restoreBackup, type BackupSelection } from './data/backup';
 import { initAds, setLocalAds } from './store/ads';
 import { validateAdsFeed } from './data/ads';
 
 void (async () => {
+  try {
   // Module system first: sources may load right after the first render and
   // need the bundled engines (and installed modules) to be registered.
   const boot = await initModules(createHostDeps());
   if (!boot.ok) {
     for (const error of boot.errors) logger.warn('modules', error);
   }
+
+  // A full/home ipk carries its modules inside the package and marks index.html
+  // with <meta name="sp-full">; install them before rendering Home so auto-sources
+  // and showcase catalogs are immediately available on a fresh TV.
+  await installEmbeddedModules();
+
+  // Preload cached poster data URIs from IndexedDB before/alongside initial UI render.
+  void hydratePosterCache();
 
   // Ads feed loads in the background; the first render never waits for it.
   initAds();
@@ -43,10 +57,16 @@ void (async () => {
   // The default playlist opens on top of Sources, so Back shows the list of
   // sources instead of leaving the app.
   routeStack.value = defaultSource ? [{ name: 'sources' }, routeForSource(defaultSource)] : [startRoute()];
-  void applyDetectedIdentity();
 
   const root = document.getElementById('app');
   if (root) render(<App />, root);
+
+  // Бут-прелоадер (котик) отработал своё: плавно убираем оверлей.
+  const bootEl = document.getElementById('serg-boot');
+  if (bootEl) {
+    bootEl.classList.add('cat-preloader-hidden');
+    setTimeout(() => bootEl.remove(), 600);
+  }
 
   // The full TV guide is intentionally not fetched at startup: a 50 MB download
   // and parse would compete with the first remote presses. Screens that show TV
@@ -78,7 +98,6 @@ void (async () => {
     focusDebug,
     navigate,
     openSourceDialog,
-      addDemoSources,
       addSource,
       ensurePlaylist,
       runtimes,
@@ -112,6 +131,35 @@ void (async () => {
         return validated.feed;
       },
     };
+  }
+
+  setTimeout(() => {
+    void checkForUpdates().then((info) => {
+      if (info?.hasUpdate) {
+        toast(t('update.availableToast', { version: info.version }), 'info', 5000);
+      }
+    });
+  }, 8000);
+  } catch (err) {
+    console.error('[boot] fatal error', err);
+    const root = document.getElementById('app') || document.body;
+    const bootEl = document.getElementById('serg-boot');
+    if (bootEl) bootEl.remove();
+    if (root) {
+      root.textContent = '';
+      const box = document.createElement('div');
+      box.style.cssText =
+        'padding:48px;color:#fff;background:#111;font:24px/1.4 sans-serif;min-height:100vh;box-sizing:border-box;';
+      const title = document.createElement('div');
+      title.style.cssText = 'font-size:32px;font-weight:700;margin-bottom:16px;color:#ff6b6b;';
+      title.textContent = 'sergPlayer startup error';
+      const msg = document.createElement('pre');
+      msg.style.cssText = 'white-space:pre-wrap;word-break:break-word;color:#ddd;margin:0;';
+      msg.textContent = err instanceof Error ? err.stack || err.message : String(err);
+      box.appendChild(title);
+      box.appendChild(msg);
+      root.appendChild(box);
+    }
   }
 })();
 

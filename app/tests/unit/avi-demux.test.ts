@@ -152,4 +152,60 @@ describe('AviDemuxer', () => {
     expect(info).toBeNull();
     expect(error).toContain('avi-unsupported');
   });
+
+  it('rebases video frameIndex and audioDts on seek', async () => {
+    const bytes = buildAvi();
+    const d = new AviDemuxer();
+    let ready = false;
+    let afterSeek = false;
+    const postSeekDts: number[] = [];
+    d.onReady = () => {
+      ready = true;
+    };
+    d.onSegment = (seg) => {
+      if (ready && afterSeek) {
+        // Parse the emitted moof tfdt baseMediaDecodeTime.
+        const view = new DataView(seg);
+        for (let i = 0; i + 16 <= view.byteLength; i++) {
+          if (
+            view.getUint8(i) === 0x74 &&
+            view.getUint8(i + 1) === 0x66 &&
+            view.getUint8(i + 2) === 0x64 &&
+            view.getUint8(i + 3) === 0x74
+          ) {
+            // version 1 tfdt: 4 byte size + 'tfdt' + 4 byte version/flags + 8 byte baseMediaDecodeTime
+            const hi = view.getUint32(i + 8);
+            const lo = view.getUint32(i + 12);
+            postSeekDts.push(hi * 0x100000000 + lo);
+            break;
+          }
+        }
+      }
+    };
+    d.setFileSize(bytes.length);
+    const buf = bytes.slice().buffer as ArrayBuffer & { fileStart: number };
+    buf.fileStart = 0;
+    d.appendBuffer(buf, false);
+    expect(ready).toBe(true);
+
+    // Seek to 10s (25 fps => frameIndex 250, 44100 Hz => audioDts 441000).
+    afterSeek = true;
+    d.seek(10);
+    // Feed unaligned garbage bytes followed by movi chunks so resync() skips noise and locks onto '00dc'.
+    const moviStart = bytes.findIndex((_, idx) =>
+      idx + 4 < bytes.length &&
+      bytes[idx] === 0x6d && bytes[idx + 1] === 0x6f && bytes[idx + 2] === 0x76 && bytes[idx + 3] === 0x69,
+    );
+    const tailSlice = bytes.slice(moviStart + 4);
+    const tail = new Uint8Array(4 + tailSlice.length);
+    tail.set([0xaa, 0xbb, 0xcc, 0xdd], 0);
+    tail.set(tailSlice, 4);
+    const tailBuf = tail.buffer as ArrayBuffer & { fileStart: number };
+    tailBuf.fileStart = moviStart;
+    d.appendBuffer(tailBuf, true);
+    d.flush();
+
+    expect(postSeekDts).toContain(250);
+    expect(postSeekDts).toContain(441000);
+  });
 });

@@ -77,7 +77,6 @@ test('shows channel logo, current programme and EPG in the channel list', async 
   const logo =
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAANklEQVR4nO3QQQ0AMAgEwVKbWMIzBBV85gzsZSKr+x3uX8YdIECAAAECBAgQIECAAAECBFZgALskAyUjzYALAAAAAElFTkSuQmCC';
   await page.evaluate((channelLogo) => {
-    window.__asp.addDemoSources();
     window.__asp.playerController.open(
       [
         {

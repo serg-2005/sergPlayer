@@ -13,6 +13,10 @@ const FORBIDDEN = [
   ['nnmclub', 'NNM-Club parser'],
   ['rutor.info', 'rutor parser'],
   ['seasonvar', 'Seasonvar parser'],
+  ['torrentkino', 'torrentkino parser'],
+  ['liftw.ws', 'liftw parser'],
+  ['jacred', 'jacred searcher'],
+  ['kodik', 'kodik balancer'],
   ['sp.parser.', 'bundled parser id'],
 ];
 

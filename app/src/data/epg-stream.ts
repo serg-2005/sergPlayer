@@ -1,6 +1,7 @@
 import { Gunzip } from 'fflate';
 import type { EpgChannel, EpgData, EpgProgramme } from './models';
 import { cleanLabel } from '../core/utils';
+import { t } from '../core/i18n';
 import { parseXmltv } from './parsers/xmltv';
 
 const HOUR = 3600_000;
@@ -251,7 +252,7 @@ export class XmltvStream {
     const description = this.tagBody(element, headEnd + 1, 'desc', this.maxDescription);
     this.programmes.push({
       channelId,
-      title: decodeXmlText(this.tagBody(element, headEnd + 1, 'title')) || 'Без названия',
+      title: decodeXmlText(this.tagBody(element, headEnd + 1, 'title')) || t('data.xmltv.untitled'),
       description: description ? clip(decodeXmlText(description), this.maxDescription) : undefined,
       start,
       stop,
@@ -289,9 +290,9 @@ const pause = (): Promise<void> =>
   });
 
 function loadError(error: unknown, controller: AbortController, signal?: AbortSignal): EpgLoadError {
-  if (signal?.aborted) return new EpgLoadError('aborted', 'Загрузка отменена');
-  if (controller.signal.aborted) return new EpgLoadError('timeout', 'Сервер отдаёт гид слишком медленно');
-  return new EpgLoadError('network', error instanceof Error ? error.message : 'Сетевая ошибка');
+  if (signal?.aborted) return new EpgLoadError('aborted', t('data.epgAborted'));
+  if (controller.signal.aborted) return new EpgLoadError('timeout', t('data.epgTimeout'));
+  return new EpgLoadError('network', error instanceof Error ? error.message : t('data.epgNetwork'));
 }
 
 /**
@@ -349,7 +350,7 @@ export async function loadEpgStream(url: string, options: EpgLoadOptions): Promi
     const consume = (chunk: Uint8Array): void => {
       if (!chunk.length) return;
       inflated += chunk.length;
-      if (inflated > maxBytes) throw new EpgLoadError('tooLarge', 'Гид слишком большой');
+      if (inflated > maxBytes) throw new EpgLoadError('tooLarge', t('data.epgTooLarge'));
       if (state.wide) {
         state.wide.bytes.push(chunk.slice());
         return;

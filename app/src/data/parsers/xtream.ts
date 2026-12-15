@@ -1,8 +1,6 @@
-import type { LoadedPlaylist, MediaItem } from '../models';
-import { getSource } from '../../store/sources';
-import type { SourceConfig } from '../models';
+import type { LoadedPlaylist, MediaItem, SourceConfig } from '../models';
 import { cleanLabel, safeJsonParse, uniq } from '../../core/utils';
-import { applyIdentityToUrl, applyProxyTemplate } from '../../core/identity';
+import { t } from '../../core/i18n';
 
 export interface XtreamCredentials {
   origin: string;
@@ -85,14 +83,11 @@ function apiUrl(creds: XtreamCredentials, action: string): string {
 async function fetchJson<T>(
   url: string,
   timeoutMs = XTREAM_TIMEOUT,
-  identity = false,
-  source?: SourceConfig,
 ): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const target = identity ? applyProxyTemplate(applyIdentityToUrl(url, source), source) : url;
-    const response = await fetch(target, {
+    const response = await fetch(url, {
       signal: controller.signal,
       credentials: 'omit',
     });
@@ -128,40 +123,34 @@ export async function fetchXtream(
 ): Promise<XtreamFetchResult> {
   const includeVod = options.includeVod ?? true;
   const timeoutMs = options.timeoutMs ?? XTREAM_TIMEOUT;
-  const identity = options.identity ?? false;
-  // Per-playlist provider identity (MAC/UA/proxy) wins over the globals. The
-  // draft source from the «Проверить» dialog arrives here before it is saved.
-  const source = options.source ?? getSource(sourceId);
   const warnings: string[] = [];
   const info = await fetchJson<XtreamServerInfo>(
     `${creds.origin}/player_api.php?username=${encodeURIComponent(creds.username)}&password=${encodeURIComponent(
       creds.password,
     )}`,
     timeoutMs,
-    identity,
-    source,
   );
   if (info.user_info && info.user_info.auth === 0) {
-    throw new Error(info.user_info.message || 'Xtream: авторизация не удалась');
+    throw new Error(info.user_info.message || t('data.xtream.authFailed'));
   }
 
   const [categories, streams] = await Promise.all([
-    fetchJson<XtreamCategory[]>(apiUrl(creds, 'get_live_categories'), timeoutMs, identity, source).catch(() => []),
-    fetchJson<XtreamStream[]>(apiUrl(creds, 'get_live_streams'), timeoutMs, identity, source),
+    fetchJson<XtreamCategory[]>(apiUrl(creds, 'get_live_categories'), timeoutMs).catch(() => []),
+    fetchJson<XtreamStream[]>(apiUrl(creds, 'get_live_streams'), timeoutMs),
   ]);
 
   const categoryName = new Map<string, string>();
   for (const category of Array.isArray(categories) ? categories : []) {
-    categoryName.set(String(category.category_id), cleanLabel(category.category_name) || 'Без группы');
+    categoryName.set(String(category.category_id), cleanLabel(category.category_name) || t('portal.noGroup'));
   }
 
   const items: MediaItem[] = [];
   for (const stream of Array.isArray(streams) ? streams : []) {
     if (stream.stream_id == null) continue;
     const id = String(stream.stream_id);
-    const name = cleanLabel(stream.name) || `Канал ${id}`;
+    const name = cleanLabel(stream.name) || t('data.xtream.channelN', { id });
     const urls = liveUrl(creds, id);
-    const group = categoryName.get(String(stream.category_id)) || 'Без группы';
+    const group = categoryName.get(String(stream.category_id)) || t('portal.noGroup');
     items.push({
       id: `live:${id}`,
       name,
@@ -173,32 +162,32 @@ export async function fetchXtream(
       number: stream.num,
       tvgId: stream.epg_channel_id || undefined,
       catchup: stream.tv_archive ? 'default' : undefined,
-      description: stream.tv_archive_duration ? `Архив ${stream.tv_archive_duration} ч` : undefined,
+      description: stream.tv_archive_duration ? t('data.xtream.archiveHours', { h: stream.tv_archive_duration }) : undefined,
     });
   }
 
   if (includeVod) {
     try {
       const [vodCategories, movies] = await Promise.all([
-        fetchJson<XtreamCategory[]>(apiUrl(creds, 'get_vod_categories'), timeoutMs, identity, source).catch(() => []),
-        fetchJson<XtreamStream[]>(apiUrl(creds, 'get_vod_streams'), timeoutMs, identity, source),
+        fetchJson<XtreamCategory[]>(apiUrl(creds, 'get_vod_categories'), timeoutMs).catch(() => []),
+        fetchJson<XtreamStream[]>(apiUrl(creds, 'get_vod_streams'), timeoutMs),
       ]);
       const vodCategoryName = new Map<string, string>();
       for (const category of Array.isArray(vodCategories) ? vodCategories : []) {
-        vodCategoryName.set(String(category.category_id), cleanLabel(category.category_name) || 'Фильмы');
+        vodCategoryName.set(String(category.category_id), cleanLabel(category.category_name) || t('data.xtream.moviesGroup'));
       }
       for (const movie of Array.isArray(movies) ? movies : []) {
         if (movie.stream_id == null) continue;
         const id = String(movie.stream_id);
-        const group = `Фильмы · ${vodCategoryName.get(String(movie.category_id)) || 'Без группы'}`;
+        const group = `${t('data.xtream.moviesGroup')} · ${vodCategoryName.get(String(movie.category_id)) || t('portal.noGroup')}`;
         items.push({
           id: `vod:${id}`,
-          name: cleanLabel(movie.name) || `Фильм ${id}`,
+          name: cleanLabel(movie.name) || t('data.xtream.movieN', { id }),
           url: movieUrl(creds, id, movie.container_extension || 'mp4'),
           kind: 'movie',
           logo: movie.stream_icon || undefined,
           group,
-          description: movie.rating ? `Рейтинг ${movie.rating}` : undefined,
+          description: movie.rating ? t('data.xtream.rating', { rating: movie.rating }) : undefined,
         });
       }
     } catch {
@@ -212,7 +201,7 @@ export async function fetchXtream(
     type: 'xtream',
     title: 'Xtream Codes',
     items,
-    groups: uniq(items.map((item) => item.group || 'Без группы')),
+    groups: uniq(items.map((item) => item.group || t('portal.noGroup'))),
     warnings,
     fetchedAt: Date.now(),
     epgUrl: `${creds.origin}/xmltv.php?username=${encodeURIComponent(creds.username)}&password=${encodeURIComponent(

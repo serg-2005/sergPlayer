@@ -1,0 +1,1 @@
+node tools/package-variants.mjs --clean

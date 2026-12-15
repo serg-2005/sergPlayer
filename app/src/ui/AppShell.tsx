@@ -7,14 +7,14 @@ import {
   Layers,
   Search,
   Settings,
-  Star,
   Wifi,
   WifiOff,
 } from 'lucide-preact';
 import type { Route } from '../data/models';
-import { navigate } from '../core/router';
-import { setActiveScope } from '../core/focus';
+import { resetRoute, routeStack } from '../core/router';
+import { activeScopeId, focusElement, focusedElement, setActiveScope } from '../core/focus';
 import { settings } from '../core/settings';
+import { SHOW_HOME } from '../core/build';
 import { t } from '../core/i18n';
 import { formatCalendar, formatClock } from '../core/utils';
 import { cancelRailHide, closeRail, pinRail, railOpen, releaseRail, scheduleRailHide } from '../core/rail-state';
@@ -31,7 +31,7 @@ import { DiagnosticsScreen } from './screens/Diagnostics';
 import { ModulesScreen } from './screens/Modules';
 
 interface NavItem {
-  id: 'home' | 'sources' | 'search' | 'favorites' | 'history' | 'settings' | 'modules';
+  id: 'home' | 'sources' | 'search' | 'history' | 'settings' | 'modules';
   label: string;
   icon: IconComponent;
 }
@@ -48,8 +48,11 @@ function activeId(route: Route): NavItem['id'] {
       return 'sources';
     case 'search':
       return 'search';
-    case 'favorites':
-      return 'favorites';
+    case 'favorites': {
+      const stack = routeStack.value;
+      const prev = stack[stack.length - 2];
+      return prev?.name === 'home' ? 'home' : 'sources';
+    }
     case 'history':
       return 'history';
     case 'settings':
@@ -60,15 +63,16 @@ function activeId(route: Route): NavItem['id'] {
   }
 }
 
-const ITEMS: NavItem[] = [
+const ALL_ITEMS: NavItem[] = [
   { id: 'home', label: 'nav.home', icon: Home },
   { id: 'sources', label: 'nav.sources', icon: Layers },
   { id: 'search', label: 'nav.search', icon: Search },
-  { id: 'favorites', label: 'nav.favorites', icon: Star },
   { id: 'history', label: 'nav.history', icon: History },
   { id: 'settings', label: 'nav.settings', icon: Settings },
   { id: 'modules', label: 'nav.modules', icon: Blocks },
 ];
+// Empty store/clean builds ship without the Home showcase; home/--full keep it.
+const ITEMS: NavItem[] = SHOW_HOME ? ALL_ITEMS : ALL_ITEMS.filter((item) => item.id !== 'home');
 
 
 function ScreenForRoute({ route }: { route: Route }): JSX.Element {
@@ -81,11 +85,11 @@ function ScreenForRoute({ route }: { route: Route }): JSX.Element {
     case 'source':
       return <SourcesScreen />;
     case 'portal':
-      return <PortalScreen sourceId={route.sourceId} url={route.url} title={route.title} />;
+      return <PortalScreen sourceId={route.sourceId} url={route.url} title={route.title} categoryLabel={route.categoryLabel} />;
     case 'search':
-      return <SearchScreen />;
+      return <SearchScreen initialQuery={route.query} />;
     case 'favorites':
-      return <FavoritesScreen />;
+      return <FavoritesScreen category={route.category || 'playlists'} />;
     case 'history':
       return <HistoryScreen />;
     case 'settings':
@@ -116,11 +120,66 @@ function RailEdge(): JSX.Element {
   );
 }
 
-export function AppShell({ route }: { route: Route }): JSX.Element {
+function TopbarStatus(): JSX.Element {
   const [now, setNow] = useState(new Date());
   const [online, setOnline] = useState(navigator.onLine);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 15_000);
+    const onOnline = (): void => setOnline(true);
+    const onOffline = (): void => setOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  return (
+    <div class="topbar-right">
+      {online ? (
+        <span class="topbar-note">
+          <Wifi size={15} /> {t('common.online')}
+        </span>
+      ) : (
+        <span class="topbar-note">
+          <WifiOff size={15} /> {t('common.offline')}
+        </span>
+      )}
+      <span class="topbar-date">{formatCalendar(now, settings.value.timezoneOffset, settings.value.language)}</span>
+      <span class="topbar-clock">{formatClock(now, settings.value.timezoneOffset)}</span>
+    </div>
+  );
+}
+
+export function AppShell({ route }: { route: Route }): JSX.Element {
   const open = railOpen.value;
   const current = activeId(route);
+  const homeMounted = useRef(route.name === 'home');
+  if (route.name === 'home') homeMounted.current = true;
+  const lastHomeFocus = useRef<HTMLElement | null>(null);
+  const prevRouteName = useRef(route.name);
+  if (prevRouteName.current === 'home' && route.name !== 'home') {
+    const active = focusedElement();
+    if (active && active.closest('.home-showcase')) lastHomeFocus.current = active;
+  }
+  const returnedToHome = prevRouteName.current !== 'home' && route.name === 'home';
+  prevRouteName.current = route.name;
+
+  useEffect(() => {
+    if (!returnedToHome) return;
+    const target = lastHomeFocus.current;
+    if (!target) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (document.contains(target) && !target.closest('[aria-hidden="true"]')) {
+        focusElement(target);
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [returnedToHome, route]);
+
   /** A click on a menu item must not be undone by the hover that is still
    *  over the top bar: ignore mouse-enter for a moment afterwards. */
   const pickedAt = useRef(0);
@@ -135,7 +194,7 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
       // idle, drop focus back to the content and close the menu outright;
       // keyboard users keep the menu open while they navigate it.
       if (pointerMode.current) {
-        setActiveScope('content');
+        if (activeScopeId() !== 'overlay') setActiveScope('content');
         closeRail();
       } else {
         releaseRail('hover');
@@ -163,19 +222,11 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
   }, []);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 15_000);
-    const onOnline = (): void => setOnline(true);
-    const onOffline = (): void => setOnline(false);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
     // The drawer is closed from the start; when it is opened it gets out of
     // the way again once the remote/mouse is working with the content.
     scheduleRailHide(8000);
     return () => {
-      clearInterval(timer);
       cancelRailHide();
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
     };
   }, []);
 
@@ -195,26 +246,14 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
           </span>
           <span class="brand-title">{t('app.name')}</span>
         </div>
-        <div class="topbar-right">
-          {online ? (
-            <span class="topbar-note">
-              <Wifi size={15} /> {t('common.online')}
-            </span>
-          ) : (
-            <span class="topbar-note">
-              <WifiOff size={15} /> {t('common.offline')}
-            </span>
-          )}
-          <span class="topbar-date">{formatCalendar(now, settings.value.timezoneOffset, settings.value.language)}</span>
-          <span class="topbar-clock">{formatClock(now, settings.value.timezoneOffset)}</span>
-        </div>
+        <TopbarStatus />
       </header>
 
 
       <nav
         class={`rail ${open ? 'open' : ''}`}
         data-nav-scope="rail"
-        aria-label="Основная навигация"
+        aria-label={t('nav.ariaLabel')}
         onMouseEnter={() => {
           if (Date.now() - pickedAt.current < 1000) return;
           pinRail('hover');
@@ -239,7 +278,7 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
               // should not vanish under the finger/remote right away.
               pinRail('pick');
               window.setTimeout(() => releaseRail('pick', 0), 4500);
-              navigate({ name: item.id } as Route);
+              resetRoute({ name: item.id } as Route);
             }}
             aria-label={t(item.label)}
           >
@@ -250,13 +289,21 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
         <div class="rail-foot">
           <span>sergPlayer</span>
           <span>{__APP_VERSION__}</span>
-          <span>← → пульт · OK выбор</span>
+          <span>{t('nav.remoteHint')}</span>
         </div>
         <RailEdge />
       </nav>
 
       <main class="screen-host" data-nav-scope="content">
-        <ScreenForRoute route={route} />
+        {homeMounted.current ? (
+          <div
+            class={`screen-keepalive ${route.name === 'home' ? '' : 'is-hidden'}`}
+            aria-hidden={route.name !== 'home'}
+          >
+            <HomeScreen active={route.name === 'home'} />
+          </div>
+        ) : null}
+        {route.name !== 'home' ? <ScreenForRoute route={route} /> : null}
       </main>
     </div>
   );

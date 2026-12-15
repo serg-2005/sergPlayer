@@ -75,7 +75,7 @@ test('rapid D-pad repeat clamps at the last channel and plays it', async ({ page
 test('keeps exactly one visible focus target on every screen', async ({ page }) => {
   await addDemoThroughUi(page);
 
-  const screens = ['Источники', 'Поиск', 'Избранное', 'История', 'Настройки', 'Главная'];
+  const screens = ['Источники', 'Поиск', 'История', 'Настройки', 'Главная'];
   for (const screen of screens) {
     await railTo(page, screen);
     const focused = page.locator('.focused');

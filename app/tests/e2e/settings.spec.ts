@@ -79,6 +79,6 @@ test('fits the 1280x720 TV surface', async ({ page }) => {
   await addDemoThroughUi(page);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(2);
-  await expect(page.locator('.rail-item')).toHaveCount(7);
+  await expect(page.locator('.rail-item')).toHaveCount(6);
   await expect(page.locator('.channel-row').first()).toBeVisible();
 });

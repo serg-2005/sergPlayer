@@ -2,6 +2,7 @@ import type { JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Delete, X } from 'lucide-preact';
 import { pushKeyHandler } from '../../core/input';
+import { focusElement, focusedElement, recoverFocusInScope } from '../../core/focus';
 import { t } from '../../core/i18n';
 
 const ROWS_EN = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
@@ -33,11 +34,46 @@ export function VirtualKeyboard({
   valueRef.current = value;
   const [symbols, setSymbols] = useState(false);
   const [shift, setShift] = useState(false);
+  const kbRootRef = useRef<HTMLDivElement | null>(null);
+  const pendingKeyPosRef = useRef<{ row: number; col: number } | null>(null);
 
   const rows = useMemo(() => {
     if (symbols) return ROWS_SYMBOLS;
     return layout === 'ru' ? ROWS_RU : ROWS_EN;
   }, [layout, symbols]);
+
+  useEffect(() => {
+    const pos = pendingKeyPosRef.current;
+    pendingKeyPosRef.current = null;
+    const root = kbRootRef.current;
+    if (!root) return;
+    if (pos) {
+      const rowEls = root.querySelectorAll<HTMLElement>('.kb-rows .kb-row');
+      const targetRow = rowEls[Math.min(pos.row, Math.max(0, rowEls.length - 1))];
+      const keys = targetRow?.querySelectorAll<HTMLElement>('[data-focusable]');
+      const target = keys?.[Math.min(pos.col, Math.max(0, (keys?.length || 1) - 1))];
+      if (target) {
+        focusElement(target);
+        return;
+      }
+    }
+    const cur = focusedElement();
+    if (!cur || !document.contains(cur)) {
+      recoverFocusInScope('overlay');
+    }
+  }, [layout, symbols]);
+
+  const rememberKeyPos = (): void => {
+    const cur = focusedElement();
+    const root = kbRootRef.current;
+    if (!cur || !root || !root.contains(cur)) return;
+    const rowEl = cur.closest<HTMLElement>('.kb-rows .kb-row');
+    if (!rowEl) return;
+    const rowEls = Array.from(root.querySelectorAll<HTMLElement>('.kb-rows .kb-row'));
+    const row = rowEls.indexOf(rowEl);
+    const col = Array.from(rowEl.querySelectorAll<HTMLElement>('[data-focusable]')).indexOf(cur);
+    if (row >= 0 && col >= 0) pendingKeyPosRef.current = { row, col };
+  };
 
   const append = (char: string): void => {
     const current = valueRef.current;
@@ -90,7 +126,7 @@ export function VirtualKeyboard({
   });
 
   return (
-    <div class="kb">
+    <div class="kb" ref={kbRootRef}>
       <div class="kb-display" aria-live="polite">
         {value ? (
           // Masked entry shows one bullet per code point; the real text is
@@ -140,13 +176,21 @@ export function VirtualKeyboard({
           class="kb-key wide"
           data-focusable
           onClick={() => {
+            rememberKeyPos();
             setSymbols(false);
             setLayout((current) => (current === 'ru' ? 'en' : 'ru'));
           }}
         >
           {layout === 'ru' ? t('kb.ru') : t('kb.en')}
         </button>
-        <button class={`kb-key wide ${symbols ? 'action' : ''}`} data-focusable onClick={() => setSymbols((current) => !current)}>
+        <button
+          class={`kb-key wide ${symbols ? 'action' : ''}`}
+          data-focusable
+          onClick={() => {
+            rememberKeyPos();
+            setSymbols((current) => !current);
+          }}
+        >
           !#+
         </button>
         <button class="kb-key space" data-focusable onClick={() => append(' ')}>

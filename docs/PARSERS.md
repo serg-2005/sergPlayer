@@ -20,7 +20,7 @@
 > сам движок регистрируется с id **`'page'`**. Парсеры указывают
 > `engine: 'page'`, а `requires: ['sp.engine.page']`. Аналогично
 > `sp.engine.jsonapi` → движок `'jsonapi'` (декларативные JSON-API конфиги,
-> см. §5.4 и [docs/MODULES.md §8](MODULES.md)).
+> см. §5.5 и [docs/MODULES.md §8](MODULES.md)).
 
 ### Встроенные движки (внутри приложения, отключаются в «Модули»)
 
@@ -34,14 +34,36 @@
 
 ### Внешние модули (пользователь устанавливает сам)
 
-| Модуль | id | Что делает |
-|---|---|---|
-| page-движок | `sp.engine.page` | машинерия каталогов сайтов (движок `'page'`); парсеры регистрируются на нём |
-| JSON-API движок | `sp.engine.jsonapi` | исполняет декларативные конфиги JSON-API парсеров (движок `'jsonapi'`, без кода) |
-| Lift | `sp.parser.liftw` | каталог `api.liftw.ws` (JSON API + HLS из embed) |
-| rutor | `sp.parser.rutor` | HTML-каталог rutor.info (magnet → TorrServe) |
-| Бесплатное ТВ | `sp.parser.freetv` | открытый M3U-плейлист Dimonovich/TV: группы каналов, HLS-потоки |
-| TorrServe | `sp.torrserve` | движок torrent/magnet + перехват magnet-ссылок + оверлей буферизации |
+| Модуль | id | Версия | Что делает |
+|---|---|---|---|
+| page-движок | `sp.engine.page` | 1.0.0 | машинерия каталогов сайтов (движок `'page'`); парсеры регистрируются на нём |
+| JSON-API движок | `sp.engine.jsonapi` | 1.0.0 | исполняет декларативные конфиги JSON-API парсеров (движок `'jsonapi'`, без кода) |
+| Lift | `sp.parser.liftw` | 1.0.2 | каталог `api.liftw.ws` (JSON API + HLS из embed) |
+| rutor | `sp.parser.rutor` | 1.0.13 | HTML-каталог rutor.info (magnet → локальный движок `sp.torrent.local`; TorrServe опционален) |
+| NNM-Club | `sp.parser.nnmclub` | 1.2.23 | трекер nnmclub.to: разделы, поиск, magnet-ссылки |
+| Filmix | `sp.parser.filmix` | 1.3.9 | каталог Filmix через открытый app-API |
+| Seasonvar | `sp.parser.seasonvar` | 1.0.1 | сериалы Seasonvar: сезоны и серии с прямыми потоками |
+| Бесплатное ТВ | `sp.parser.freetv` | 1.2.4 | открытый M3U-плейлист Dimonovich/TV: группы каналов, HLS-потоки |
+| Torrent (локально) | `sp.torrent.local` | 2.26.6 | самодостаточный torrent-движок внутри phone-сервиса |
+| TorrServe | `sp.torrserve` | 1.0.0 | опциональный внешний движок TorrServer (перехват magnet, если локальный не установлен) |
+
+### Источники при установке (`autoSource`)
+
+Пять парсеров объявляют в манифесте `autoSource`: при установке, включении
+или восстановлении из резервной копии инсталлятор создаёт источник с этим
+URL, если источника с таким URL ещё нет (тип `auto`, имя — из манифеста;
+отключение модуля источник не удаляет).
+
+| Парсер | URL |
+|---|---|
+| NNM-Club | `https://nnmclub.to` |
+| Filmix | `https://filmix.gg` |
+| Seasonvar | `https://seasonvar.ru` |
+| Бесплатное ТВ | `https://raw.githubusercontent.com/Dimonovich/TV/Dimonovich/FREE/TV` |
+| Lift | `https://liftw.ws` |
+
+У `sp.parser.rutor` поля `autoSource` **нет**: после установки добавьте
+источник вручную — URL `https://rutor.info`, тип «Auto» (или `rutor://`).
 
 ## 2. Как ядро выбирает движок
 
@@ -142,8 +164,10 @@ if (typeof window !== 'undefined' && window.__spModuleRegister) {
    `node modules/build.mjs sp.parser.mysite` → zip в `modules/dist/`.
    Установите сначала движок `sp.engine.page`, затем парсер — через телефон
    («Модули» на странице по QR) или «Модули → Установить по URL».
-4. Источник: «Источники → Добавить» → вставьте URL сайта, тип можно
-   оставить «Auto» — парсер подхватит по `match()`.
+4. Источник: если в манифесте есть `autoSource`, он создастся сам при
+   установке/включении модуля. Иначе «Источники → Добавить» → вставьте URL
+   сайта, тип можно оставить «Auto» — парсер подхватит по `match()`
+   (так устроен rutor: `autoSource` у него нет).
 
 ### 5.3. Ленивое описание карточки каталога (`loadItemInfo`)
 
@@ -208,7 +232,7 @@ async loadPage(ctx) {
       items: files.map((file, i) => ({
         id: `mysite:${id}:file:${i}`,
         name: file.name,
-        url: file.playUrl,                          // с index для TorrServe
+        url: file.playUrl,                          // с index для локального движка (формат совместим с TorrServe)
         kind: 'movie',
         standalone: true,
         logo,                                       // постер на каждом файле

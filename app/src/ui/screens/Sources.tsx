@@ -4,14 +4,17 @@ import { CircleHelp, LayoutGrid, List, Plus, Smartphone } from 'lucide-preact';
 import type { SourceConfig } from '../../data/models';
 import { pushKeyHandler } from '../../core/input';
 import { focusFirst, focusedElement } from '../../core/focus';
+import { navigate } from '../../core/router';
 import { t } from '../../core/i18n';
-import { settings, updateSettings } from '../../core/settings';
+import { settings, updateSettings, updateSettingsDebounced } from '../../core/settings';
+import { modulePosterForUrl } from '../../modules/registry';
+import { favoriteCounts } from '../../store/favorites';
 import { getSource, removeSource, sources } from '../../store/sources';
 import { ensureAllPlaylists, ensurePlaylist, forgetSourceRuntime, runtimes } from '../../store/data';
 import { clearPortalCache } from '../../data/portal-service';
 import { openDialog, toast } from '../../store/ui';
 import { EmptyState, ScreenHeader } from '../components/common';
-import { SourceCard } from '../components/SourceCard';
+import { FavoriteFolderCard, SourceCard } from '../components/SourceCard';
 import { openPhoneImportDialog, openSourceDialog } from '../components/Dialogs';
 import { openSource } from '../navigation';
 
@@ -82,6 +85,7 @@ function sourceActions(source: SourceConfig): void {
 
 export function SourcesScreen(): JSX.Element {
   const list = sources.value;
+  const favCounts = favoriteCounts(list, runtimes.value);
   const [view, setView] = useState<'grid' | 'list'>(() => {
     try {
       return localStorage.getItem('asp4.sourcesView') === 'list' ? 'list' : 'grid';
@@ -98,12 +102,12 @@ export function SourcesScreen(): JSX.Element {
   // Tile size for the grid view: 100% = three per row, 150% = two, 60% = five.
   const tileScale = settings.value.sourcesTileScale;
   const stepTiles = (delta: number): void =>
-    updateSettings({ sourcesTileScale: Math.min(150, Math.max(50, tileScale + delta)) });
+    updateSettingsDebounced({ sourcesTileScale: Math.min(150, Math.max(50, tileScale + delta)) });
   // Same knob as the catalog lists: it scales source names and addresses.
   const defaultSourceId = settings.value.defaultSourceId;
   const fontScale = settings.value.catalogFontScale;
   const stepFont = (delta: number): void =>
-    updateSettings({ catalogFontScale: Math.min(175, Math.max(75, fontScale + delta)) });
+    updateSettingsDebounced({ catalogFontScale: Math.min(175, Math.max(75, fontScale + delta)) });
 
   useEffect(() => {
     const remove = pushKeyHandler((command) => {
@@ -216,14 +220,35 @@ export function SourcesScreen(): JSX.Element {
       />
 
       {list.length === 0 ? (
-        <EmptyState icon={CircleHelp} title={t('sources.empty')} text={t('sources.emptyText')}>
-          <button class="btn primary" data-focusable onClick={() => openSourceDialog()}>
-            <Plus size={20} /> {t('sources.add')}
-          </button>
-          <button class="btn" data-focusable onClick={openPhoneImportDialog}>
-            <Smartphone size={19} /> {t('sources.fromPhone')}
-          </button>
-        </EmptyState>
+        <>
+          <section class="section">
+            <div
+              class={view === 'grid' ? 'grid sources-grid' : 'sources-list'}
+              style={{ '--sources-scale': String(tileScale / 100) }}
+            >
+              <FavoriteFolderCard
+                category="playlists"
+                count={favCounts.playlists}
+                layout={view}
+                onClick={() => navigate({ name: 'favorites', category: 'playlists' })}
+              />
+              <FavoriteFolderCard
+                category="parsers"
+                count={favCounts.parsers}
+                layout={view}
+                onClick={() => navigate({ name: 'favorites', category: 'parsers' })}
+              />
+            </div>
+          </section>
+          <EmptyState icon={CircleHelp} title={t('sources.empty')} text={t('sources.emptyText')}>
+            <button class="btn primary" data-focusable onClick={() => openSourceDialog()}>
+              <Plus size={20} /> {t('sources.add')}
+            </button>
+            <button class="btn" data-focusable onClick={openPhoneImportDialog}>
+              <Smartphone size={19} /> {t('sources.fromPhone')}
+            </button>
+          </EmptyState>
+        </>
       ) : (
         <>
           <section class="section">
@@ -231,12 +256,24 @@ export function SourcesScreen(): JSX.Element {
               class={view === 'grid' ? 'grid sources-grid' : 'sources-list'}
               style={{ '--sources-scale': String(tileScale / 100) }}
             >
+              <FavoriteFolderCard
+                category="playlists"
+                count={favCounts.playlists}
+                layout={view}
+                onClick={() => navigate({ name: 'favorites', category: 'playlists' })}
+              />
+              <FavoriteFolderCard
+                category="parsers"
+                count={favCounts.parsers}
+                layout={view}
+                onClick={() => navigate({ name: 'favorites', category: 'parsers' })}
+              />
               {list.map((source) => {
                 const runtime = runtimes.value[source.id];
                 return (
                   <SourceCard
                     key={source.id}
-                    source={source}
+                    source={{ ...source, poster: source.poster || modulePosterForUrl(source.url) }}
                     status={runtime?.state || 'idle'}
                     count={runtime?.playlist?.items.length}
                     error={runtime?.state === 'error' ? runtime.error : undefined}

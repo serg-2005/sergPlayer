@@ -1,5 +1,6 @@
 import type { SourceConfig } from '../data/models';
-import { fetchText } from '../data/fetch';
+import { FetchError, fetchText } from '../data/fetch';
+import { base64ToBytes } from './utils';
 import type {
   ModuleActionItem,
   ModuleInfo,
@@ -8,6 +9,8 @@ import type {
   PhoneServerInfo,
 } from './phone-add';
 import { normalisePhoneItem, phoneBackupUrl } from './phone-add';
+import { collectProxyHosts } from '../modules/registry';
+import { t } from '../core/i18n';
 
 export { phoneBackupUrl };
 
@@ -53,23 +56,42 @@ function errorText(error: unknown): string {
     const value = error as { errorText?: string; errorCode?: number; errorMessage?: string };
     if (value.errorText) return value.errorText;
     if (value.errorMessage) return value.errorMessage;
-    if (value.errorCode != null) return `Ошибка сервиса ${value.errorCode}`;
+    if (value.errorCode != null) return t('phone.err.serviceCode', { code: value.errorCode });
   }
-  return typeof error === 'string' ? error : 'Сервис телефона недоступен';
+  return typeof error === 'string' ? error : t('phone.err.unavailable');
 }
 
 function request(method: string, parameters: Record<string, unknown>): Promise<ServiceReply> {
   const current = host();
   if (current.webOS?.service?.request) {
     return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok: false, error: t('phone.err.noReply') });
+      }, 10_000);
       try {
         current.webOS!.service!.request(SERVICE, {
           method,
           parameters,
-          onSuccess: (result) => resolve({ ok: true, data: (result || {}) as Record<string, unknown> }),
-          onFailure: (error) => resolve({ ok: false, error: errorText(error) }),
+          onSuccess: (result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ ok: true, data: (result || {}) as Record<string, unknown> });
+          },
+          onFailure: (error) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ ok: false, error: errorText(error) });
+          },
         });
       } catch (error) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         resolve({ ok: false, error: errorText(error) });
       }
     });
@@ -77,7 +99,7 @@ function request(method: string, parameters: Record<string, unknown>): Promise<S
   if (current.PalmServiceBridge) {
     return new Promise((resolve) => {
       const bridge = new current.PalmServiceBridge!();
-      const timer = setTimeout(() => resolve({ ok: false, error: 'Сервис телефона не ответил' }), 8000);
+      const timer = setTimeout(() => resolve({ ok: false, error: t('phone.err.noReply') }), 8000);
       bridge.onservicecallback = (response) => {
         clearTimeout(timer);
         try {
@@ -88,7 +110,7 @@ function request(method: string, parameters: Record<string, unknown>): Promise<S
             resolve({ ok: true, data: parsed });
           }
         } catch {
-          resolve({ ok: false, error: response || 'Ошибка сервиса телефона' });
+          resolve({ ok: false, error: response || t('phone.err.service') });
         }
       };
       try {
@@ -99,7 +121,7 @@ function request(method: string, parameters: Record<string, unknown>): Promise<S
       }
     });
   }
-  return Promise.resolve({ ok: false, error: 'Добавление с телефона доступно только на телевизоре webOS' });
+  return Promise.resolve({ ok: false, error: t('phone.err.webosOnly') });
 }
 
 export interface PhoneSourceSummary {
@@ -140,7 +162,7 @@ async function httpJson(
   for (const host of ['127.0.0.1', ...info.ips]) {
     if (host && !hosts.includes(host)) hosts.push(host);
   }
-  let lastError: unknown = new Error('Сервер телефона недоступен');
+  let lastError: unknown = new Error(t('phone.err.serverDown'));
   for (const host of hosts) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 2500);
@@ -161,7 +183,7 @@ async function httpJson(
       clearTimeout(timer);
     }
   }
-  throw lastError instanceof Error ? lastError : new Error('Сервер телефона недоступен');
+  throw lastError instanceof Error ? lastError : new Error(t('phone.err.serverDown'));
 }
 
 /** Sends the current source list to the phone page. */
@@ -233,7 +255,7 @@ export async function fetchPhoneActions(info: PhoneServerInfo, token: string): P
     return normaliseActions(Array.isArray(body.items) ? body.items : []);
   } catch {
     const reply = await request('actions', { token });
-    if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+    if (!reply.ok) throw new Error(reply.error || t('phone.err.serverDown'));
     const data = reply.data || {};
     if (data.returnValue === false) throw new Error(errorText(data));
     return normaliseActions(Array.isArray(data.items) ? data.items : []);
@@ -321,7 +343,7 @@ async function pendingModulesViaHttp(info: PhoneServerInfo, token: string): Prom
   for (const host of ['127.0.0.1', ...info.ips]) {
     if (host && !hosts.includes(host)) hosts.push(host);
   }
-  let lastError: unknown = new Error('Сервер телефона недоступен');
+  let lastError: unknown = new Error(t('phone.err.serverDown'));
   for (const host of hosts) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 2000);
@@ -333,9 +355,9 @@ async function pendingModulesViaHttp(info: PhoneServerInfo, token: string): Prom
         credentials: 'omit',
         signal: controller.signal,
       });
-      if (!response.ok) throw new Error(`Сервер телефона ответил HTTP ${response.status}`);
+      if (!response.ok) throw new Error(t('phone.err.httpStatus', { status: response.status }));
       const body = (await response.json()) as { ok?: boolean; items?: unknown[]; error?: string };
-      if (!body || body.ok !== true) throw new Error(body?.error || 'Сервер телефона вернул ошибку');
+      if (!body || body.ok !== true) throw new Error(body?.error || t('phone.err.serverError'));
       return normaliseUploadItems(Array.isArray(body.items) ? body.items : []);
     } catch (error) {
       lastError = error;
@@ -343,12 +365,12 @@ async function pendingModulesViaHttp(info: PhoneServerInfo, token: string): Prom
       clearTimeout(timer);
     }
   }
-  throw lastError instanceof Error ? lastError : new Error('Сервер телефона недоступен');
+  throw lastError instanceof Error ? lastError : new Error(t('phone.err.serverDown'));
 }
 
 async function pendingModulesViaLuna(token: string): Promise<ModuleUploadItem[]> {
   const reply = await request('pendingModules', { token });
-  if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+  if (!reply.ok) throw new Error(reply.error || t('phone.err.serverDown'));
   const data = reply.data || {};
   if (data.returnValue === false) throw new Error(errorText(data));
   return normaliseUploadItems(Array.isArray(data.items) ? data.items : []);
@@ -373,7 +395,7 @@ export async function pendingPhoneModules(
     ),
   ]);
   if (!http.ok && !luna.ok) {
-    throw http.error instanceof Error ? http.error : new Error('Сервер телефона недоступен');
+    throw http.error instanceof Error ? http.error : new Error(t('phone.err.serverDown'));
   }
   const seen = new Set<string>();
   const items: ModuleUploadItem[] = [];
@@ -412,7 +434,7 @@ export async function fetchPhoneModuleActions(
     return normaliseModuleActions(Array.isArray(body.items) ? body.items : []);
   } catch {
     const reply = await request('moduleActions', { token });
-    if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+    if (!reply.ok) throw new Error(reply.error || t('phone.err.serverDown'));
     const data = reply.data || {};
     if (data.returnValue === false) throw new Error(errorText(data));
     return normaliseModuleActions(Array.isArray(data.items) ? data.items : []);
@@ -466,7 +488,7 @@ async function pendingImportViaHttp(
 
 async function pendingImportViaLuna(token: string): Promise<ModuleUploadItem | null> {
   const reply = await request('pendingImport', { token });
-  if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+  if (!reply.ok) throw new Error(reply.error || t('phone.err.serverDown'));
   const data = reply.data || {};
   if (data.returnValue === false) throw new Error(errorText(data));
   return normaliseUploadItem(data.item);
@@ -491,7 +513,7 @@ export async function pendingPhoneImport(
     ),
   ]);
   if (!http.ok && !luna.ok) {
-    throw http.error instanceof Error ? http.error : new Error('Сервер телефона недоступен');
+    throw http.error instanceof Error ? http.error : new Error(t('phone.err.serverDown'));
   }
   for (const result of [http, luna]) {
     if (result.ok && result.value) return result.value;
@@ -521,7 +543,7 @@ async function pendingAdsViaHttp(info: PhoneServerInfo, token: string): Promise<
 
 async function pendingAdsViaLuna(token: string): Promise<unknown | null> {
   const reply = await request('pendingAds', { token });
-  if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+  if (!reply.ok) throw new Error(reply.error || t('phone.err.serverDown'));
   const data = reply.data || {};
   if (data.returnValue === false) throw new Error(errorText(data));
   return data.feed ?? null;
@@ -544,7 +566,7 @@ export async function pendingPhoneAds(info: PhoneServerInfo, token: string): Pro
     ),
   ]);
   if (!http.ok && !luna.ok) {
-    throw http.error instanceof Error ? http.error : new Error('Сервер телефона недоступен');
+    throw http.error instanceof Error ? http.error : new Error(t('phone.err.serverDown'));
   }
   for (const result of [http, luna]) {
     if (result.ok && result.value != null) return result.value;
@@ -592,20 +614,19 @@ export async function setPhoneProxyHosts(hosts: string[]): Promise<void> {
 /** Starts the TV-side HTTP server and returns the QR connection details. */
 export async function startPhoneServer(): Promise<PhoneServerInfo> {
   const reply = await request('start', {});
-  if (!reply.ok) throw new Error(reply.error || 'Не удалось запустить сервер телефона');
+  if (!reply.ok) throw new Error(reply.error || t('phone.err.startFailed'));
   const data = reply.data || {};
   if (data.returnValue === false) throw new Error(errorText(data));
   const port = Number(data.port);
   const token = typeof data.token === 'string' ? data.token : '';
   const ips = Array.isArray(data.ips) ? data.ips.filter((ip): ip is string => typeof ip === 'string') : [];
   if (!Number.isFinite(port) || port <= 0 || !token) {
-    throw new Error('Сервер телефона вернул некорректные данные');
+    throw new Error(t('phone.err.badData'));
   }
   const info = { port, token, ips };
   // Right after the server comes up, push the current module proxy whitelist.
   // Deferred import: core must not depend statically on the module system.
   try {
-    const { collectProxyHosts } = await import('../modules/registry');
     await setPhoneProxyHosts(collectProxyHosts());
   } catch {
     /* module system unavailable — the whitelist stays as the service has it */
@@ -621,11 +642,11 @@ export async function startPhoneServer(): Promise<PhoneServerInfo> {
 export async function fetchPhoneServiceText(url: string, info?: PhoneServerInfo): Promise<string> {
   const server = info || (await startPhoneServer());
   const reply = await request('fetch', { token: server.token, url });
-  if (!reply.ok) throw new Error(reply.error || 'Локальный прокси не ответил');
+  if (!reply.ok) throw new Error(reply.error || t('phone.err.proxyNoReply'));
   const data = reply.data || {};
   if (data.returnValue === false) throw new Error(errorText(data));
   const body = typeof data.body === 'string' ? data.body : '';
-  if (!body) throw new Error('Локальный прокси вернул пустой ответ');
+  if (!body) throw new Error(t('phone.err.proxyEmpty'));
   return body;
 }
 
@@ -640,11 +661,14 @@ export async function fetchProxiedText(
   headers?: Record<string, string>,
   post?: { body: string },
   withCookies?: boolean,
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) throw new FetchError('aborted', t('common.cancelled'));
   const server = info || (await startPhoneServer());
   const hosts = Array.from(new Set(['127.0.0.1', ...server.ips])).slice(0, 5);
-  let lastError: unknown = new Error('Локальный прокси не ответил');
+  let lastError: unknown = new Error(t('phone.err.proxyNoReply'));
   for (const host of hosts) {
+    if (signal?.aborted) throw new FetchError('aborted', t('common.cancelled'));
     try {
       const base = `http://${host}:${server.port}`;
       // Some TV firmwares cannot reach 127.0.0.1 from the webview; the phone
@@ -653,6 +677,7 @@ export async function fetchProxiedText(
         identity: false,
         timeoutMs: 1800,
         maxBytes: 4096,
+        ...(signal ? { signal } : {}),
       });
       return await fetchText(
         `${base}/api/fetch?url=${encodeURIComponent(url)}&room=${encodeURIComponent(server.token)}${
@@ -662,6 +687,7 @@ export async function fetchProxiedText(
           identity: false,
           timeoutMs: 20_000,
           maxBytes: 8 * 1024 * 1024,
+          ...(signal ? { signal } : {}),
           headers: {
             Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8',
@@ -669,16 +695,57 @@ export async function fetchProxiedText(
         },
       );
     } catch (error) {
+      if (signal?.aborted) throw error;
       lastError = error;
     }
   }
+  if (signal?.aborted) throw new FetchError('aborted', t('common.cancelled'));
   try {
     const body = await fetchPhoneServiceText(url, server);
     if (body) return body;
   } catch (error) {
     lastError = error;
   }
-  throw lastError instanceof Error ? lastError : new Error('Локальный прокси не ответил');
+  throw lastError instanceof Error ? lastError : new Error(t('phone.err.proxyNoReply'));
+}
+
+/**
+ * Fetches binary bytes through the local phone service proxy (`/api/fetch?cookies=1`,
+ * which returns `{ ok, status, bodyBase64 }` and follows whitelisted redirects).
+ */
+export async function fetchProxiedBytes(
+  url: string,
+  options?: { signal?: AbortSignal; maxBytes?: number },
+): Promise<Uint8Array> {
+  const raw = await fetchProxiedText(
+    url,
+    undefined,
+    { Accept: 'application/octet-stream, */*' },
+    undefined,
+    true,
+    options?.signal,
+  );
+  let parsed: { ok?: boolean; status?: number; bodyBase64?: string; error?: string } | null = null;
+  try {
+    parsed = JSON.parse(raw) as { ok?: boolean; status?: number; bodyBase64?: string; error?: string };
+  } catch {
+    throw new FetchError('network', t('phone.err.proxyNoReply'));
+  }
+  if (!parsed?.ok) {
+    throw new FetchError('network', parsed?.error || t('phone.err.proxyNoReply'));
+  }
+  if (typeof parsed.status === 'number' && (parsed.status < 200 || parsed.status >= 300)) {
+    throw new FetchError('http', t('modules.err.httpStatus', { status: parsed.status }));
+  }
+  if (typeof parsed.bodyBase64 !== 'string' || !parsed.bodyBase64) {
+    throw new FetchError('network', t('modules.err.downloadFailed'));
+  }
+  const bytes = base64ToBytes(parsed.bodyBase64);
+  const maxBytes = options?.maxBytes ?? 8 * 1024 * 1024;
+  if (bytes.byteLength > maxBytes) {
+    throw new FetchError('tooLarge', t('modules.err.zipTooLarge'));
+  }
+  return bytes;
 }
 
 /** Reads and clears playlists submitted by the phone. */
@@ -702,7 +769,7 @@ async function pendingViaHttp(
   for (const host of ['127.0.0.1', ...info.ips]) {
     if (host && !hosts.includes(host)) hosts.push(host);
   }
-  let lastError: unknown = new Error('Сервер телефона недоступен');
+  let lastError: unknown = new Error(t('phone.err.serverDown'));
   for (const host of hosts) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 2000);
@@ -714,9 +781,9 @@ async function pendingViaHttp(
         credentials: 'omit',
         signal: controller.signal,
       });
-      if (!response.ok) throw new Error(`Сервер телефона ответил HTTP ${response.status}`);
+      if (!response.ok) throw new Error(t('phone.err.httpStatus', { status: response.status }));
       const body = (await response.json()) as { ok?: boolean; items?: unknown[]; error?: string };
-      if (!body || body.ok !== true) throw new Error(body?.error || 'Сервер телефона вернул ошибку');
+      if (!body || body.ok !== true) throw new Error(body?.error || t('phone.err.serverError'));
       return normaliseItems(Array.isArray(body.items) ? body.items : [], fallbackName);
     } catch (error) {
       lastError = error;
@@ -724,12 +791,12 @@ async function pendingViaHttp(
       clearTimeout(timer);
     }
   }
-  throw lastError instanceof Error ? lastError : new Error('Сервер телефона недоступен');
+  throw lastError instanceof Error ? lastError : new Error(t('phone.err.serverDown'));
 }
 
 async function pendingViaLuna(token: string, fallbackName: string): Promise<PhonePlaylist[]> {
   const reply = await request('pending', { token });
-  if (!reply.ok) throw new Error(reply.error || 'Сервер телефона недоступен');
+  if (!reply.ok) throw new Error(reply.error || t('phone.err.serverDown'));
   const data = reply.data || {};
   if (data.returnValue === false) throw new Error(errorText(data));
   return normaliseItems(Array.isArray(data.items) ? data.items : [], fallbackName);
@@ -756,7 +823,7 @@ export async function pendingPhonePlaylists(
     ),
   ]);
   if (!http.ok && !luna.ok) {
-    throw http.error instanceof Error ? http.error : new Error('Сервер телефона недоступен');
+    throw http.error instanceof Error ? http.error : new Error(t('phone.err.serverDown'));
   }
   const seen = new Set<string>();
   const items: PhonePlaylist[] = [];

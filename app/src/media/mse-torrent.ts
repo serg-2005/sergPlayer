@@ -33,6 +33,19 @@ export function isTorrentStreamUrl(url: string): boolean {
   return /\/torrent\/stream\//.test(url);
 }
 
+/**
+ * URL eligible for the opt-in MSE remux feeder (`playerEngine === 'mse'`):
+ * local torrent engine, TorrServe (`/stream/` / `/play?`), or direct HTTP(S)
+ * progressive video files (MP4/MKV/TS/AVI). Excludes HLS playlists (handled by hls.js).
+ */
+export function isMseStreamableUrl(url: string): boolean {
+  if (!/^https?:\/\//i.test(url)) return false;
+  if (/\.m3u8?(?:$|[?#])/i.test(url)) return false;
+  if (isTorrentStreamUrl(url)) return true;
+  if (/\/stream\/[^?]*\?/i.test(url) || /\/play\?/i.test(url)) return true;
+  return /\.(?:mp4|m4v|mkv|ts|m2ts|avi)(?:$|[?#])/i.test(url);
+}
+
 export interface MseTorrentInfo {
   duration: number;
   codecs: string;
@@ -90,6 +103,7 @@ export class MseTorrentFeeder {
   private startSignaled = false;
   private seekTimer: ReturnType<typeof setTimeout> | undefined;
   private pumpTimer: ReturnType<typeof setInterval> | undefined;
+  private retryAppendTimer: ReturnType<typeof setTimeout> | undefined;
   private fatal = false;
 
   constructor(video: HTMLVideoElement, url: string, opts: MseTorrentOptions) {
@@ -133,8 +147,11 @@ export class MseTorrentFeeder {
     if (this.destroyed) return;
     this.destroyed = true;
     if (this.seekTimer) clearTimeout(this.seekTimer);
+    this.seekTimer = undefined;
     if (this.pumpTimer) clearInterval(this.pumpTimer);
     this.pumpTimer = undefined;
+    if (this.retryAppendTimer) clearTimeout(this.retryAppendTimer);
+    this.retryAppendTimer = undefined;
     this.fetchController?.abort();
     this.fetchController = null;
     this.queue = [];
@@ -145,6 +162,11 @@ export class MseTorrentFeeder {
     video.removeEventListener('stalled', this.onStall);
     const sb = this.sourceBuffer;
     const ms = this.mediaSource;
+    if (ms) ms.removeEventListener('sourceopen', this.onSourceOpen);
+    if (sb) {
+      sb.removeEventListener('updateend', this.onUpdateEnd);
+      sb.removeEventListener('error', this.onSourceBufferError);
+    }
     this.sourceBuffer = null;
     this.mediaSource = null;
     try {
@@ -177,6 +199,11 @@ export class MseTorrentFeeder {
     }
     this.demuxer?.stop();
     this.demuxer = null;
+    try {
+      delete (window as unknown as { __mseDbg?: unknown }).__mseDbg;
+    } catch {
+      /* ignore */
+    }
   }
 
   // ─── MediaSource lifecycle ────────────────────────────────────────────────
@@ -210,7 +237,7 @@ export class MseTorrentFeeder {
       const sb = this.mediaSource.addSourceBuffer(mime);
       this.sourceBuffer = sb;
       sb.addEventListener('updateend', this.onUpdateEnd);
-      sb.addEventListener('error', () => this.fail('sourcebuffer'));
+      sb.addEventListener('error', this.onSourceBufferError);
       this.duration = info.duration;
       if (this.duration > 0) {
         try {
@@ -265,7 +292,15 @@ export class MseTorrentFeeder {
       // QuotaExceededError: the buffer is full — evict and retry shortly.
       logger.warn('mse-torrent', `appendBuffer failed: ${String(error)}`);
       this.queue.unshift(next);
-      this.evict(true);
+      const removed = this.evict(true);
+      if (!removed && !this.retryAppendTimer) {
+        this.retryAppendTimer = setTimeout(() => {
+          this.retryAppendTimer = undefined;
+          if (this.destroyed || this.fatal) return;
+          this.evict(true);
+          this.pumpAppend();
+        }, 500);
+      }
     }
   }
 
@@ -304,25 +339,35 @@ export class MseTorrentFeeder {
 
   // ─── back-buffer eviction ─────────────────────────────────────────────────
 
-  private evict(force: boolean): void {
+  private evict(force: boolean): boolean {
     const sb = this.sourceBuffer;
-    if (this.destroyed || !sb || sb.updating) return;
+    if (this.destroyed || !sb || sb.updating) return false;
     let start = 0;
     try {
-      if (!this.video.buffered.length) return;
+      if (!this.video.buffered.length) return false;
       start = this.video.buffered.start(0);
     } catch {
-      return;
+      return false;
     }
     const t = this.video.currentTime;
     const removeEnd = t - this.backBufferSec;
     if (removeEnd > start + 1 || (force && removeEnd > start)) {
       try {
         sb.remove(start, removeEnd);
+        return true;
       } catch {
         /* ignore */
       }
-      return;
+      return false;
+    }
+    if (force && t - 2 > start) {
+      try {
+        sb.remove(start, t - 2);
+        return true;
+      } catch {
+        /* ignore */
+      }
+      return false;
     }
     // Drop a stale range left far ahead of the playhead by a previous seek so
     // memory does not accumulate across seeks (one range per updateend).
@@ -332,12 +377,13 @@ export class MseTorrentFeeder {
       for (let i = 0; i < b.length; i++) {
         if (b.start(i) > aheadLimit) {
           sb.remove(b.start(i), b.end(i));
-          return;
+          return true;
         }
       }
     } catch {
       /* ignore */
     }
+    return false;
   }
 
   private onTimeUpdate = (): void => {
@@ -478,11 +524,13 @@ export class MseTorrentFeeder {
       this.fail(`fetch:${String(error)}`);
       return;
     } finally {
-      this.downloading = false;
-      if (this.fetchController === controller) this.fetchController = null;
+      if (this.fetchController === controller) {
+        this.downloading = false;
+        this.fetchController = null;
+      }
     }
     // Keep filling until the buffer target is reached.
-    if (!this.destroyed && !this.ended) void this.pumpDownload();
+    if (!this.destroyed && !this.ended && !controller.signal.aborted) void this.pumpDownload();
   }
 
   private totalFromResponse(response: Response): number {
@@ -519,6 +567,10 @@ export class MseTorrentFeeder {
 
   private restartAt(target: number): void {
     if (this.destroyed || !this.demuxer) return;
+    if (this.retryAppendTimer) {
+      clearTimeout(this.retryAppendTimer);
+      this.retryAppendTimer = undefined;
+    }
     // Abort the in-flight download and drop queued segments from the old spot.
     this.fetchController?.abort();
     this.fetchController = null;
@@ -529,14 +581,14 @@ export class MseTorrentFeeder {
     // range is playable at the seek target; otherwise a paused/stalled element
     // never resumes after a seek.
     this.startSignaled = false;
+    const offset = this.demuxer.seek(target) ?? 0;
+    this.downloadOffset = offset;
     const sb = this.sourceBuffer;
     try {
       if (sb && sb.updating) sb.abort();
     } catch {
       /* ignore */
     }
-    const offset = this.demuxer.seek(target) ?? 0;
-    this.downloadOffset = offset;
     logger.info('mse-torrent', `seek ${Math.round(target)}s → byte ${offset}`);
     // bufferedAhead() ignores stale ranges that do not cover the new playhead,
     // so the download resumes even when an old forward range is still buffered;
@@ -545,6 +597,10 @@ export class MseTorrentFeeder {
   }
 
   // ─── errors ───────────────────────────────────────────────────────────────
+
+  private onSourceBufferError = (): void => {
+    this.fail('sourcebuffer');
+  };
 
   private fail(reason: string): void {
     if (this.destroyed || this.fatal) return;

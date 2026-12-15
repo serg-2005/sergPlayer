@@ -1,9 +1,11 @@
 import type { ComponentChildren, JSX } from 'preact';
+import { memo } from 'preact/compat';
 import type { LucideIcon } from 'lucide-preact';
-import { ChevronRight } from 'lucide-preact';
+import { ChevronRight, Star } from 'lucide-preact';
 import type { MediaItem } from '../../data/models';
 import { t } from '../../core/i18n';
 import { sanitizeNameHtml } from '../../core/html';
+import { resolveCachedPoster } from '../../data/poster-cache';
 
 export type IconComponent = LucideIcon;
 
@@ -53,17 +55,18 @@ export function ScreenHeader({
   breadcrumbs,
   actions,
 }: {
-  title: string;
+  title?: string;
   subtitle?: string;
   /** Small clickable path shown above the screen title. */
   breadcrumbs?: { label: string; onClick?: () => void }[];
   actions?: ComponentChildren;
 }): JSX.Element {
+  const breadcrumbsOnly = !title && !subtitle && Boolean(breadcrumbs?.length);
   return (
-    <div class="screen-head">
+    <div class={`screen-head ${breadcrumbsOnly ? 'breadcrumbs-only' : ''}`}>
       <div class="screen-head-main">
         {breadcrumbs?.length ? (
-          <nav class="screen-breadcrumbs" aria-label={t('common.breadcrumbs')}>
+          <nav class={`screen-breadcrumbs ${breadcrumbsOnly ? 'breadcrumbs-only' : ''}`} aria-label={t('common.breadcrumbs')}>
             {breadcrumbs.map((crumb, index) => {
               const last = index === breadcrumbs.length - 1;
               return (
@@ -87,7 +90,7 @@ export function ScreenHeader({
             })}
           </nav>
         ) : null}
-        <h1 class="screen-title">{title}</h1>
+        {title ? <h1 class="screen-title">{title}</h1> : null}
         {subtitle ? <div class="screen-subtitle">{subtitle}</div> : null}
       </div>
       {actions ? <div class="screen-actions">{actions}</div> : null}
@@ -119,16 +122,22 @@ export function initials(name: string): string {
 /** Neutral artwork for tiles without a poster (file lists, categories, roots). */
 const PLACEHOLDER_ART = './poster-placeholder.jpg';
 
-export function artwork(item: MediaItem): JSX.Element {
+export function artwork(item: MediaItem, options?: { skipImage?: boolean; thumb?: boolean; eager?: boolean }): JSX.Element {
+  if (options?.skipImage) {
+    return <span class="tile-initial">{initials(item.name)}</span>;
+  }
+  const loadingMode = options?.eager ? 'eager' : 'lazy';
+  const posterSrc = resolveCachedPoster(item.logo, options?.thumb !== false);
   return (
     <>
-      {!item.logo ? <img class="tile-placeholder" src={PLACEHOLDER_ART} alt="" loading="lazy" /> : null}
+      {!posterSrc ? <img class="tile-placeholder" src={PLACEHOLDER_ART} alt="" loading={loadingMode} decoding="async" /> : null}
       <span class="tile-initial">{initials(item.name)}</span>
-      {item.logo ? (
+      {posterSrc ? (
         <img
-          src={item.logo}
+          src={posterSrc}
           alt=""
-          loading="lazy"
+          loading={loadingMode}
+          decoding="async"
           onError={(event) => {
             (event.currentTarget as HTMLImageElement).style.display = 'none';
           }}
@@ -138,18 +147,27 @@ export function artwork(item: MediaItem): JSX.Element {
   );
 }
 
-export function Tile({
+export const Tile = memo(function Tile({
   item,
   subtitle,
+  posterMeta,
   onClick,
   badge,
   progress,
   autofocus,
   poster,
   ad,
+  mark,
+  favorite,
+  longPressOk,
+  dataItemId,
+  skipImage,
+  eager,
 }: {
   item: MediaItem;
   subtitle?: string;
+  /** Compact metadata overlay pinned to the bottom of the poster artwork. */
+  posterMeta?: string;
   onClick: () => void;
   badge?: ComponentChildren;
   progress?: number;
@@ -158,19 +176,35 @@ export function Tile({
   poster?: boolean;
   /** Promotional tile: highlighted outline and a mandatory «Реклама»/«Ad» badge. */
   ad?: boolean;
+  /** Quality mark at the bottom of the artwork («Экранка»). */
+  mark?: string;
+  favorite?: boolean;
+  longPressOk?: boolean;
+  dataItemId?: string;
+  skipImage?: boolean;
+  eager?: boolean;
 }): JSX.Element {
   const nameHtml = item.nameHtml ? sanitizeNameHtml(item.nameHtml) : '';
   return (
     <button
-      class={`tile ${ad ? 'ad-tile' : ''}`}
+      class={`tile ${ad ? 'ad-tile' : ''} ${favorite ? 'has-fav-star' : ''} ${badge ? 'has-badge' : ''}`}
       data-focusable
       data-autofocus={autofocus ? '' : undefined}
+      data-longpress-ok={longPressOk ? '' : undefined}
+      data-item-id={dataItemId}
       onClick={onClick}
-      aria-label={`${item.name}${subtitle ? `, ${subtitle}` : ''}${ad ? `, ${t('ads.label')}` : ''}`}
+      aria-label={`${item.name}${posterMeta ? `, ${posterMeta}` : ''}${subtitle ? `, ${subtitle}` : ''}${ad ? `, ${t('ads.label')}` : ''}`}
     >
       <div class={`tile-art ${poster ? 'poster' : ''}`}>
-        {artwork(item)}
+        {artwork(item, { skipImage, thumb: true, eager })}
+        {favorite ? (
+          <span class="tile-fav-star" aria-label={t('common.favorites')}>
+            <Star size={16} fill="currentColor" />
+          </span>
+        ) : null}
         {badge ? <span class="tile-badge">{badge}</span> : null}
+        {mark ? <span class="tile-mark">{mark}</span> : null}
+        {posterMeta ? <div class="tile-poster-meta">{posterMeta}</div> : null}
       </div>
       <div class="tile-body">
         {nameHtml ? (
@@ -187,7 +221,7 @@ export function Tile({
       ) : null}
     </button>
   );
-}
+});
 
 export function ListRow({
   icon,
@@ -201,6 +235,8 @@ export function ListRow({
   selected,
   ariaLabel,
   dataId,
+  favorite,
+  longPressOk,
 }: {
   icon?: IconComponent;
   title: string;
@@ -213,12 +249,15 @@ export function ListRow({
   selected?: boolean;
   ariaLabel?: string;
   dataId?: string;
+  favorite?: boolean;
+  longPressOk?: boolean;
 }): JSX.Element {
   return (
     <button
       class={`list-row ${selected ? 'selected' : ''} ${danger ? 'danger' : ''}`}
       data-focusable
       data-autofocus={autofocus ? '' : undefined}
+      data-longpress-ok={longPressOk ? '' : undefined}
       data-item-id={dataId}
       onClick={onClick}
       aria-label={ariaLabel || title}
@@ -232,6 +271,11 @@ export function ListRow({
         <span class="list-title">{title}</span>
         {subtitle ? <span class="list-sub">{subtitle}</span> : null}
       </span>
+      {favorite ? (
+        <span class="item-fav-star" aria-label={t('common.favorites')}>
+          <Star size={16} fill="currentColor" />
+        </span>
+      ) : null}
       {value ? <span class="list-value">{value}</span> : null}
       {chevron ? (
         <span class="list-chevron">

@@ -145,5 +145,28 @@ describe('nnmclub release page', () => {
     // The old regex glued the following bencode into the URL ("...announce" + "l29:...").
     expect(trackers.some((tracker) => /\d+:/.test(tracker))).toBe(false);
   });
+
+  it('does not hang when a .torrent download returns an HTML error page', async () => {
+    const deps = {
+      ...createHostDeps(),
+      fetchProxied: async (url: string) => {
+        if (url.includes('viewtopic.php')) {
+          return JSON.stringify({ status: 200, setCookie: [], bodyBase64: base64(TOPIC_HTML) });
+        }
+        if (url.includes('download.php')) {
+          return JSON.stringify({ status: 200, setCookie: [], bodyBase64: base64('<html>403 Forbidden</html>') });
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      },
+    };
+    await uninstallModule(MODULE_ID);
+    expect((await installModuleZip(buildModuleZip('nnmclub'), deps)).ok).toBe(true);
+
+    const download = 'https://nnmclub.to/forum/download.php?id=44';
+    const url = `nnm://topic/3?dl=${encodeURIComponent(download)}`;
+    const page = await parserForUrl(url)?.loadPage?.({ sourceId: '', url, titleHint: '' });
+    expect(page?.items).toHaveLength(1);
+    expect(page?.items[0]).toMatchObject({ name: 'Смотреть', directPlay: false });
+  });
 });
 

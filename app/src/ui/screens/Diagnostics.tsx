@@ -10,10 +10,10 @@ import { sources } from '../../store/sources';
 import { ScreenHeader } from '../components/common';
 
 function bytes(value: number): string {
-  if (value > 1024 * 1024 * 1024) return `${(value / (1024 * 1024 * 1024)).toFixed(2)} ГБ`;
-  if (value > 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} МБ`;
-  if (value > 1024) return `${(value / 1024).toFixed(0)} КБ`;
-  return `${value} Б`;
+  if (value > 1024 * 1024 * 1024) return `${(value / (1024 * 1024 * 1024)).toFixed(2)} ${t('diagnostics.gb')}`;
+  if (value > 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} ${t('diagnostics.mb')}`;
+  if (value > 1024) return `${(value / 1024).toFixed(0)} ${t('diagnostics.kb')}`;
+  return `${value} ${t('diagnostics.b')}`;
 }
 
 export function DiagnosticsScreen(): JSX.Element {
@@ -46,11 +46,11 @@ export function DiagnosticsScreen(): JSX.Element {
         <div class="diag-card">
           <div class="player-panel-title">{t('diagnostics.app')}</div>
           <div class="diag-kv">
-            <span>Version</span>
+            <span>{t('diagnostics.version')}</span>
             <b>{__APP_VERSION__}</b>
           </div>
           <div class="diag-kv">
-            <span>Build</span>
+            <span>{t('diagnostics.build')}</span>
             <b>{__BUILD_TIME__.slice(0, 19).replace('T', ' ')}</b>
           </div>
         </div>
@@ -59,7 +59,7 @@ export function DiagnosticsScreen(): JSX.Element {
           <div class="player-panel-title">{t('diagnostics.platform')}</div>
           <div class="diag-kv">
             <span>webOS</span>
-            <b>{platform.isWebOS ? platform.webOSVersion || 'да' : 'нет (браузер)'}</b>
+            <b>{platform.isWebOS ? platform.webOSVersion || t('diagnostics.yes') : t('diagnostics.browserNo')}</b>
           </div>
           <div class="diag-kv">
             <span>{t('diagnostics.screen')}</span>
@@ -74,11 +74,11 @@ export function DiagnosticsScreen(): JSX.Element {
         <div class="diag-card">
           <div class="player-panel-title">{t('diagnostics.sources')}</div>
           <div class="diag-kv">
-            <span>Источники</span>
+            <span>{t('diagnostics.sourcesLabel')}</span>
             <b>{sources.value.length}</b>
           </div>
           <div class="diag-kv">
-            <span>Элементы</span>
+            <span>{t('diagnostics.itemsLabel')}</span>
             <b>{counts.items}</b>
           </div>
           <div class="diag-kv">
@@ -90,11 +90,11 @@ export function DiagnosticsScreen(): JSX.Element {
         <div class="diag-card">
           <div class="player-panel-title">{t('diagnostics.storage')}</div>
           <div class="diag-kv">
-            <span>Usage</span>
+            <span>{t('diagnostics.usage')}</span>
             <b>{storage ? bytes(storage.usage) : '…'}</b>
           </div>
           <div class="diag-kv">
-            <span>Quota</span>
+            <span>{t('diagnostics.quota')}</span>
             <b>{storage ? bytes(storage.quota) : '…'}</b>
           </div>
         </div>

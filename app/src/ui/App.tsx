@@ -2,10 +2,10 @@ import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import { Lock } from 'lucide-preact';
-import { closeDialog, hasDialog } from '../store/ui';
+import { closeDialog, hasDialog, toast } from '../store/ui';
 import { exitApp } from '../core/platform';
-import { focusFirst, setActiveScope } from '../core/focus';
-import { installInput, setActionHandler } from '../core/input';
+import { focusedElement, focusFirst, setActiveScope } from '../core/focus';
+import { installInput, pushKeyHandler, setActionHandler } from '../core/input';
 import { setDiagLog } from '../core/phone-service';
 import { installGlobalErrorHandlers, logger, setDebugMirror } from '../core/logger';
 import { installTheme, settings } from '../core/settings';
@@ -13,7 +13,7 @@ import { lang, localizeText, t } from '../core/i18n';
 import { logLegacyFeatures } from '../core/legacy';
 import { goBack, route } from '../core/router';
 import { playerController } from '../media/player';
-import { player, playerOpen } from '../media/player-state';
+import { cancelPreparing, player, playerOpen } from '../media/player-state';
 import { hydrateModuleSettings } from '../modules/host-api';
 import { gates } from '../modules/registry';
 import type { GateDef } from '../modules/types';
@@ -22,6 +22,8 @@ import { DialogLayer } from './components/Dialogs';
 import { PlayerLayer } from './components/PlayerLayer';
 import { Toasts } from './Toasts';
 import { Screensaver } from './components/Screensaver';
+import { Snowfall } from './components/Snowfall';
+import { CatButterflyPreloader } from './components/CatButterflyPreloader';
 import { TermsGate } from './components/TermsGate';
 import { termsAccepted } from '../core/legal';
 
@@ -64,6 +66,54 @@ function runGates(): Promise<void> {
   return run;
 }
 
+function PreparingOverlay(): JSX.Element | null {
+  const preparing = player.value.preparing;
+  const open = playerOpen.value;
+
+  useEffect(() => {
+    if (open || !preparing) return;
+    const remove = pushKeyHandler((command) => {
+      if (hasDialog()) return false;
+      if (command === 'back' || command === 'stop') {
+        cancelPreparing();
+        toast(t('torrent.cancelled'), 'info', 2000);
+        return true;
+      }
+      // Block navigation/OK underneath while torrent metadata is loading.
+      return true;
+    });
+    return remove;
+  }, [open, Boolean(preparing)]);
+
+  if (open || !preparing) return null;
+  return (
+    <div class="player-layer">
+      <div class="player-center">
+        <div class="stream-stat">
+          <div class="spinner" style={{ margin: '0 auto 0.9rem' }} />
+          <div class="stream-stat-title">{t('player.torrentBuffering')}</div>
+          {preparing.title ? <div class="stream-stat-name">{preparing.title}</div> : null}
+          {preparing.detail ? <div class="stream-stat-line">{preparing.detail}</div> : null}
+          {preparing.status ? <div class="stream-stat-line">{preparing.status}</div> : null}
+          <div class="stream-stat-line" style={{ marginTop: '0.65rem', opacity: 0.72 }}>
+            {t('torrent.backToCancel')}
+          </div>
+          <div style={{ marginTop: '0.9rem' }}>
+            <button
+              class="btn"
+              onClick={() => {
+                cancelPreparing();
+                toast(t('torrent.cancelled'), 'info', 2000);
+              }}
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 /** Full-screen lock stub shown while a gate blocks the app. */
 function GateLockScreen({ gate, onUnlock }: { gate: GateDef; onUnlock: () => void }): JSX.Element {
   return (
@@ -94,6 +144,11 @@ export function App(): JSX.Element {
     setActionHandler((command) => {
       if (command === 'back') {
         if (hasDialog()) return closeDialog();
+        if (player.value.preparing && !player.value.open) {
+          cancelPreparing();
+          toast(t('torrent.cancelled'), 'info', 2000);
+          return true;
+        }
         if (player.value.open) {
           playerController.close();
           setActiveScope('content');
@@ -154,6 +209,15 @@ export function App(): JSX.Element {
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
       if (hasDialog() || player.value.open) return;
+      const cur = focusedElement();
+      if (
+        cur &&
+        cur.closest('[data-nav-scope="content"]') &&
+        !cur.closest('[aria-hidden="true"]') &&
+        cur.getBoundingClientRect().width > 0
+      ) {
+        return;
+      }
       if (!focusFirst('content')) {
         // Screens such as an empty Favorites list have no focusable rows.
         // Park the focus on the rail WITHOUT opening it: the drawer starts
@@ -165,8 +229,11 @@ export function App(): JSX.Element {
   }, [currentRoute]);
 
   useEffect(() => {
-    if (playerOpen.value) setActiveScope('overlay', { focus: false });
-    else setActiveScope('content');
+    if (playerOpen.value) {
+      if (!player.value.resumeOffer) setActiveScope('overlay', { focus: false });
+    } else {
+      setActiveScope('content');
+    }
   }, [playerOpen.value]);
 
   useEffect(() => {
@@ -200,26 +267,10 @@ export function App(): JSX.Element {
   return (
     <>
       <AppShell route={currentRoute} />
+      <Snowfall />
       {playerOpen.value ? <PlayerLayer /> : null}
-      {!playerOpen.value && player.value.preparing ? (
-        <div class="player-layer">
-          <div class="player-center">
-            <div class="stream-stat">
-              <div class="spinner" style={{ margin: '0 auto 0.9rem' }} />
-              <div class="stream-stat-title">{t('player.torrentBuffering')}</div>
-              {player.value.preparing.title ? (
-                <div class="stream-stat-name">{player.value.preparing.title}</div>
-              ) : null}
-              {player.value.preparing.detail ? (
-                <div class="stream-stat-line">{player.value.preparing.detail}</div>
-              ) : null}
-              {player.value.preparing.status ? (
-                <div class="stream-stat-line">{player.value.preparing.status}</div>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <PreparingOverlay />
+      <CatButterflyPreloader />
       <DialogLayer />
       <Toasts />
       <Screensaver />

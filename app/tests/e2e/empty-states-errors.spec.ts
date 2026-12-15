@@ -1,13 +1,13 @@
 import { expect, test } from '@playwright/test';
-import { focusScope, focusText, railTo, waitForApp } from './helpers';
+import { focusText, railTo, waitForApp } from './helpers';
 
 test('shows empty states on every content screen without losing remote focus', async ({ page }) => {
   await waitForApp(page);
 
-  await railTo(page, 'Избранное');
+  await page.locator('[data-fav-folder="playlists"] button').click();
+  await expect(page.getByRole('heading', { name: 'Плейлисты' })).toBeVisible();
   await expect(page.getByText('В избранном пусто')).toBeVisible();
   await expect(page.locator('.focused')).toHaveCount(1);
-  expect(await focusScope(page)).toBe('rail');
 
   await railTo(page, 'История');
   await expect(page.getByText('История пуста')).toBeVisible();

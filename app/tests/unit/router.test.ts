@@ -25,10 +25,19 @@ describe('router', () => {
     navigate({ name: 'settings' });
     resetRoute({ name: 'search' });
     expect(routeStack.value).toEqual([{ name: 'search' }]);
+    expect(goBack()).toBe(false);
+  });
+
+  it('switching top-level screens from sources to home leaves no history to return to sources', () => {
+    resetRoute({ name: 'sources' });
+    navigate({ name: 'portal', sourceId: 's1', url: 'rutor://main' });
+    resetRoute({ name: 'home' });
+    expect(routeStack.value).toEqual([{ name: 'home' }]);
+    expect(goBack()).toBe(false);
   });
 
   it('honours the configured start screen', () => {
-    expect(startRoute()).toEqual({ name: 'sources' });
+    expect(startRoute()).toEqual({ name: 'home' });
     saveSettings({ ...DEFAULT_SETTINGS, defaultSourceId: 'src1' });
     expect(settings.value.defaultSourceId).toBe('src1');
   });

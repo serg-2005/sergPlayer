@@ -7,12 +7,14 @@ app/playwright-report/
 
 # Private parser modules (sources + credentials) stay out of the public repo
 modules/
+tools/catalog-builder/
 
 # Packages and archives
 *.ipk
 *.apk
 *.aab
 *.tar.gz
+*.tgz
 
 # Local-only config and logs
 .env.production

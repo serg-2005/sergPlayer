@@ -1,18 +1,23 @@
 import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { History, Trash2 } from 'lucide-preact';
-import type { MediaItem } from '../../data/models';
+import type { HistoryEntry, MediaItem } from '../../data/models';
 import { clearHistory, history, removeHistory } from '../../store/history';
 import { findItem } from '../../store/data';
 import { getSource } from '../../store/sources';
 import { openDialog, toast } from '../../store/ui';
 import { focusedElement, setActiveScope } from '../../core/focus';
 import { pushKeyHandler } from '../../core/input';
+import { navigate } from '../../core/router';
 import { t } from '../../core/i18n';
+import { settings, updateSettingsDebounced } from '../../core/settings';
+import { modulePage } from '../../core/module-pages';
+import { parserForUrl } from '../../modules/registry';
 import { EmptyState, ListRow, ScreenHeader, SectionHead } from '../components/common';
 import { playSingle } from '../navigation';
+import { portalViewKey, rememberPortalView } from './portal-memory';
 
-function asItem(entry: (typeof history.value)[number]): MediaItem {
+function asItem(entry: HistoryEntry): MediaItem {
   return {
     id: entry.itemId,
     name: entry.name,
@@ -23,12 +28,38 @@ function asItem(entry: (typeof history.value)[number]): MediaItem {
   };
 }
 
+/**
+ * The release/file-list page this entry was played from, while it can still
+ * be opened: parser pages (`rutor://`, `nnm://`) need their module installed,
+ * module-pushed pages live in memory. Old entries have no context.
+ */
+function listPageUrl(entry: HistoryEntry): string | undefined {
+  const list = entry.list;
+  if (!list?.pageUrl || !getSource(entry.sourceId)) return undefined;
+  const url = list.pageUrl;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url) && !/^https?:/i.test(url)) {
+    return parserForUrl(url) || modulePage(url) ? url : undefined;
+  }
+  return url;
+}
+
 export function HistoryScreen(): JSX.Element {
   const entries = history.value;
 
-  const play = (index: number): void => {
-    const entry = entries[index];
-    if (!entry) return;
+  const play = (entry: HistoryEntry): void => {
+    // A file watched inside a multi-file release returns to its file list,
+    // focused on that row; the row's own playback then offers the resume.
+    const pageUrl = listPageUrl(entry);
+    if (pageUrl && entry.list) {
+      rememberPortalView(portalViewKey(entry.sourceId, pageUrl), {
+        itemId: entry.list.itemId || '',
+        scrollTop: 0,
+        groupKey: 'all',
+        filter: '',
+      });
+      navigate({ name: 'portal', sourceId: entry.sourceId, url: pageUrl, title: entry.list.pageTitle });
+      return;
+    }
     const source = getSource(entry.sourceId);
     playSingle(
       findItem(entry.sourceId, entry.itemId) || asItem(entry),
@@ -79,8 +110,7 @@ export function HistoryScreen(): JSX.Element {
             removeHistory(entry.key);
             toast(t('common.delete'), 'info', 1500);
           } else if (value === 'play') {
-            const source = getSource(entry.sourceId);
-            playSingle(asItem(entry), entry.sourceId, source?.name || t('nav.history'), entry.position);
+            play(entry);
           } else {
             openDialog({
               kind: 'info',
@@ -95,24 +125,56 @@ export function HistoryScreen(): JSX.Element {
     return remove;
   }, []);
 
+  const fontScale = settings.value.catalogFontScale;
+  const stepFont = (delta: number): void =>
+    updateSettingsDebounced({ catalogFontScale: Math.min(175, Math.max(75, fontScale + delta)) });
+
   return (
     <div class="screen">
       <ScreenHeader
         title={t('history.title')}
         subtitle={t('history.subtitle')}
         actions={
-          entries.length ? (
-            <button class="btn danger" data-focusable onClick={askClear}>
-              <Trash2 size={19} /> {t('history.clear')}
-            </button>
-          ) : null
+          <>
+            <div class="toolbar-group font-size-group">
+              <span class="tile-size-label">{t('portal.catalogFont')}</span>
+              <button
+                class="detail-font-btn"
+                data-focusable
+                data-disabled={fontScale <= 75 ? 'true' : undefined}
+                disabled={fontScale <= 75}
+                onClick={() => stepFont(-10)}
+                aria-label={t('portal.catalogFontSmaller')}
+                title={t('portal.catalogFontSmaller')}
+              >
+                A−
+              </button>
+              <span class="detail-font-value">{fontScale}%</span>
+              <button
+                class="detail-font-btn"
+                data-focusable
+                data-disabled={fontScale >= 175 ? 'true' : undefined}
+                disabled={fontScale >= 175}
+                onClick={() => stepFont(10)}
+                aria-label={t('portal.catalogFontLarger')}
+                title={t('portal.catalogFontLarger')}
+              >
+                A+
+              </button>
+            </div>
+            {entries.length ? (
+              <button class="btn danger" data-focusable onClick={askClear}>
+                <Trash2 size={19} /> {t('history.clear')}
+              </button>
+            ) : null}
+          </>
         }
       />
 
       {entries.length === 0 ? (
         <EmptyState icon={History} title={t('history.empty')} text={t('history.emptyText')} />
       ) : (
-        <div class="list">
+        <div class="list font-scaled-list" style={{ '--list-font-scale': String(fontScale / 100) }}>
           <SectionHead title={t('history.title')} more={`${entries.length}`} />
           {entries.map((entry) => {
             const source = getSource(entry.sourceId);
@@ -131,7 +193,7 @@ export function HistoryScreen(): JSX.Element {
                 })}`}
                 value={progress > 0 ? `${progress}%` : entry.kind === 'live' ? t('common.live') : ''}
                 chevron
-                onClick={() => play(entries.indexOf(entry))}
+                onClick={() => play(entry)}
               />
             );
           })}

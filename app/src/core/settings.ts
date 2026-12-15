@@ -35,6 +35,8 @@ export interface Settings {
   nativeKeyboard: boolean;
   /** Description text scale in percent (75…175). */
   descriptionFontScale: number;
+  /** Description poster size scale in percent (60…160). */
+  descriptionPosterScale: number;
   /** Poster grid width in percent of the original 4-column tile (25…150). */
   tileScale: number;
   /** Font scale for catalog rows and tile captions (75…175). */
@@ -60,11 +62,6 @@ export interface Settings {
   debugLog: boolean;
   /** Writes memory/load samples to the TV service directory (Settings toggle). */
   diagLog: boolean;
-  sendIdentity: boolean;
-  deviceMac: string;
-  deviceId: string;
-  userAgent: string;
-  proxyTemplate: string;
   /** Show promotional tiles in the catalog grid. */
   adsEnabled: boolean;
   /** Remote ads feed JSON URL; empty means local/phone feed only. */
@@ -97,6 +94,7 @@ export const DEFAULT_SETTINGS: Settings = {
   descriptionFontControls: true,
   nativeKeyboard: true,
   descriptionFontScale: 100,
+  descriptionPosterScale: 100,
   tileScale: 33,
   catalogFontScale: 100,
   epgFontScale: 100,
@@ -113,11 +111,6 @@ export const DEFAULT_SETTINGS: Settings = {
   includeVod: true,
   debugLog: false,
   diagLog: false,
-  sendIdentity: true,
-  deviceMac: '',
-  deviceId: '',
-  userAgent: '',
-  proxyTemplate: '',
   adsEnabled: true,
   adsFeedUrl: '',
   adsEveryN: 8,
@@ -141,13 +134,16 @@ function sanitise(input: Partial<Settings> | null | undefined): Settings {
   value.autoplay = value.autoplay !== false;
   value.animations = value.animations !== false;
   value.hideCursor = value.hideCursor !== false;
-  value.sendIdentity = value.sendIdentity !== false;
   value.includeVod = value.includeVod !== false;
   value.debugLog = value.debugLog === true;
   value.diagLog = value.diagLog === true;
   value.descriptionFontScale = Math.min(
     175,
     Math.max(75, Math.round((Number(value.descriptionFontScale) || 100) / 5) * 5),
+  );
+  value.descriptionPosterScale = Math.min(
+    160,
+    Math.max(60, Math.round((Number(value.descriptionPosterScale) || 100) / 10) * 10),
   );
   value.tileScale = Math.min(150, Math.max(25, Math.round(Number(value.tileScale) || 33)));
   value.catalogFontScale = Math.min(
@@ -176,18 +172,20 @@ function sanitise(input: Partial<Settings> | null | undefined): Settings {
   value.timeoutSec = Math.max(5, Math.min(120, Number(value.timeoutSec) || DEFAULT_SETTINGS.timeoutSec));
   value.refreshHours = Math.max(1, Math.min(168, Number(value.refreshHours) || DEFAULT_SETTINGS.refreshHours));
   value.epgUrl = String(value.epgUrl || '').trim().slice(0, 2000);
-  value.deviceMac = String(value.deviceMac || '').trim().slice(0, 64);
-  value.deviceId = String(value.deviceId || '').trim().slice(0, 128);
-  value.userAgent = String(value.userAgent || '').trim().slice(0, 512);
-  value.proxyTemplate = String(value.proxyTemplate || '').trim().slice(0, 512);
   value.adsEnabled = value.adsEnabled !== false;
   value.adsFeedUrl = String(value.adsFeedUrl || '').trim().slice(0, 2000);
   value.adsEveryN = Math.min(50, Math.max(2, Math.round(Number(value.adsEveryN) || 8)));
-  // Pre-4.0 fields moved to external modules: drop stale legacy keys so old
+  // Pre-4.0 / removed identity fields: drop stale legacy keys so old
   // persisted settings never keep them around.
-  delete (value as Partial<Settings> & Record<string, unknown>).torrserveEnabled;
-  delete (value as Partial<Settings> & Record<string, unknown>).torrserveUrl;
-  delete (value as Partial<Settings> & Record<string, unknown>).eimInput;
+  const raw = value as Partial<Settings> & Record<string, unknown>;
+  delete raw.torrserveEnabled;
+  delete raw.torrserveUrl;
+  delete raw.eimInput;
+  delete raw.sendIdentity;
+  delete raw.deviceMac;
+  delete raw.deviceId;
+  delete raw.userAgent;
+  delete raw.proxyTemplate;
   return value;
 }
 
@@ -212,13 +210,34 @@ export function loadSettings(): Settings {
 export const settings = signal<Settings>(loadSettings());
 export const lang = computed(() => settings.value.language);
 
-export function saveSettings(next: Settings): void {
-  settings.value = sanitise(next);
+let pendingWriteTimer: ReturnType<typeof setTimeout> | undefined;
+
+function writeSettingsNow(): void {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings.value));
   } catch {
     /* storage may be full or blocked – the app keeps working in memory */
   }
+}
+
+export function flushSettingsWrite(): void {
+  if (pendingWriteTimer === undefined) return;
+  clearTimeout(pendingWriteTimer);
+  pendingWriteTimer = undefined;
+  writeSettingsNow();
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', () => flushSettingsWrite());
+}
+
+export function saveSettings(next: Settings): void {
+  if (pendingWriteTimer !== undefined) {
+    clearTimeout(pendingWriteTimer);
+    pendingWriteTimer = undefined;
+  }
+  settings.value = sanitise(next);
+  writeSettingsNow();
   // Modules subscribe through sp.events.on('settings:changed'). The emitter
   // lives in modules/events (no runtime imports), so this stays cycle-free.
   emitModuleEvent('settings:changed');
@@ -226,6 +245,16 @@ export function saveSettings(next: Settings): void {
 
 export function updateSettings(patch: Partial<Settings>): void {
   saveSettings({ ...settings.value, ...patch });
+}
+
+export function updateSettingsDebounced(patch: Partial<Settings>, delayMs = 400): void {
+  settings.value = sanitise({ ...settings.value, ...patch });
+  if (pendingWriteTimer !== undefined) clearTimeout(pendingWriteTimer);
+  pendingWriteTimer = setTimeout(() => {
+    pendingWriteTimer = undefined;
+    writeSettingsNow();
+  }, Math.max(0, delayMs));
+  emitModuleEvent('settings:changed');
 }
 
 export function resetSettings(): void {

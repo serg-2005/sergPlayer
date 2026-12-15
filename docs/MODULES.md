@@ -3,34 +3,60 @@
 Этот документ описывает, как модули устроены технически и как собираются
 архивы. Руководство разработчика (API и примеры) — [docs/PLUGINS.md](PLUGINS.md).
 
-## 1. Что входит в приложение (ipk), а что нет
+## 1. Распространяемый ipk
 
-**Внутри ipk** (чистое ядро для магазина LG):
+`tools/package-variants.mjs --full` собирает один файл
+`com.serg4.player_4.6.1_full_all.ipk`: приложение, телефонный сервис и все
+модули из `modules/dist/` (свежайший zip каждого id). Сборка пересобирает
+приложение с `VITE_STORE=1` и пустым `VITE_TEST_SOURCE`, поэтому
+демо-плейлист и тестовые источники в пакет не попадают.
+
+Сборка `--full` копирует приложение во временный каталог, кладёт рядом
+`modules/` (архивы и `modules-manifest.json`) и помечает `index.html` тегом
+`<meta name="sp-full">`. При первом запуске
+`app/src/core/embedded-modules.ts` ставит архивы обычным путём инсталлятора
+(сначала зависимости) и запоминает проход в `localStorage`
+(`asp4.embedded.done`); уже установленный id пропускается, поэтому
+установленная пользователем версия не перезаписывается.
+
+**Внутри ipk**:
 
 - плеер, экраны, настройки, скины, EPG, телефонный сервис;
 - встроенные движки форматов плейлистов: `m3u`, `fxml` (XML-каталоги),
   `json` (JSON-каталоги), `xtream`, `xmltv` (только как гид передач).
   Они зарегистрированы как `builtin` — их можно **отключить** в меню модулей,
-  но нельзя удалить (вернутся после сброса).
+  но нельзя удалить (вернутся после сброса);
+- папка `modules/` с архивами модулей и `modules-manifest.json`: первый запуск
+  ставит их автоматически, сначала зависимости.
 
-**Снаружи ipk** (папка `modules/`, архивы в `modules/dist/`) — всё остальное:
+**Модули** (исходники в `modules/`, архивы в `modules/dist/`) — всё остальное:
 
-| Модуль | id | id движка | Что делает |
-|---|---|---|---|
-| TorrServe | `sp.torrserve` | `torrserve` | движок torrent/magnet, обработчик magnet-ссылок, оверлей буферизации, настройки TORRSERVE_IP |
-| Torrent (локально) | `sp.torrent.local` | `torrent-local` | самодостаточный torrent-движок (webtorrent, TCP + DHT), исполняется внутри phone-сервиса через generic Node-хост (`nodeEngine`) |
-| Page-движок | `sp.engine.page` | `page` | машинерия каталогов сайтов (парсеры регистрируются на нём) |
-| JSON-API движок | `sp.engine.jsonapi` | `jsonapi` | исполняет декларативные конфиги JSON-API парсеров (без кода), см. §8 |
-| Lift | `sp.parser.liftw` | — (на `page`) | каталог api.liftw.ws |
-| rutor | `sp.parser.rutor` | — (на `page`) | каталог rutor.info (+прокси-хосты в манифесте) |
-| Защита (PIN) | `sp.parental` | — | гейт входа по PIN (SHA-256, без открытого хранения) |
-| Вход ТВ (EIM) | `sp.eim` | — | регистрация приложения в селекторе входов ТВ |
+| Модуль | id | Версия | id движка | Что делает |
+|---|---|---|---|---|
+| TorrServe | `sp.torrserve` | 1.0.0 | `torrserve` | опциональный внешний движок TorrServer: перехват magnet/torrent, оверлей буферизации, настройки TORRSERVE_IP (нужен, только если не используется `sp.torrent.local`) |
+| Torrent (локально) | `sp.torrent.local` | 2.26.6 | `torrent-local` | самодостаточный torrent-движок (webtorrent, TCP + DHT), исполняется внутри phone-сервиса через generic Node-хост (`nodeEngine`) |
+| Page-движок | `sp.engine.page` | 1.0.0 | `page` | машинерия каталогов сайтов (парсеры регистрируются на нём) |
+| JSON-API движок | `sp.engine.jsonapi` | 1.0.0 | `jsonapi` | исполняет декларативные конфиги JSON-API парсеров (без кода), см. §8 |
+| Lift | `sp.parser.liftw` | 1.0.2 | — (на `page`) | каталог `api.liftw.ws` |
+| rutor | `sp.parser.rutor` | 1.0.13 | — (на `page`) | каталог rutor.info (+прокси-хосты в манифесте) |
+| Filmix | `sp.parser.filmix` | 1.3.9 | — (на `page`) | каталог Filmix через app-API |
+| Seasonvar | `sp.parser.seasonvar` | 1.0.1 | — (на `page`) | сериалы Seasonvar, сезоны и серии |
+| Бесплатное ТВ | `sp.parser.freetv` | 1.2.4 | — (на `page`) | открытые M3U-плейлисты Dimonovich/TV |
+| Защита (PIN) | `sp.parental` | 1.0.0 | — | гейт входа по PIN (SHA-256, без открытого хранения) |
+| Вход ТВ (EIM) | `sp.eim` | 1.0.0 | — | регистрация приложения в селекторе входов ТВ |
 
 > **id модуля ≠ id движка.** Парсеры указывают `engine: 'page'` /
 > `engine: 'jsonapi'` (id движка), а `requires: ['sp.engine.page']` — id
 > модуля. Зависимости проверяются при установке: «Сначала установите `<id>`».
 
-Пользователь устанавливает их сам — с телефона или из приложения.
+`autoSource` объявлен у всех парсеров, кроме rutor: при установке, включении
+или восстановлении из копии инсталлятор создаёт источник с URL из манифеста,
+если источника с таким URL ещё нет. У `sp.parser.rutor` поля нет — источник
+`https://rutor.info` добавляется вручную (тип «Auto»). Отключение модуля
+источник не удаляет.
+
+Модули из пакета можно отключить или удалить; новые ставятся с телефона или
+из приложения.
 
 ## 2. Структура репозитория
 
@@ -46,6 +72,8 @@ modules/
   build.mjs            сборщик архивов (fflate); валидирует модуль ПЕРЕД zip
 tools/
   validate-skin.mjs    валидатор JSON-скина: node tools/validate-skin.mjs <file> [--en]
+  package-variants.mjs сборка ipk (--full; ares-package)
+app/src/core/embedded-modules.ts  установка модулей, встроенных в ipk
 app/src/modules/       модульная система приложения (ядро):
   types.ts             публичный контракт (манифест, регистрации, SpApi)
   registry.ts          сигналы: engines/parsers/urlHandlers/infoProviders/gates/
@@ -71,8 +99,12 @@ app/src/data/engines/  встроенные движки (m3u/fxml/json/xmltv/xt
    собирает бандл движка (`src/<entry>` → `<entry>`, см. §9) и лишь потом
    валидирует и пакует каталог целиком. Ошибка → архив не собирается. Отдельно:
    `node modules/validate.mjs <dir|zip>`, каркас — `node modules/new.mjs <kind> <id>`.
-2. Установка: телефон (страница по QR → «Модули» → файл zip → `POST
-   /api/module-upload`) или приложение (Настройки → Модули → URL архива).
+2. Установка: телефон (страница по QR → поле «Установить файл» на вкладке
+   «Плейлисты» — тип определяется по содержимому: плейлист, модуль/скин,
+   bundle «модуль+плейлист» или резервная копия; `.ipk` страница не ставит;
+   либо вкладка «Модули» → `POST /api/module-upload`) или приложение
+   (Настройки → Модули → URL архива). Если модуль уже есть в ipk, первый
+   запуск ставит его сам (см. §1).
 3. ТВ-сторона: webOS-сервис принимает zip (лимит 5 МБ, сигнатура `PK`),
    приложение забирает его по опросу, `installer.installModuleZip()`:
    - `unzipSync` → `manifest.json` → валидация (схема, id, вид, entry,
@@ -88,6 +120,22 @@ app/src/data/engines/  встроенные движки (m3u/fxml/json/xmltv/xt
 4. При каждом запуске `bootstrap.initModules()` поднимает включённые модули в
    порядке зависимостей; сломавшийся модуль отключается с сообщением в
    «Модули» и в журнале.
+
+### Комплект для телефона
+
+Готовый набор — `sergplayer-parsers-kit-2026-12-06.zip` (внутри `README.txt`).
+Файлы ставятся по одному через «Установить файл» или вкладку «Модули», в
+таком порядке:
+
+1. Движки: `sp.engine.page-1.0.0.zip`, `sp.engine.jsonapi-1.0.0.zip`.
+2. Парсеры: `sp.parser.rutor-1.0.13.zip`,
+   `sp.parser.filmix-1.3.9.zip`, `sp.parser.seasonvar-1.0.1.zip`,
+   `sp.parser.freetv-1.2.4.zip`, `sp.parser.liftw-1.0.2.zip`.
+3. Торренты: `sp.torrent.local-2.26.6.zip`, `sp.torrserve-1.0.0.zip`.
+4. Плагины: `sp.eim-1.0.0.zip`, `sp.parental-1.0.0.zip`.
+
+Движки — первыми: page-парсеры требуют `sp.engine.page`, декларативные
+JSON-API парсеры — `sp.engine.jsonapi`.
 
 ## 4. Хранение и жизненный цикл
 
@@ -140,6 +188,9 @@ modules/<id>.json   ModuleRecord каждого выбранного модул�
   `buildModuleZipBytes(id)` в `app/tests/e2e/helpers.ts`.
 - Сервис телефона: standalone-режим `node service/phone-service.js`,
   эндпоинты покрыты в `app/tests/unit/phone-service*.test.ts`.
+- Поверхность `window.__asp` на ТВ (`file://`) по умолчанию выключена; её
+  включает только `localStorage['asp4.debug'] = '1'` (`app/src/main.tsx`).
+  В dev-сборке и на `localhost` она доступна всегда.
 
 ## 8. JSON-API движок и декларативные парсеры (`jsonapi`)
 
@@ -207,8 +258,9 @@ modules/<id>.json   ModuleRecord каждого выбранного модул�
 
 Модулям, которым нужен настоящий Node (TCP/DHT, стриминг — пример:
 `sp.torrent.local`), phone-сервис приложения предоставляет **generic Node-хост**.
-В ipk при этом нет ни строчки кода модуля: движок приезжает внутри zip-архива
-модуля и заливается в сервис во время работы.
+В собранном коде при этом нет ни строчки модуля: движок приезжает внутри
+zip-архива модуля и заливается в сервис во время работы (архивы из папки
+`modules/` ipk ставятся при первом запуске).
 
 - **Манифест**: `"nodeEngine": { "entry": "engine.js" }` — файл должен быть в
   архиве (проверяется как `entry` — инсталлятором и `validate.mjs`).
@@ -219,6 +271,9 @@ modules/<id>.json   ModuleRecord каждого выбранного модул�
   (webtorrent) зашиваются внутрь, `require("http")` и прочие встроенные модули
   Node остаются вызовами — их обслуживает whitelist-require хоста. Размер
   бандла проверяется (< 4 МБ при лимите модуля 5 МБ).
+- **Состав zip**: `src/` и `*.backpressure` — только для разработки,
+  `modules/build.mjs` их не пакует. Поэтому в `sp.torrent.local-2.26.6.zip`
+  лежат ровно `engine.js`, `main.js` и `manifest.json`.
 - **Рантайм (service/phone-service.js, ES5, generic — без единого слова про
   torrent)**:
   - `POST /api/node-module` `{moduleId, entry, files:{name:base64}, mount?}` —

@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
 import { Clapperboard, FileCode2, FileJson, Layers, ListVideo, Magnet, Pencil, Server, Star, Trash2 } from 'lucide-preact';
-import type { SourceConfig, SourceType } from '../../data/models';
+import type { FavoriteCategory, SourceConfig, SourceType } from '../../data/models';
 import { Icon, type IconComponent } from './common';
 import { t } from '../../core/i18n';
 import { engineForSource, findEngine, parserForUrl } from '../../modules/registry';
@@ -62,6 +63,10 @@ export function SourceCard({
   // presents itself as the source badge, like the built-in engines do.
   const cardParser = parserForUrl(source.url);
   const meta = cardParser ? { icon: Clapperboard, label: cardParser.name } : sourceTypeMeta(source);
+  const [posterFailed, setPosterFailed] = useState(false);
+  useEffect(() => {
+    setPosterFailed(false);
+  }, [source.poster]);
   // The badge is only useful when it adds information: "Auto" says nothing and
   // a parser label equal to the source name would be a duplicate.
   const showBadge =
@@ -71,8 +76,8 @@ export function SourceCard({
       <div class="card source-card grid-mode" data-source-id={source.id}>
         <button class="source-open source-tile" data-focusable onClick={onClick} aria-label={source.name}>
           <span class="source-cover">
-            {source.poster ? (
-              <img src={source.poster} alt="" loading="lazy" />
+            {source.poster && !posterFailed ? (
+              <img src={source.poster} alt="" loading="lazy" onError={() => setPosterFailed(true)} />
             ) : (
               <span class="source-cover-fallback">
                 <Icon icon={meta.icon} size={34} />
@@ -106,7 +111,6 @@ export function SourceCard({
             ) : (
               <span class="chip">{t('sources.never')}</span>
             )}
-            {source.demo ? <span class="chip">demo</span> : null}
           </div>
         </div>
       </button>
@@ -163,4 +167,60 @@ export function SourceCard({
     </div>
   );
 
+}
+
+export function FavoriteFolderCard({
+  category,
+  count,
+  layout = 'grid',
+  onClick,
+}: {
+  category: FavoriteCategory;
+  count: number;
+  layout?: 'grid' | 'list';
+  onClick: () => void;
+}): JSX.Element {
+  const label = category === 'playlists' ? t('favorites.playlists') : t('favorites.parsers');
+  const FolderIcon = category === 'playlists' ? ListVideo : Clapperboard;
+
+  if (layout === 'list') {
+    return (
+      <div class="card fav-folder-card list-mode" data-fav-folder={category}>
+        <button class="source-open" data-focusable onClick={onClick} aria-label={label}>
+          <div class="source-card-main">
+            <div class="card-row">
+              <span class="card-icon fav-list-icon">
+                <Icon icon={FolderIcon} size={24} />
+                <span class="fav-list-star" aria-hidden="true">
+                  <Star size={12} fill="currentColor" />
+                </span>
+              </span>
+              <span class="source-name">{label}</span>
+            </div>
+            <div class="source-meta">
+              <span class="chip">{t('common.favorites')}</span>
+              <span class="chip">{count} {t('common.items')}</span>
+            </div>
+          </div>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div class="card fav-folder-card grid-mode" data-fav-folder={category}>
+      <button class="source-open source-tile" data-focusable onClick={onClick} aria-label={label}>
+        <span class="source-cover fav-folder-cover">
+          <span class="source-cover-fallback">
+            <Icon icon={FolderIcon} size={34} />
+          </span>
+          <span class="fav-tile-star" aria-hidden="true">
+            <Star size={18} fill="currentColor" />
+          </span>
+          <span class="fav-tile-count">{count}</span>
+        </span>
+        <span class="source-title">{label}</span>
+      </button>
+    </div>
+  );
 }

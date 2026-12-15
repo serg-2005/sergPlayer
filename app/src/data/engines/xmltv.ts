@@ -4,6 +4,7 @@
  * the EPG field of the source form.
  */
 import type { EngineRegistration } from '../../modules/types';
+import { t } from '../../core/i18n';
 
 type EngineDef = Omit<EngineRegistration, 'moduleId' | 'builtin'>;
 
@@ -19,7 +20,13 @@ export const xmltvEngine: EngineDef = {
     return null;
   },
   async parse() {
-    throw new Error('XMLTV — это гид передач, укажите его в поле EPG');
+    throw new Error(t('data.xmltv.wrongField'));
   },
-  meta: { label: 'XMLTV', icon: 'xmltv', description: 'Гид передач: каналы и программа (поле EPG)' },
+  meta: {
+    label: 'XMLTV',
+    icon: 'xmltv',
+    get description() {
+      return t('data.xmltv.desc');
+    },
+  },
 };

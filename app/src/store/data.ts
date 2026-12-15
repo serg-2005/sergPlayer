@@ -2,16 +2,17 @@ import { signal } from '@preact/signals';
 import type { EpgChannel, EpgData, EpgProgramme, LoadedPlaylist, MediaItem, SourceConfig } from '../data/models';
 import { loadSourceConfig } from '../data/source-loader';
 import { readEpgCache, readPlaylistCache, writeEpgCache, writePlaylistCache } from '../data/cache';
-import { demoPayload, describeFetchError, FetchError } from '../data/fetch';
+import { describeFetchError, FetchError } from '../data/fetch';
 // Static on purpose: the app ships as one script file, which is what has been
 // verified on the TV. A lazily loaded second chunk may be refused from file://.
 import { defaultEpgWindow, loadEpgStream } from '../data/epg-stream';
-import { buildEpgIndex, parseXmltv } from '../data/parsers/xmltv';
+import { buildEpgIndex } from '../data/parsers/xmltv';
 import { logger } from '../core/logger';
+import { LruMap } from '../core/lru';
 import { settings } from '../core/settings';
+import { t } from '../core/i18n';
 import { hashString, resolveUrl } from '../core/utils';
 import { sources } from './sources';
-import { buildDemoEpg } from '../data/demo';
 
 export interface PlaylistRuntime {
   state: 'idle' | 'loading' | 'ready' | 'error';
@@ -37,7 +38,7 @@ function isFresh(savedAt: number): boolean {
 
 function errorMessage(error: unknown): string {
   if (error instanceof FetchError && error.kind === 'network') {
-    return 'Сервер недоступен или запретил доступ (CORS)';
+    return t('data.corsError');
   }
   if (error instanceof Error && error.name === 'EpgLoadError') return error.message;
   return describeFetchError(error);
@@ -166,7 +167,7 @@ const EPG_TTL = 12 * 3600_000;
 export const epgRuntimes = signal<Record<string, EpgRuntime>>({});
 const epgInflight = new Map<string, Promise<EpgData | null>>();
 const epgUrlInflight = new Map<string, Promise<EpgData>>();
-const epgMemory = new Map<string, { data: EpgData; savedAt: number }>();
+const epgMemory = new LruMap<string, { data: EpgData; savedAt: number }>(4);
 
 function patchEpg(sourceId: string, patch: Partial<EpgRuntime>): void {
   const previous = epgRuntimes.value[sourceId];
@@ -181,7 +182,7 @@ export function splitEpgUrls(raw: string | undefined): string[] {
   const result: string[] = [];
   for (const entry of String(raw || '').split(/[\r\n;,]+/)) {
     const trimmed = entry.trim();
-    // An absolute URL, or a plain relative path such as the bundled demo guide.
+    // An absolute URL or relative path.
     const looksLikeAddress =
       /^(?:[a-z][a-z0-9+.-]*:|\x2f|\.\.?\x2f)/i.test(trimmed) || /^[^\s:\x2f]+\x2f[^\s:]*$/i.test(trimmed);
     if (!looksLikeAddress) continue;
@@ -307,10 +308,6 @@ export function mergeEpg(parts: EpgData[]): EpgData {
 }
 
 async function fetchEpg(url: string, onProgress?: (loaded: number, total: number) => void): Promise<EpgData> {
-  if (/\/demo\/demo\.xmltv/i.test(url)) {
-    const text = demoPayload(url);
-    if (text != null) return parseXmltv(text).data;
-  }
   return loadEpgStream(url, { window: defaultEpgWindow(), onProgress });
 }
 
@@ -388,11 +385,6 @@ export function ensureEpg(source: SourceConfig, playlist?: LoadedPlaylist): Prom
       patchEpg(source.id, { progress: { loaded, total } });
     };
     for (const url of urls) {
-      if (source.demo && /demo\.xmltv/i.test(url)) {
-        parts.push(buildDemoEpg());
-        await publish();
-        continue;
-      }
       try {
         parts.push(
           await loadEpgUrl(
@@ -411,7 +403,7 @@ export function ensureEpg(source: SourceConfig, playlist?: LoadedPlaylist): Prom
     }
     const data = epgRuntimes.value[source.id]?.data;
     if (!parts.length || !data) {
-      patchEpg(source.id, { state: 'error', error: failure || 'Пустой гид', progress: undefined });
+      patchEpg(source.id, { state: 'error', error: failure || t('data.epgEmpty'), progress: undefined });
       return null;
     }
     patchEpg(source.id, { state: 'ready', error: failure || undefined, progress: undefined });
@@ -423,9 +415,16 @@ export function ensureEpg(source: SourceConfig, playlist?: LoadedPlaylist): Prom
   return task;
 }
 
-const epgIndexCache = new WeakMap<EpgData, { byId: Map<string, string[]>; byName: Map<string, string> }>();
+const epgIndexCache = new WeakMap<
+  EpgData,
+  { byId: Map<string, string[]>; byName: Map<string, string>; resolved: LruMap<string, string | null> }
+>();
 
-export function epgIndex(data: EpgData): { byId: Map<string, string[]>; byName: Map<string, string> } {
+export function epgIndex(data: EpgData): {
+  byId: Map<string, string[]>;
+  byName: Map<string, string>;
+  resolved: LruMap<string, string | null>;
+} {
   const cached = epgIndexCache.get(data);
   if (cached) return cached;
   const byId = new Map<string, string[]>();
@@ -437,9 +436,20 @@ export function epgIndex(data: EpgData): { byId: Map<string, string[]>; byName: 
       byName.set(normalise(name), channel.id);
     }
   }
-  const index = { byId, byName };
+  const index = { byId, byName, resolved: new LruMap<string, string | null>(4000) };
   epgIndexCache.set(data, index);
   return index;
+}
+
+const epgChannelMapCache = new WeakMap<EpgData, Map<string, EpgChannel>>();
+
+export function epgChannelMap(data: EpgData): Map<string, EpgChannel> {
+  let map = epgChannelMapCache.get(data);
+  if (!map) {
+    map = new Map(data.channels.map((channel) => [channel.id, channel]));
+    epgChannelMapCache.set(data, map);
+  }
+  return map;
 }
 
 const programmeIndexCache = new WeakMap<EpgData, Map<string, EpgProgramme[]>>();
@@ -456,7 +466,12 @@ export function epgProgrammeIndex(data: EpgData): Map<string, EpgProgramme[]> {
 
 export function channelEpgId(data: EpgData, item: MediaItem): string | null {
   const index = epgIndex(data);
-  if (item.tvgId && index.byId.has(item.tvgId)) return item.tvgId;
+  const cacheKey = `${item.tvgId ?? ''}\0${item.name}`;
+  if (index.resolved.has(cacheKey)) return index.resolved.get(cacheKey) ?? null;
+  if (item.tvgId && index.byId.has(item.tvgId)) {
+    index.resolved.set(cacheKey, item.tvgId);
+    return item.tvgId;
+  }
   const normalise = (value: string) => value.toLowerCase().replace(/[^a-zа-яё0-9]+/gi, ' ').trim();
   // "(VPN)", "HD" and similar decorations are not part of the channel's name
   // in a guide; try the plain name as well.
@@ -469,7 +484,11 @@ export function channelEpgId(data: EpgData, item: MediaItem): string | null {
   ];
   for (const candidate of candidates) {
     const id = index.byName.get(normalise(candidate));
-    if (id) return id;
+    if (id) {
+      index.resolved.set(cacheKey, id);
+      return id;
+    }
   }
+  index.resolved.set(cacheKey, null);
   return null;
 }

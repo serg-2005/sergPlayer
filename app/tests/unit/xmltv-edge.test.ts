@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildEpgIndex,
+  nextProgrammes,
   nowNext,
   parseXmltv,
   parseXmltvDate,
@@ -169,6 +170,44 @@ describe('buildEpgIndex', () => {
 
   it('returns an empty map for no programmes', () => {
     expect(buildEpgIndex([]).size).toBe(0);
+  });
+
+  it('uses binary search on indexed lists across boundaries, overlaps, gaps, and large guides', () => {
+    const outer = programme(NOW - 12 * HOUR, NOW + 12 * HOUR, '24h Marathon', 'mix');
+    const inner = programme(NOW - 30 * 60_000, NOW + 30 * 60_000, 'Hour Show', 'mix');
+    const tieFirst = programme(NOW + 2 * HOUR, NOW + 3 * HOUR, 'Tie A', 'mix');
+    const tieSecond = programme(NOW + 2 * HOUR, NOW + 4 * HOUR, 'Tie B', 'mix');
+    const gapNext = programme(NOW + 5 * HOUR, NOW + 6 * HOUR, 'Later', 'mix');
+
+    const indexed = buildEpgIndex([gapNext, tieFirst, tieSecond, inner, outer]);
+    const list = indexed.get('mix')!;
+
+    // Exact start picks inner; overlaps prefer latest start; equal-start tie breaks cleanly.
+    expect(nowNext(list, NOW - 30 * 60_000).now?.title).toBe('Hour Show');
+    expect(nowNext(list, NOW)).toEqual({ now: inner, next: tieFirst });
+    expect(nowNext(list, NOW + 2 * HOUR).now?.title).toBe('Tie A');
+    expect(nowNext(list, NOW + 30 * 60_000)).toEqual({ now: outer, next: undefined });
+    expect(nowNext(list, NOW + 30 * 60_000).now?.title).toBe('24h Marathon');
+    expect(nowNext(list, NOW + 4 * HOUR)).toEqual({ now: outer, next: undefined });
+
+    // 2,000-programme channel benchmarked cleanly via binary search
+    const largeItems: EpgProgramme[] = [];
+    for (let i = 0; i < 2000; i++) {
+      largeItems.push(programme(NOW + i * HOUR, NOW + (i + 1) * HOUR, `Show ${i}`, 'big'));
+    }
+    const bigIndex = buildEpgIndex(largeItems).get('big')!;
+    expect(nowNext(bigIndex, NOW + 1234 * HOUR + 1000)).toEqual({
+      now: bigIndex[1234],
+      next: bigIndex[1235],
+    });
+    expect(nowNext(bigIndex, NOW - 500)).toEqual({ next: bigIndex[0] });
+    expect(nowNext(bigIndex, NOW + 2000 * HOUR)).toEqual({});
+    expect(nextProgrammes(bigIndex, NOW + 1235 * HOUR, 4).map((p) => p.title)).toEqual([
+      'Show 1235',
+      'Show 1236',
+      'Show 1237',
+      'Show 1238',
+    ]);
   });
 });
 

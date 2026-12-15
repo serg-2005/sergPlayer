@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module';
-import { request as httpRequest } from 'node:http';
+import { existsSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
@@ -8,6 +10,7 @@ const service = require('../../../service/phone-service.js') as {
   stopServer: (callback?: () => void) => void;
   getToken: () => string;
   getPort: () => number;
+  setProxyHosts: (hosts: string[]) => void;
 };
 
 let port = 0;
@@ -344,6 +347,113 @@ describe('phone service endpoints: backup & import', () => {
   });
 });
 
+describe('phone service endpoints: playlist file', () => {
+  async function upload(name: string, body: Buffer) {
+    const res = await raw('POST', roomPath(`/api/playlist-file?name=${encodeURIComponent(name)}`), {
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body,
+    });
+    let json: Record<string, unknown> = {};
+    try {
+      json = JSON.parse(res.body.toString('utf8')) as Record<string, unknown>;
+    } catch {
+      /* not JSON */
+    }
+    return { status: res.status, json, headers: res.headers };
+  }
+
+  it('stores an uploaded playlist and serves the same bytes back', async () => {
+    const playlist = Buffer.from('#EXTM3U\n#EXTINF:-1,Rossiya 1\nhttp://example.test/one.m3u8\n');
+    const put = await upload('list.m3u', playlist);
+    expect(put.status).toBe(200);
+    expect(put.json.ok).toBe(true);
+    const url = put.json.url as string;
+    expect(url).toContain('/api/playlist-file?id=');
+    expect(url).toContain(`room=${room}`);
+
+    const download = await raw('GET', url);
+    expect(download.status).toBe(200);
+    expect(download.headers['content-type']).toBe('audio/x-mpegurl');
+    expect(download.headers['cache-control']).toBe('no-store');
+    expect(download.headers['access-control-allow-origin']).toBe('*');
+    expect(download.body).toEqual(playlist);
+  });
+
+  it('maps the file extension to a Content-Type', async () => {
+    const cases: [string, string][] = [
+      ['list.m3u', 'audio/x-mpegurl'],
+      ['list.m3u8', 'audio/x-mpegurl'],
+      ['guide.xml', 'application/xml'],
+      ['catalog.fxml', 'application/xml'],
+      ['page.json', 'application/json'],
+      ['notes.txt', 'text/plain'],
+      ['upload.zip', 'application/octet-stream'],
+    ];
+    for (const [name, type] of cases) {
+      const put = await upload(name, Buffer.from('payload'));
+      expect(put.status, name).toBe(200);
+      const download = await raw('GET', put.json.url as string);
+      expect(download.status, name).toBe(200);
+      expect(download.headers['content-type'], name).toBe(type);
+    }
+  });
+
+  it('requires the room token and 404s an unknown id', async () => {
+    const put = await upload('list.m3u', Buffer.from('#EXTM3U'));
+    const url = put.json.url as string;
+    const id = new URL(url, 'http://127.0.0.1').searchParams.get('id') as string;
+
+    expect((await raw('POST', '/api/playlist-file?name=list.m3u', { body: Buffer.from('x') })).status).toBe(403);
+    expect((await raw('GET', `/api/playlist-file?id=${id}`)).status).toBe(403);
+    expect((await api('GET', roomPath('/api/playlist-file?id=does-not-exist'))).status).toBe(404);
+  });
+
+  it('rejects a file over the 16 MB cap with 413', async () => {
+    const oversize = await upload('huge.m3u', Buffer.alloc(16 * 1024 * 1024 + 1));
+    expect(oversize.status).toBe(413);
+    expect(oversize.json).toEqual({ ok: false, error: 'Слишком большой запрос' });
+  });
+
+  it('takes the playlist name from the file contents', async () => {
+    const m3u = await upload(
+      'list.m3u8',
+      Buffer.from('#EXTM3U\n#PLAYLIST:Мой плейлист\n#EXTINF:-1,Rossiya 1\nhttp://example.test/one.m3u8\n'),
+    );
+    expect(m3u.status).toBe(200);
+    expect(m3u.json.name).toBe('Мой плейлист');
+
+    const m3uLower = await upload(
+      'lower.m3u',
+      Buffer.from('#extm3u\n  #playlist :  Lower case  \n'),
+    );
+    expect(m3uLower.json.name).toBe('Lower case');
+
+    const xml = await upload(
+      'guide.xml',
+      Buffer.from('<?xml version="1.0"?><playlist><playlist_name>XML плейлист</playlist_name></playlist>'),
+    );
+    expect(xml.status).toBe(200);
+    expect(xml.json.name).toBe('XML плейлист');
+
+    const json = await upload(
+      'catalog.json',
+      Buffer.from(JSON.stringify({ playlist_name: 'JSON плейлист', items: [] })),
+    );
+    expect(json.status).toBe(200);
+    expect(json.json.name).toBe('JSON плейлист');
+  });
+
+  it('falls back to the query name when the file has no playlist name', async () => {
+    const plain = await upload('list.m3u', Buffer.from('#EXTM3U\n#EXTINF:-1,Rossiya 1\nhttp://example.test/one.m3u8\n'));
+    expect(plain.status).toBe(200);
+    expect(plain.json.name).toBe('list.m3u');
+
+    const badJson = await upload('notes.json', Buffer.from('{not json'));
+    expect(badJson.status).toBe(200);
+    expect(badJson.json.name).toBe('notes.json');
+  });
+});
+
 describe('phone service endpoints: legacy routes still work', () => {
   it('accepts a playlist submission through the parameterised readBody', async () => {
     const submit = await api('POST', roomPath('/api/submit'), {
@@ -539,5 +649,127 @@ describe('phone service endpoints: generic node engine host', () => {
     expect((await api('GET', roomPath('/api/node-engine-stop'))).status).toBe(405);
     expect((await api('POST', '/api/node-module', { moduleId: 'sp.test.x', entry: 'e.js', files: { 'e.js': code('x') } })).status).toBe(403);
     expect((await api('POST', '/api/node-engine-start', { moduleId: 'sp.test.x' })).status).toBe(403);
+  });
+});
+
+describe('phone service endpoints: proxyFetchRaw guards', () => {
+  it('rejects >8MB responses and survives abrupt upstream errors without double-responding', async () => {
+    const upstream = createHttpServer((req, res) => {
+      if (req.url === '/big') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        const chunk = Buffer.alloc(1024 * 1024, 0x41);
+        for (let i = 0; i < 9; i++) res.write(chunk);
+        res.end();
+        return;
+      }
+      if (req.url === '/drop') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.write('partial');
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('ok');
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()));
+    const upstreamPort = (upstream.address() as { port: number }).port;
+
+    service.setProxyHosts(['127.0.0.1']);
+    try {
+      const big = await api(
+        'GET',
+        roomPath(`/api/fetch?cookies=1&url=${encodeURIComponent(`http://127.0.0.1:${upstreamPort}/big`)}`),
+      );
+      expect(big.status).toBe(502);
+      expect(big.json.ok).toBe(false);
+
+      const drop = await api(
+        'GET',
+        roomPath(`/api/fetch?cookies=1&url=${encodeURIComponent(`http://127.0.0.1:${upstreamPort}/drop`)}`),
+      );
+      expect(drop.status).toBe(502);
+      expect(drop.json.ok).toBe(false);
+
+      const ok = await api(
+        'GET',
+        roomPath(`/api/fetch?cookies=1&url=${encodeURIComponent(`http://127.0.0.1:${upstreamPort}/ok`)}`),
+      );
+      expect(ok.status).toBe(200);
+      expect(ok.json.ok).toBe(true);
+      expect(Buffer.from(String(ok.json.bodyBase64), 'base64').toString('utf8')).toBe('ok');
+    } finally {
+      service.setProxyHosts([]);
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+});
+
+describe('phone service eMMC & RAM guards', () => {
+  it('does not write fetch.log when diagnostic logging is disabled', async () => {
+    const fetchLogPath = join(process.cwd(), '..', 'service', 'fetch.log');
+    const before = existsSync(fetchLogPath) ? statSync(fetchLogPath) : null;
+
+    const upstream = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('ok');
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()));
+    const upstreamPort = (upstream.address() as { port: number }).port;
+
+    service.setProxyHosts(['127.0.0.1']);
+    try {
+      const res = await api(
+        'GET',
+        roomPath(`/api/fetch?url=${encodeURIComponent(`http://127.0.0.1:${upstreamPort}/ping`)}`),
+      );
+      expect(res.status).toBe(200);
+    } finally {
+      service.setProxyHosts([]);
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+
+    const after = existsSync(fetchLogPath) ? statSync(fetchLogPath) : null;
+    if (before === null) {
+      expect(after).toBeNull();
+    } else {
+      expect(after?.size).toBe(before.size);
+      expect(after?.mtimeMs).toBe(before.mtimeMs);
+    }
+  });
+
+  it('caps nodeStorage keys cleanly when >200 keys are stored', async () => {
+    const engineCode = [
+      'return function(req, res) {',
+      '  for (var i = 0; i < 205; i++) __spNode.storage.set("k" + i, i);',
+      '  res.writeHead(200, {});',
+      '  res.end(JSON.stringify({ k0: __spNode.storage.get("k0") ?? null, k204: __spNode.storage.get("k204") }));',
+      '};',
+    ].join('\n');
+    const put = await api('POST', roomPath('/api/node-module'), {
+      moduleId: 'sp.test.cap',
+      entry: 'e.js',
+      files: { 'e.js': Buffer.from(engineCode, 'utf8').toString('base64') },
+      mount: '/torrent',
+    });
+    expect(put.status).toBe(200);
+    const start = await api('POST', roomPath('/api/node-engine-start'), { moduleId: 'sp.test.cap' });
+    expect(start.status).toBe(200);
+    const out = await raw('GET', roomPath('/torrent/test'));
+    expect(out.status).toBe(200);
+    expect(JSON.parse(out.body.toString('utf8'))).toEqual({ k0: null, k204: 204 });
+    await api('POST', roomPath('/api/node-engine-stop'), {});
+  });
+
+  it('reports RAM totals, free memory, and service RSS in /api/sysinfo', async () => {
+    const info = await api('GET', roomPath('/api/sysinfo'));
+    expect(info.status).toBe(200);
+    expect(info.json.ok).toBe(true);
+    expect(typeof info.json.memTotalMb).toBe('number');
+    expect(typeof info.json.memFreeMb).toBe('number');
+    expect(typeof info.json.memUsedMb).toBe('number');
+    expect(typeof info.json.svcRssMb).toBe('number');
+    expect(info.json.memTotalMb as number).toBeGreaterThan(0);
+    expect(info.json.memFreeMb as number).toBeGreaterThanOrEqual(0);
+    expect(info.json.memUsedMb as number).toBeGreaterThanOrEqual(0);
   });
 });

@@ -62,6 +62,8 @@
   .tag.off{color:#7e91b6}
   .tag.builtin{color:#c4b5fd;border-color:rgba(167,139,250,.35)}
   .backup-meta{color:#93a4c8;font-size:13px;margin-top:8px;line-height:1.5}
+  .lang-btn{margin-left:auto;flex:none;min-height:34px;padding:0 11px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:#cfe0ff;font:700 12px/1 inherit;letter-spacing:.5px;cursor:pointer}
+  .lang-btn:active{transform:translateY(1px)}
   @media (max-width:420px){.row{grid-template-columns:1fr}h1{font-size:24px}.wrap{padding-top:20px}}
 </style>
 </head>
@@ -71,40 +73,45 @@
     <div class="mark">a</div>
     <div>
       <div class="brand-name">sergPlayer</div>
-      <div class="brand-sub">управление телевизором с телефона</div>
+      <div class="brand-sub" data-i18n="brandSub">управление телевизором с телефона</div>
     </div>
+    <button type="button" class="lang-btn" id="lang-toggle">EN</button>
   </div>
 
   <div class="tabs" role="tablist">
-    <button type="button" class="tab active" id="tab-playlists" data-tab="playlists" role="tab" aria-selected="true">Плейлисты</button>
-    <button type="button" class="tab" id="tab-modules" data-tab="modules" role="tab" aria-selected="false">Модули</button>
-    <button type="button" class="tab" id="tab-backup" data-tab="backup" role="tab" aria-selected="false">Резервная копия</button>
+    <button type="button" class="tab active" id="tab-playlists" data-tab="playlists" role="tab" aria-selected="true" data-i18n="tabPlaylists">Плейлисты</button>
+    <button type="button" class="tab" id="tab-modules" data-tab="modules" role="tab" aria-selected="false" data-i18n="tabModules">Модули</button>
+    <button type="button" class="tab" id="tab-backup" data-tab="backup" role="tab" aria-selected="false" data-i18n="tabBackup">Резервная копия</button>
   </div>
 
   <section id="playlists-section">
     <h1 id="page-title">Добавить плейлист</h1>
-    <p class="lead" id="page-lead">Вставьте ссылку — телевизор подхватит её автоматически.</p>
+    <p class="lead" id="page-lead">Вставьте ссылку или выберите файл — телевизор подхватит плейлист автоматически.</p>
 
     <form class="card" id="search-form" autocomplete="off" style="margin-bottom:14px">
-      <label for="search-q">Поиск на телевизоре</label>
-      <input id="search-q" type="search" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Название фильма или канала">
-      <button id="search-submit" class="primary" type="submit">Искать на ТВ</button>
+      <label for="search-q" data-i18n="searchLabel">Поиск на телевизоре</label>
+      <input id="search-q" type="search" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Название фильма или канала" data-i18n-placeholder="searchPlaceholder">
+      <button id="search-submit" class="primary" type="submit" data-i18n="searchSubmit">Искать на ТВ</button>
       <div id="search-status" class="status" role="status" aria-live="polite"></div>
     </form>
 
     <div id="edit-bar" class="edit-bar hidden">
-      <span>Редактирование плейлиста</span>
-      <button type="button" class="link-button" id="cancel-edit">Отменить</button>
+      <span data-i18n="editingPlaylist">Редактирование плейлиста</span>
+      <button type="button" class="link-button" id="cancel-edit" data-i18n="cancel">Отменить</button>
     </div>
     <form class="card" id="form" autocomplete="off">
       <input type="hidden" id="edit-id" value="">
-      <label for="url">Ссылка на плейлист</label>
-      <input id="url" name="url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required placeholder="http://example.com/playlist.m3u">
-      <p class="hint">M3U/M3U8, Xtream, FXML/XML, JSON или TorrServe.</p>
+      <label for="url" data-i18n="urlLabel">Ссылка на плейлист</label>
+      <input id="url" name="url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="http://example.com/playlist.m3u">
+      <p class="hint" data-i18n="urlHint">M3U/M3U8, Xtream, FXML/XML, JSON или TorrServe.</p>
 
-      <label for="type">Тип</label>
+      <label for="playlist-file" data-i18n="fileLabel">Установить файл</label>
+      <input id="playlist-file" type="file" accept=".m3u,.m3u8,.txt,.xml,.fxml,.json,.zip,.ipk">
+      <p class="hint" data-i18n="fileHint">Плейлист, модуль или резервную копию — определяется автоматически.</p>
+
+      <label for="type" data-i18n="typeLabel">Тип</label>
       <select id="type" name="type">
-        <option value="auto">Определить автоматически</option>
+        <option value="auto" data-i18n="typeAuto">Определить автоматически</option>
         <option value="m3u">M3U / M3U8</option>
         <option value="xtream">Xtream Codes</option>
         <option value="fxml">FXML / XML</option>
@@ -116,84 +123,366 @@
       <div id="xtream" class="hidden">
         <div class="row">
           <div>
-            <label for="username">Логин</label>
-            <input id="username" name="username" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Логин Xtream">
+            <label for="username" data-i18n="usernameLabel">Логин</label>
+            <input id="username" name="username" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Логин Xtream" data-i18n-placeholder="usernamePlaceholder">
           </div>
           <div>
-            <label for="password">Пароль</label>
-            <input id="password" name="password" type="password" autocomplete="new-password" placeholder="Пароль">
+            <label for="password" data-i18n="passwordLabel">Пароль</label>
+            <input id="password" name="password" type="password" autocomplete="new-password" placeholder="Пароль" data-i18n-placeholder="passwordPlaceholder">
           </div>
         </div>
         <p class="hint" id="password-hint">Нужны, если Xtream-панель не принимает данные из ссылки.</p>
       </div>
 
-      <label for="name">Название (необязательно)</label>
-      <input id="name" name="name" maxlength="120" placeholder="Например, «Домашний плейлист»">
+      <label for="name" data-i18n="nameLabel">Название (необязательно)</label>
+      <input id="name" name="name" maxlength="120" placeholder="Например, «Домашний плейлист»" data-i18n-placeholder="namePlaceholder">
 
-      <label for="epg">Адрес EPG (необязательно)</label>
+      <label for="epg" data-i18n="epgLabel">Адрес EPG (необязательно)</label>
       <input id="epg" name="epg" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="http://example.com/guide.xml">
 
       <button id="submit" class="primary" type="submit">Добавить на телевизор</button>
       <div id="status" class="status" role="status" aria-live="polite"></div>
     </form>
-    <div class="note"><b>Телефон и телевизор</b> должны быть подключены к одной домашней Wi-Fi сети. Не закрывайте окно с QR-кодом на ТВ, пока работаете с телефоном.</div>
+    <div class="note" data-i18n-html="wifiNote"><b>Телефон и телевизор</b> должны быть подключены к одной домашней Wi-Fi сети. Не закрывайте окно с QR-кодом на ТВ, пока работаете с телефоном.</div>
 
     <div class="sub-head">
-      <span>Плейлисты на телевизоре <span class="count" id="source-count"></span></span>
-      <button type="button" class="link-button" id="sources-refresh">Обновить</button>
+      <span><span data-i18n="tvPlaylistsTitle">Плейлисты на телевизоре</span> <span class="count" id="source-count"></span></span>
+      <button type="button" class="link-button" id="sources-refresh" data-i18n="refresh">Обновить</button>
     </div>
     <div id="sources-list" class="sources-list"></div>
     <div id="list-status" class="status" role="status" aria-live="polite"></div>
-    <div class="note">Изменения применяются на телевизоре сразу. Список обновляется автоматически.</div>
+    <div class="note" data-i18n="autoSyncNote">Изменения применяются на телевизоре сразу. Список обновляется автоматически.</div>
   </section>
 
   <section id="modules-section" class="hidden">
-    <h1>Модули</h1>
-    <p class="lead">Установка и управление модулями на телевизоре.</p>
+    <h1 data-i18n="modulesTitle">Модули</h1>
+    <p class="lead" data-i18n="modulesLead">Установка и управление модулями на телевизоре.</p>
 
     <div class="card">
-      <label for="module-file">Архив модуля (.zip)</label>
+      <label for="module-file" data-i18n="moduleFileLabel">Архив модуля (.zip)</label>
       <input type="file" id="module-file" accept=".zip,application/zip,application/octet-stream">
-      <p class="hint">Максимальный размер — 5 МБ. Архив отправляется телевизору, тот установит модуль сам.</p>
-      <button id="module-upload" class="primary" type="button">Установить на телевизор</button>
+      <p class="hint" data-i18n="moduleFileHint">Максимальный размер — 5 МБ. Архив отправляется телевизору, тот установит модуль сам.</p>
+      <button id="module-upload" class="primary" type="button" data-i18n="moduleUpload">Установить на телевизор</button>
       <div id="module-status" class="status" role="status" aria-live="polite"></div>
     </div>
 
     <div class="sub-head">
-      <span>Установленные модули <span class="count" id="module-count"></span></span>
-      <button type="button" class="link-button" id="modules-refresh">Обновить</button>
+      <span><span data-i18n="installedModulesTitle">Установленные модули</span> <span class="count" id="module-count"></span></span>
+      <button type="button" class="link-button" id="modules-refresh" data-i18n="refresh">Обновить</button>
     </div>
     <div id="modules-list" class="sources-list"></div>
-    <div class="note">Список модулей телевизор присылает сам. «Включить»/«Выключить» и «Удалить» отправляют команду на телевизор — изменения появятся в списке через пару секунд.</div>
+    <div class="note" data-i18n="modulesNote">Список модулей телевизор присылает сам. «Включить»/«Выключить» и «Удалить» отправляют команду на телевизор — изменения появятся в списке через пару секунд.</div>
   </section>
 
   <section id="backup-section" class="hidden">
-    <h1>Резервная копия</h1>
-    <p class="lead">Скачивание и восстановление резервной копии телевизора.</p>
+    <h1 data-i18n="backupTitle">Резервная копия</h1>
+    <p class="lead" data-i18n="backupLead">Скачивание и восстановление резервной копии телевизора.</p>
 
     <div class="card">
-      <div style="font-size:15px;font-weight:700;color:#d7e2ff">Копия на телевизоре</div>
+      <div style="font-size:15px;font-weight:700;color:#d7e2ff" data-i18n="backupCardTitle">Копия на телевизоре</div>
       <div class="backup-meta" id="backup-meta">Загружаем данные…</div>
-      <a class="button hidden" id="backup-download" download="sergplayer-backup.zip" href="#">Скачать архив</a>
-      <p class="hint">Архив хранится в памяти телевизора, пока открыт QR-код «С телефона». После закрытия окна копия исчезает.</p>
+      <a class="button hidden" id="backup-download" download="sergplayer-backup.zip" href="#" data-i18n="backupDownload">Скачать архив</a>
+      <p class="hint" data-i18n="backupHoldHint">Архив хранится в памяти телевизора, пока открыт QR-код «С телефона». После закрытия окна копия исчезает.</p>
     </div>
 
     <div class="card" style="margin-top:14px">
-      <label for="backup-file">Загрузить архив на телевизор</label>
+      <label for="backup-file" data-i18n="backupFileLabel">Загрузить архив на телевизор</label>
       <input type="file" id="backup-file" accept=".zip,application/zip,application/octet-stream">
-      <p class="hint">Файл sergplayer-backup.zip (до 10 МБ), созданный в приложении на телевизоре.</p>
-      <button id="backup-import" class="primary" type="button">Загрузить архив на ТВ</button>
+      <p class="hint" data-i18n="backupFileHint">Файл sergplayer-backup.zip (до 10 МБ), созданный в приложении на телевизоре.</p>
+      <button id="backup-import" class="primary" type="button" data-i18n="backupImport">Загрузить архив на ТВ</button>
       <div id="backup-status" class="status" role="status" aria-live="polite"></div>
     </div>
 
-    <div class="note">Чтобы применить архив, на телевизоре откройте «Источники» → «Резервная копия» и подтвердите восстановление. Телефон только передаёт файл.</div>
+    <div class="note" data-i18n="backupApplyNote">Чтобы применить архив, на телевизоре откройте «Источники» → «Резервная копия» и подтвердите восстановление. Телефон только передаёт файл.</div>
   </section>
 
-  <div class="foot">sergPlayer · страница работает на вашем телевизоре</div>
+  <div class="foot" data-i18n="footer">sergPlayer · страница работает на вашем телевизоре</div>
 </div>
 <script>
 (function () {
   var room = '__ROOM__';
+  var DICT = {
+    ru: {
+      docTitle: 'sergPlayer — управление',
+      brandSub: 'управление телевизором с телефона',
+      langSwitch: 'EN',
+      langSwitchLabel: 'Switch to English',
+      tabPlaylists: 'Плейлисты',
+      tabModules: 'Модули',
+      tabBackup: 'Резервная копия',
+      addTitle: 'Добавить плейлист',
+      addLead: 'Вставьте ссылку или выберите файл — телевизор подхватит плейлист автоматически.',
+      editTitle: 'Изменить плейлист',
+      editLead: 'Проверьте название, ссылку и другие параметры.',
+      searchLabel: 'Поиск на телевизоре',
+      searchPlaceholder: 'Название фильма или канала',
+      searchSubmit: 'Искать на ТВ',
+      editingPlaylist: 'Редактирование плейлиста',
+      cancel: 'Отменить',
+      urlLabel: 'Ссылка на плейлист',
+      urlHint: 'M3U/M3U8, Xtream, FXML/XML, JSON или TorrServe.',
+      fileLabel: 'Установить файл',
+      fileHint: 'Плейлист, модуль или резервную копию — определяется автоматически.',
+      typeLabel: 'Тип',
+      typeAuto: 'Определить автоматически',
+      usernameLabel: 'Логин',
+      usernamePlaceholder: 'Логин Xtream',
+      passwordLabel: 'Пароль',
+      passwordPlaceholder: 'Пароль',
+      passwordHintAdd: 'Нужны, если Xtream-панель не принимает данные из ссылки.',
+      passwordHintEdit: 'Оставьте пароль пустым, чтобы не менять его.',
+      nameLabel: 'Название (необязательно)',
+      namePlaceholder: 'Например, «Домашний плейлист»',
+      epgLabel: 'Адрес EPG (необязательно)',
+      submitAdd: 'Добавить на телевизор',
+      submitSave: 'Сохранить изменения',
+      wifiNote: '<b>Телефон и телевизор</b> должны быть подключены к одной домашней Wi-Fi сети. Не закрывайте окно с QR-кодом на ТВ, пока работаете с телефоном.',
+      tvPlaylistsTitle: 'Плейлисты на телевизоре',
+      refresh: 'Обновить',
+      autoSyncNote: 'Изменения применяются на телевизоре сразу. Список обновляется автоматически.',
+      modulesTitle: 'Модули',
+      modulesLead: 'Установка и управление модулями на телевизоре.',
+      moduleFileLabel: 'Архив модуля (.zip)',
+      moduleFileHint: 'Максимальный размер — 5 МБ. Архив отправляется телевизору, тот установит модуль сам.',
+      moduleUpload: 'Установить на телевизор',
+      installedModulesTitle: 'Установленные модули',
+      modulesNote: 'Список модулей телевизор присылает сам. «Включить»/«Выключить» и «Удалить» отправляют команду на телевизор — изменения появятся в списке через пару секунд.',
+      backupTitle: 'Резервная копия',
+      backupLead: 'Скачивание и восстановление резервной копии телевизора.',
+      backupCardTitle: 'Копия на телевизоре',
+      backupLoading: 'Загружаем данные…',
+      backupDownload: 'Скачать архив',
+      backupHoldHint: 'Архив хранится в памяти телевизора, пока открыт QR-код «С телефона». После закрытия окна копия исчезает.',
+      backupFileLabel: 'Загрузить архив на телевизор',
+      backupFileHint: 'Файл sergplayer-backup.zip (до 10 МБ), созданный в приложении на телевизоре.',
+      backupImport: 'Загрузить архив на ТВ',
+      backupApplyNote: 'Чтобы применить архив, на телевизоре откройте «Источники» → «Резервная копия» и подтвердите восстановление. Телефон только передаёт файл.',
+      footer: 'sergPlayer · страница работает на вашем телевизоре',
+      tvNoReply: 'Телевизор не ответил',
+      tvRejectedFile: 'Телевизор не принял файл',
+      readFileErr: 'Не удалось прочитать файл',
+      readFileErrDot: 'Не удалось прочитать файл.',
+      searchingSend: 'Отправляю…',
+      searchingOk: 'Телевизор ищет: {q}',
+      searchingErr: 'Не удалось отправить',
+      untitled: 'Без названия',
+      editBtn: 'Изменить',
+      deleteBtn: 'Удалить',
+      emptySources: 'На телевизоре пока нет плейлистов. Добавьте первый через форму выше.',
+      loadSourcesErr: 'Не удалось получить список.',
+      confirmDeleteSource: 'Удалить плейлист «{name}» с телевизора?',
+      deletingSend: 'Отправляем удаление…',
+      deletingOk: 'Удаление отправлено на телевизор.',
+      deletingErr: 'Не удалось удалить.',
+      modEnabled: 'Включён',
+      modDisabled: 'Выключен',
+      modBuiltin: 'встроенный',
+      modEnable: 'Включить',
+      modDisable: 'Выключить',
+      confirmDeleteModule: 'Удалить модуль «{name}» с телевизора?',
+      emptyModules: 'Телевизор не сообщил об установленных модулях. Нажмите «Обновить».',
+      loadModulesErr: 'Не удалось получить список модулей.',
+      sendingCommand: 'Отправляем на телевизор…',
+      commandSent: 'Команда отправлена на телевизор.',
+      commandErr: 'Не удалось отправить команду.',
+      moduleTooLarge: 'Архив больше 5 МБ.',
+      pickModuleZip: 'Выберите ZIP-архив модуля.',
+      uploadingModule: 'Загружаем «{name}»…',
+      moduleSent: 'Модуль отправлен на телевизор.',
+      moduleUploadErr: 'Не удалось загрузить модуль.',
+      unitB: 'Б',
+      unitKb: 'КБ',
+      unitMb: 'МБ',
+      noBackup: 'На телевизоре ещё нет резервной копии. Создайте её в приложении на телевизоре.',
+      loadBackupErr: 'Не удалось получить данные о копии.',
+      backupTooLarge: 'Архив больше 10 МБ.',
+      pickBackupZip: 'Выберите ZIP-архив.',
+      uploadingBackup: 'Загружаем архив…',
+      backupSent: 'Архив отправлен на телевизор. Подтвердите восстановление в приложении.',
+      backupUploadErr: 'Не удалось загрузить архив.',
+      ipkError: 'ipk устанавливается только через LG Content Store или ares-install',
+      detectingFile: 'Определяем тип файла…',
+      detectedBundle: 'Определено: модуль и плейлист. Загружаем на телевизор…',
+      bundleOk: 'Модуль и плейлист установлены',
+      bundleErrPrefix: 'Модуль и плейлист: ',
+      bundleErrFallback: 'не удалось установить.',
+      detectedModule: 'Определено: модуль. Загружаем на телевизор…',
+      moduleOk: 'Модуль установлен',
+      moduleErrPrefix: 'Модуль: ',
+      moduleErrFallback: 'не удалось загрузить.',
+      detectedBackup: 'Определено: резервная копия. Загружаем на телевизор…',
+      backupErrPrefix: 'Резервная копия: ',
+      detectedPlaylist: 'Определено: плейлист. Отправляем на телевизор…',
+      needUrlOrFile: 'Укажите ссылку на плейлист или выберите файл.',
+      badUrlScheme: 'Ссылка должна начинаться с http://, https://, magnet: или torrserve:',
+      fileTooLarge: 'Файл больше 16 МБ.',
+      savingChanges: 'Сохраняем изменения…',
+      changesSent: 'Изменения отправлены на телевизор.',
+      fileSentList: 'Файл отправлен на телевизор. Плейлист появится в списке.',
+      linkSentList: 'Ссылка отправлена на телевизор. Плейлист появится в списке.',
+      fileSentShort: 'Файл отправлен на телевизор.',
+      linkSentShort: 'Ссылка отправлена на телевизор.',
+      sendErrWifi: 'Не удалось отправить. Проверьте Wi-Fi и попробуйте ещё раз.',
+      uploadingFile: 'Загружаем файл на телевизор…',
+      uploadFileErr: 'Не удалось загрузить файл.'
+    },
+    en: {
+      docTitle: 'sergPlayer — remote control',
+      brandSub: 'control your TV from your phone',
+      langSwitch: 'RU',
+      langSwitchLabel: 'Переключить на русский',
+      tabPlaylists: 'Playlists',
+      tabModules: 'Modules',
+      tabBackup: 'Backup',
+      addTitle: 'Add playlist',
+      addLead: 'Paste a link or choose a file — your TV will pick up the playlist automatically.',
+      editTitle: 'Edit playlist',
+      editLead: 'Check the name, URL and other parameters.',
+      searchLabel: 'Search on TV',
+      searchPlaceholder: 'Movie or channel title',
+      searchSubmit: 'Search on TV',
+      editingPlaylist: 'Editing playlist',
+      cancel: 'Cancel',
+      urlLabel: 'Playlist URL',
+      urlHint: 'M3U/M3U8, Xtream, FXML/XML, JSON, or TorrServe.',
+      fileLabel: 'Install file',
+      fileHint: 'Playlist, module, or backup — detected automatically.',
+      typeLabel: 'Type',
+      typeAuto: 'Auto-detect',
+      usernameLabel: 'Username',
+      usernamePlaceholder: 'Xtream username',
+      passwordLabel: 'Password',
+      passwordPlaceholder: 'Password',
+      passwordHintAdd: 'Needed if the Xtream panel does not accept credentials in the URL.',
+      passwordHintEdit: 'Leave the password blank to keep it unchanged.',
+      nameLabel: 'Name (optional)',
+      namePlaceholder: 'For example, "Home playlist"',
+      epgLabel: 'EPG URL (optional)',
+      submitAdd: 'Add to TV',
+      submitSave: 'Save changes',
+      wifiNote: '<b>Phone and TV</b> must be on the same home Wi-Fi network. Keep the QR code screen open on the TV while using your phone.',
+      tvPlaylistsTitle: 'Playlists on TV',
+      refresh: 'Refresh',
+      autoSyncNote: 'Changes apply on the TV immediately. The list refreshes automatically.',
+      modulesTitle: 'Modules',
+      modulesLead: 'Install and manage modules on your TV.',
+      moduleFileLabel: 'Module archive (.zip)',
+      moduleFileHint: 'Max size is 5 MB. The archive is sent to the TV, which installs the module itself.',
+      moduleUpload: 'Install on TV',
+      installedModulesTitle: 'Installed modules',
+      modulesNote: 'The TV pushes the module list itself. "Enable"/"Disable" and "Delete" send a command to the TV — changes appear in a couple of seconds.',
+      backupTitle: 'Backup',
+      backupLead: 'Download and restore your TV backup.',
+      backupCardTitle: 'Backup on TV',
+      backupLoading: 'Loading…',
+      backupDownload: 'Download archive',
+      backupHoldHint: 'The archive stays in TV memory while the "From phone" QR code is open. It disappears when you close that dialog.',
+      backupFileLabel: 'Upload archive to TV',
+      backupFileHint: 'A sergplayer-backup.zip file (up to 10 MB) created in the TV app.',
+      backupImport: 'Upload archive to TV',
+      backupApplyNote: 'To apply the archive, open "Sources" → "Backup" on the TV and confirm restore. The phone only transfers the file.',
+      footer: 'sergPlayer · hosted on your TV',
+      tvNoReply: 'TV did not respond',
+      tvRejectedFile: 'TV rejected the file',
+      readFileErr: 'Failed to read file',
+      readFileErrDot: 'Failed to read file.',
+      searchingSend: 'Sending…',
+      searchingOk: 'TV is searching: {q}',
+      searchingErr: 'Failed to send',
+      untitled: 'Untitled',
+      editBtn: 'Edit',
+      deleteBtn: 'Delete',
+      emptySources: 'No playlists on the TV yet. Add the first one using the form above.',
+      loadSourcesErr: 'Failed to load playlist list.',
+      confirmDeleteSource: 'Delete playlist "{name}" from TV?',
+      deletingSend: 'Sending delete…',
+      deletingOk: 'Delete sent to TV.',
+      deletingErr: 'Failed to delete.',
+      modEnabled: 'Enabled',
+      modDisabled: 'Disabled',
+      modBuiltin: 'built-in',
+      modEnable: 'Enable',
+      modDisable: 'Disable',
+      confirmDeleteModule: 'Delete module "{name}" from TV?',
+      emptyModules: 'The TV has not reported installed modules yet. Tap "Refresh".',
+      loadModulesErr: 'Failed to load module list.',
+      sendingCommand: 'Sending to TV…',
+      commandSent: 'Command sent to TV.',
+      commandErr: 'Failed to send command.',
+      moduleTooLarge: 'Archive is larger than 5 MB.',
+      pickModuleZip: 'Select a module ZIP archive.',
+      uploadingModule: 'Uploading "{name}"…',
+      moduleSent: 'Module sent to TV.',
+      moduleUploadErr: 'Failed to upload module.',
+      unitB: 'B',
+      unitKb: 'KB',
+      unitMb: 'MB',
+      noBackup: 'No backup on the TV yet. Create one in the TV app.',
+      loadBackupErr: 'Failed to load backup info.',
+      backupTooLarge: 'Archive is larger than 10 MB.',
+      pickBackupZip: 'Select a ZIP archive.',
+      uploadingBackup: 'Uploading archive…',
+      backupSent: 'Archive sent to TV. Confirm restore in the app.',
+      backupUploadErr: 'Failed to upload archive.',
+      ipkError: 'ipk can only be installed via LG Content Store or ares-install',
+      detectingFile: 'Detecting file type…',
+      detectedBundle: 'Detected: module and playlist. Uploading to TV…',
+      bundleOk: 'Module and playlist installed',
+      bundleErrPrefix: 'Module and playlist: ',
+      bundleErrFallback: 'installation failed.',
+      detectedModule: 'Detected: module. Uploading to TV…',
+      moduleOk: 'Module installed',
+      moduleErrPrefix: 'Module: ',
+      moduleErrFallback: 'upload failed.',
+      detectedBackup: 'Detected: backup. Uploading to TV…',
+      backupErrPrefix: 'Backup: ',
+      detectedPlaylist: 'Detected: playlist. Sending to TV…',
+      needUrlOrFile: 'Enter a playlist URL or choose a file.',
+      badUrlScheme: 'URL must start with http://, https://, magnet:, or torrserve:',
+      fileTooLarge: 'File is larger than 16 MB.',
+      savingChanges: 'Saving changes…',
+      changesSent: 'Changes sent to TV.',
+      fileSentList: 'File sent to TV. The playlist will appear in the list.',
+      linkSentList: 'Link sent to TV. The playlist will appear in the list.',
+      fileSentShort: 'File sent to TV.',
+      linkSentShort: 'Link sent to TV.',
+      sendErrWifi: 'Failed to send. Check Wi-Fi and try again.',
+      uploadingFile: 'Uploading file to TV…',
+      uploadFileErr: 'Failed to upload file.'
+    }
+  };
+
+  function queryLang() {
+    var match = /[?&]lang=(ru|en)(?:&|$)/i.exec(window.location.search || '');
+    return match ? match[1].toLowerCase() : '';
+  }
+
+  function detectLang() {
+    var param = queryLang();
+    if (param === 'ru' || param === 'en') return param;
+    try {
+      var saved = window.localStorage.getItem('sp_phone_lang');
+      if (saved === 'ru' || saved === 'en') return saved;
+    } catch (ignore) {}
+    var nav = (navigator.language || navigator.userLanguage || '').toLowerCase();
+    return /^ru\b/.test(nav) ? 'ru' : 'en';
+  }
+
+  var currentLang = detectLang();
+
+  function t(key, vars) {
+    var dict = DICT[currentLang] || DICT.ru;
+    var text = Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : (DICT.ru[key] || key);
+    if (vars) {
+      for (var k in vars) {
+        if (Object.prototype.hasOwnProperty.call(vars, k)) {
+          text = text.split('{' + k + '}').join(String(vars[k]));
+        }
+      }
+    }
+    return text;
+  }
+
   var form = document.getElementById('form');
   var type = document.getElementById('type');
   var xtream = document.getElementById('xtream');
@@ -205,6 +494,7 @@
   var cancelEdit = document.getElementById('cancel-edit');
   var pageTitle = document.getElementById('page-title');
   var pageLead = document.getElementById('page-lead');
+  var passwordHint = document.getElementById('password-hint');
   var listEl = document.getElementById('sources-list');
   var countEl = document.getElementById('source-count');
   var tabPlaylists = document.getElementById('tab-playlists');
@@ -223,9 +513,44 @@
   var backupStatus = document.getElementById('backup-status');
   var backupImport = document.getElementById('backup-import');
   var backupFile = document.getElementById('backup-file');
+  var playlistFile = document.getElementById('playlist-file');
+  var langToggle = document.getElementById('lang-toggle');
   var playlists = [];
+  var modulesCache = [];
+  var backupCache = null;
+  var backupLoaded = false;
   var editing = '';
   var currentTab = 'playlists';
+
+  function applyTranslations() {
+    document.documentElement.lang = currentLang;
+    document.title = t('docTitle');
+    langToggle.textContent = t('langSwitch');
+    langToggle.setAttribute('aria-label', t('langSwitchLabel'));
+
+    var i;
+    var nodes = document.querySelectorAll('[data-i18n]');
+    for (i = 0; i < nodes.length; i++) {
+      nodes[i].textContent = t(nodes[i].getAttribute('data-i18n'));
+    }
+    var placeholders = document.querySelectorAll('[data-i18n-placeholder]');
+    for (i = 0; i < placeholders.length; i++) {
+      placeholders[i].setAttribute('placeholder', t(placeholders[i].getAttribute('data-i18n-placeholder')));
+    }
+    var htmlNodes = document.querySelectorAll('[data-i18n-html]');
+    for (i = 0; i < htmlNodes.length; i++) {
+      htmlNodes[i].innerHTML = t(htmlNodes[i].getAttribute('data-i18n-html'));
+    }
+
+    pageTitle.textContent = t(editing ? 'editTitle' : 'addTitle');
+    pageLead.textContent = t(editing ? 'editLead' : 'addLead');
+    button.textContent = t(editing ? 'submitSave' : 'submitAdd');
+    passwordHint.textContent = t(editing ? 'passwordHintEdit' : 'passwordHintAdd');
+
+    renderSources();
+    renderModules(modulesCache);
+    renderBackupMeta();
+  }
 
   function setStatus(el, text, kind) {
     el.textContent = text || '';
@@ -234,9 +559,9 @@
 
   function api(path, options) {
     var separator = path.indexOf('?') === -1 ? '?' : '&';
-    return fetch(path + separator + 'room=' + encodeURIComponent(room), options || {}).then(function (response) {
+    return fetch(path + separator + 'room=' + encodeURIComponent(room) + '&lang=' + encodeURIComponent(currentLang), options || {}).then(function (response) {
       return response.json().catch(function () { return {}; }).then(function (body) {
-        if (!response.ok || !body.ok) throw new Error(body.error || 'Телевизор не ответил');
+        if (!response.ok || !body.ok) throw new Error(body.error || t('tvNoReply'));
         return body;
       });
     });
@@ -246,20 +571,120 @@
   var searchQuery = document.getElementById('search-q');
   var searchStatus = document.getElementById('search-status');
 
+  /* Uploads the picked file as-is (the TV unpacks a zip itself) and returns
+   * its own URL on the TV, plus the name the playlist carries inside it. */
+  function uploadPlaylistFile(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var path = '/api/playlist-file?room=' + encodeURIComponent(room) +
+          '&lang=' + encodeURIComponent(currentLang) +
+          '&name=' + encodeURIComponent(file.name || 'playlist.m3u');
+        fetch(path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: reader.result
+        }).then(function (response) {
+          return response.json().catch(function () { return {}; }).then(function (body) {
+            if (!response.ok || !body.ok || !body.url) throw new Error(body.error || t('tvRejectedFile'));
+            /* The service answers with a path; the TV app needs an absolute
+             * URL (its own LAN address) to fetch the file back. */
+            resolve({
+              url: new URL(body.url, window.location.href).href,
+              name: typeof body.name === 'string' ? body.name : ''
+            });
+          });
+        }).catch(reject);
+      };
+      reader.onerror = function () {
+        reject(new Error(t('readFileErr')));
+      };
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  /* ── universal file installer ─────────────────────────────────────────── */
+
+  /* The picker on the "Playlists" tab accepts playlists, module archives,
+   * backup archives and ipk; the type is detected from the bytes. */
+
+  function isIpkName(name) {
+    return /\.ipk$/i.test(String(name || ''));
+  }
+
+  /* Latin-1 view of the whole buffer: ZIP keeps entry names as plain ASCII
+   * in its central directory, so indexOf finds them. Chunked so apply()
+   * never receives more arguments than an old engine can take. */
+  function bytesToAscii(bytes) {
+    var chunk = 8192;
+    var parts = [];
+    for (var i = 0; i < bytes.length; i += chunk) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunk)));
+    }
+    return parts.join('');
+  }
+
+  /* True when the ASCII zip listing names a playlist file. "manifest.json"
+   * and "package.json" belong to the module itself, not to a playlist. */
+  function hasPlaylistEntry(ascii) {
+    var pattern = /([A-Za-z0-9._-]+)\.(m3u8?|txt|xml|fxml|json)/gi;
+    var match;
+    while ((match = pattern.exec(ascii)) !== null) {
+      var base = match[1].toLowerCase();
+      if (base !== 'manifest' && base !== 'package') return true;
+    }
+    return false;
+  }
+
+  /* 'ipk' | 'backup' | 'bundle' | 'module' | 'playlist' */
+  function detectFileType(bytes, name) {
+    if (isIpkName(name)) return 'ipk';
+    var zip = !!bytes && bytes.length >= 4 &&
+      bytes[0] === 0x50 && bytes[1] === 0x4B && bytes[2] === 0x03 && bytes[3] === 0x04;
+    if (!zip) return 'playlist';
+    var ascii = bytesToAscii(bytes);
+    if (ascii.indexOf('backup.json') !== -1) return 'backup';
+    if (ascii.indexOf('manifest.json') === -1) return 'playlist';
+    return hasPlaylistEntry(ascii) ? 'bundle' : 'module';
+  }
+
+  /* "sergplayer-backup.zip" -> "sergplayer-backup" */
+  function stripExtension(name) {
+    var value = String(name || '');
+    var slash = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
+    if (slash !== -1) value = value.slice(slash + 1);
+    var dot = value.lastIndexOf('.');
+    if (dot > 0) value = value.slice(0, dot);
+    return value;
+  }
+
+  function readFileBytes(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        resolve(new Uint8Array(reader.result));
+      };
+      reader.onerror = function () {
+        reject(new Error(t('readFileErr')));
+      };
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
   if (searchForm) {
     searchForm.addEventListener('submit', function (event) {
       event.preventDefault();
       var query = (searchQuery.value || '').trim();
       if (!query) return;
-      setStatus(searchStatus, 'Отправляю…');
+      setStatus(searchStatus, t('searchingSend'));
       api('/api/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: query }),
+        body: JSON.stringify({ query: query })
       }).then(function () {
-        setStatus(searchStatus, 'Телевизор ищет: ' + query, 'ok');
+        setStatus(searchStatus, t('searchingOk', { q: query }), 'ok');
       }).catch(function (error) {
-        setStatus(searchStatus, error.message || 'Не удалось отправить', 'err');
+        setStatus(searchStatus, error.message || t('searchingErr'), 'error');
       });
     });
   }
@@ -293,9 +718,10 @@
     form.reset();
     editId.value = '';
     editBar.classList.add('hidden');
-    pageTitle.textContent = 'Добавить плейлист';
-    pageLead.textContent = 'Вставьте ссылку — телевизор подхватит её автоматически.';
-    button.textContent = 'Добавить на телевизор';
+    pageTitle.textContent = t('addTitle');
+    pageLead.textContent = t('addLead');
+    button.textContent = t('submitAdd');
+    passwordHint.textContent = t('passwordHintAdd');
     setStatus(status, '');
     toggleXtream();
   }
@@ -317,7 +743,7 @@
     top.className = 'src-top';
     var name = document.createElement('div');
     name.className = 'src-name';
-    name.textContent = source.name || 'Без названия';
+    name.textContent = source.name || t('untitled');
     var chip = document.createElement('span');
     chip.className = 'chip';
     chip.textContent = source.type || 'auto';
@@ -332,12 +758,12 @@
     actions.className = 'src-actions';
     var edit = document.createElement('button');
     edit.type = 'button';
-    edit.textContent = 'Изменить';
+    edit.textContent = t('editBtn');
     edit.addEventListener('click', function () { startEdit(source); });
     var remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'danger';
-    remove.textContent = 'Удалить';
+    remove.textContent = t('deleteBtn');
     remove.addEventListener('click', function () { deleteSource(source); });
     actions.appendChild(edit);
     actions.appendChild(remove);
@@ -354,7 +780,7 @@
     if (!playlists.length) {
       var empty = document.createElement('div');
       empty.className = 'empty';
-      empty.textContent = 'На телевизоре пока нет плейлистов. Добавьте первый через форму выше.';
+      empty.textContent = t('emptySources');
       listEl.appendChild(empty);
       return;
     }
@@ -366,7 +792,7 @@
       playlists = Array.isArray(body.sources) ? body.sources : [];
       renderSources();
     }).catch(function (error) {
-      setStatus(listStatus, error.message || 'Не удалось получить список.', 'error');
+      setStatus(listStatus, error.message || t('loadSourcesErr'), 'error');
     });
   }
 
@@ -379,11 +805,11 @@
     document.getElementById('epg').value = source.epgUrl || '';
     document.getElementById('username').value = source.username || '';
     document.getElementById('password').value = '';
-    pageTitle.textContent = 'Изменить плейлист';
-    pageLead.textContent = 'Проверьте название, ссылку и другие параметры.';
-    button.textContent = 'Сохранить изменения';
+    pageTitle.textContent = t('editTitle');
+    pageLead.textContent = t('editLead');
+    button.textContent = t('submitSave');
     editBar.classList.remove('hidden');
-    document.getElementById('password-hint').textContent = 'Оставьте пароль пустым, чтобы не менять его.';
+    passwordHint.textContent = t('passwordHintEdit');
     toggleXtream();
     setTab('playlists');
     setStatus(status, '');
@@ -391,17 +817,17 @@
   }
 
   function deleteSource(source) {
-    if (!confirm('Удалить плейлист «' + (source.name || '') + '» с телевизора?')) return;
-    setStatus(listStatus, 'Отправляем удаление…');
+    if (!confirm(t('confirmDeleteSource', { name: source.name || '' }))) return;
+    setStatus(listStatus, t('deletingSend'));
     api('/api/action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'delete', source: { id: source.id } })
     }).then(function () {
-      setStatus(listStatus, 'Удаление отправлено на телевизор.', 'ok');
+      setStatus(listStatus, t('deletingOk'), 'ok');
       setTimeout(loadSources, 900);
     }).catch(function (error) {
-      setStatus(listStatus, error.message || 'Не удалось удалить.', 'error');
+      setStatus(listStatus, error.message || t('deletingErr'), 'error');
     });
   }
 
@@ -415,7 +841,7 @@
     top.className = 'src-top';
     var name = document.createElement('div');
     name.className = 'src-name';
-    name.textContent = mod.name || mod.id || 'Без названия';
+    name.textContent = mod.name || mod.id || t('untitled');
     var chip = document.createElement('span');
     chip.className = 'chip';
     chip.textContent = mod.kind || 'module';
@@ -426,7 +852,7 @@
     meta.className = 'mod-meta';
     var state = document.createElement('span');
     state.className = 'tag ' + (mod.enabled ? 'on' : 'off');
-    state.textContent = mod.enabled ? 'Включён' : 'Выключен';
+    state.textContent = t(mod.enabled ? 'modEnabled' : 'modDisabled');
     meta.appendChild(state);
     if (mod.version) {
       var version = document.createElement('span');
@@ -437,7 +863,7 @@
     if (mod.builtin) {
       var builtin = document.createElement('span');
       builtin.className = 'tag builtin';
-      builtin.textContent = 'встроенный';
+      builtin.textContent = t('modBuiltin');
       meta.appendChild(builtin);
     }
 
@@ -445,16 +871,16 @@
     actions.className = 'src-actions';
     var toggle = document.createElement('button');
     toggle.type = 'button';
-    toggle.textContent = mod.enabled ? 'Выключить' : 'Включить';
+    toggle.textContent = t(mod.enabled ? 'modDisable' : 'modEnable');
     toggle.addEventListener('click', function () {
       moduleAction(mod, mod.enabled ? 'disable' : 'enable');
     });
     var remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'danger';
-    remove.textContent = 'Удалить';
+    remove.textContent = t('deleteBtn');
     remove.addEventListener('click', function () {
-      if (!confirm('Удалить модуль «' + (mod.name || mod.id) + '» с телевизора?')) return;
+      if (!confirm(t('confirmDeleteModule', { name: mod.name || mod.id }))) return;
       moduleAction(mod, 'delete');
     });
     actions.appendChild(toggle);
@@ -467,12 +893,13 @@
   }
 
   function renderModules(items) {
+    modulesCache = items;
     modulesList.textContent = '';
     moduleCount.textContent = items.length ? '(' + items.length + ')' : '';
     if (!items.length) {
       var empty = document.createElement('div');
       empty.className = 'empty';
-      empty.textContent = 'Телевизор не сообщил об установленных модулях. Нажмите «Обновить».';
+      empty.textContent = t('emptyModules');
       modulesList.appendChild(empty);
       return;
     }
@@ -483,48 +910,52 @@
     api('/api/modules').then(function (body) {
       renderModules(Array.isArray(body.modules) ? body.modules : []);
     }).catch(function (error) {
-      setStatus(modulesStatus, error.message || 'Не удалось получить список модулей.', 'error');
+      setStatus(modulesStatus, error.message || t('loadModulesErr'), 'error');
     });
   }
 
   function moduleAction(mod, action) {
-    setStatus(modulesStatus, 'Отправляем на телевизор…');
+    setStatus(modulesStatus, t('sendingCommand'));
     api('/api/module-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ moduleId: mod.id, action: action })
     }).then(function () {
-      setStatus(modulesStatus, 'Команда отправлена на телевизор.', 'ok');
+      setStatus(modulesStatus, t('commandSent'), 'ok');
       setTimeout(loadModules, 900);
     }).catch(function (error) {
-      setStatus(modulesStatus, error.message || 'Не удалось отправить команду.', 'error');
+      setStatus(modulesStatus, error.message || t('commandErr'), 'error');
+    });
+  }
+
+  /* Shared by the "Modules" tab button and the universal file picker. */
+  function sendModuleFile(file) {
+    if (file.size > 5 * 1024 * 1024) {
+      return Promise.reject(new Error(t('moduleTooLarge')));
+    }
+    return api('/api/module-upload?name=' + encodeURIComponent(file.name || 'module.zip'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: file
     });
   }
 
   function uploadModule() {
     var file = moduleFile.files && moduleFile.files[0];
     if (!file) {
-      setStatus(modulesStatus, 'Выберите ZIP-архив модуля.', 'error');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setStatus(modulesStatus, 'Архив больше 5 МБ.', 'error');
+      setStatus(modulesStatus, t('pickModuleZip'), 'error');
       return;
     }
     moduleUpload.disabled = true;
-    setStatus(modulesStatus, 'Загружаем «' + (file.name || 'module.zip') + '»…');
-    api('/api/module-upload?name=' + encodeURIComponent(file.name || 'module.zip'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/zip' },
-      body: file
-    }).then(function () {
+    setStatus(modulesStatus, t('uploadingModule', { name: file.name || 'module.zip' }));
+    sendModuleFile(file).then(function () {
       moduleUpload.disabled = false;
       moduleFile.value = '';
-      setStatus(modulesStatus, 'Модуль отправлен на телевизор.', 'ok');
+      setStatus(modulesStatus, t('moduleSent'), 'ok');
       setTimeout(loadModules, 900);
     }).catch(function (error) {
       moduleUpload.disabled = false;
-      setStatus(modulesStatus, error.message || 'Не удалось загрузить модуль.', 'error');
+      setStatus(modulesStatus, error.message || t('moduleUploadErr'), 'error');
     });
   }
 
@@ -532,9 +963,9 @@
 
   function formatSize(bytes) {
     if (!bytes && bytes !== 0) return '';
-    if (bytes < 1024) return bytes + ' Б';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' КБ';
-    return (bytes / 1048576).toFixed(1) + ' МБ';
+    if (bytes < 1024) return bytes + ' ' + t('unitB');
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' ' + t('unitKb');
+    return (bytes / 1048576).toFixed(1) + ' ' + t('unitMb');
   }
 
   function formatDate(value) {
@@ -546,50 +977,145 @@
       ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
   }
 
+  function renderBackupMeta() {
+    if (!backupLoaded) {
+      backupMeta.textContent = t('backupLoading');
+      return;
+    }
+    if (!backupCache) {
+      backupMeta.textContent = t('noBackup');
+      backupDownload.classList.add('hidden');
+      backupDownload.href = '#';
+      return;
+    }
+    backupMeta.textContent = (backupCache.name || 'sergplayer-backup.zip') +
+      ' · ' + formatSize(backupCache.size) +
+      (backupCache.createdAt ? ' · ' + formatDate(backupCache.createdAt) : '');
+    backupDownload.classList.remove('hidden');
+    backupDownload.href = '/api/backup/' + encodeURIComponent(backupCache.id) + '?room=' + encodeURIComponent(room);
+  }
+
   function loadBackup() {
     api('/api/backup').then(function (body) {
-      var meta = body.backup || null;
-      if (!meta) {
-        backupMeta.textContent = 'На телевизоре ещё нет резервной копии. Создайте её в приложении на телевизоре.';
-        backupDownload.classList.add('hidden');
-        backupDownload.href = '#';
-        return;
-      }
-      backupMeta.textContent = (meta.name || 'sergplayer-backup.zip') +
-        ' · ' + formatSize(meta.size) +
-        (meta.createdAt ? ' · ' + formatDate(meta.createdAt) : '');
-      backupDownload.classList.remove('hidden');
-      backupDownload.href = '/api/backup/' + encodeURIComponent(meta.id) + '?room=' + encodeURIComponent(room);
+      backupCache = body.backup || null;
+      backupLoaded = true;
+      renderBackupMeta();
     }).catch(function (error) {
-      setStatus(backupStatus, error.message || 'Не удалось получить данные о копии.', 'error');
+      setStatus(backupStatus, error.message || t('loadBackupErr'), 'error');
+    });
+  }
+
+  /* Shared by the "Backup" tab button and the universal file picker. */
+  function sendBackupFile(file) {
+    if (file.size > 10 * 1024 * 1024) {
+      return Promise.reject(new Error(t('backupTooLarge')));
+    }
+    return api('/api/import?name=' + encodeURIComponent(file.name || 'backup.zip'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: file
     });
   }
 
   function importBackup() {
     var file = backupFile.files && backupFile.files[0];
     if (!file) {
-      setStatus(backupStatus, 'Выберите ZIP-архив.', 'error');
-      return;
-    }
-    if (file.size > 10 * 1024 * 1024) {
-      setStatus(backupStatus, 'Архив больше 10 МБ.', 'error');
+      setStatus(backupStatus, t('pickBackupZip'), 'error');
       return;
     }
     backupImport.disabled = true;
-    setStatus(backupStatus, 'Загружаем архив…');
-    api('/api/import?name=' + encodeURIComponent(file.name || 'backup.zip'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/zip' },
-      body: file
-    }).then(function () {
+    setStatus(backupStatus, t('uploadingBackup'));
+    sendBackupFile(file).then(function () {
       backupImport.disabled = false;
       backupFile.value = '';
-      setStatus(backupStatus, 'Архив отправлен на телевизор. Подтвердите восстановление в приложении.', 'ok');
+      setStatus(backupStatus, t('backupSent'), 'ok');
     }).catch(function (error) {
       backupImport.disabled = false;
-      setStatus(backupStatus, error.message || 'Не удалось загрузить архив.', 'error');
+      setStatus(backupStatus, error.message || t('backupUploadErr'), 'error');
     });
   }
+
+  /* ── universal install ────────────────────────────────────────────────── */
+
+  function showIpkError() {
+    playlistFile.value = '';
+    setStatus(status, t('ipkError'), 'error');
+  }
+
+  function handlePickedFile(file) {
+    if (!file) return;
+    if (isIpkName(file.name)) {
+      /* No need to read a huge package: the extension alone decides. */
+      showIpkError();
+      return;
+    }
+    setStatus(status, t('detectingFile'));
+    readFileBytes(file).then(function (bytes) {
+      var kind = detectFileType(bytes, file.name);
+      if (kind === 'bundle') {
+        playlistFile.value = '';
+        setStatus(status, t('detectedBundle'));
+        sendModuleFile(file).then(function () {
+          return uploadPlaylistFile(file);
+        }).then(function (upload) {
+          return api('/api/submit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: upload.url,
+              type: 'auto',
+              name: upload.name || stripExtension(file.name),
+              epgUrl: '',
+              username: '',
+              password: ''
+            })
+          });
+        }).then(function () {
+          setStatus(status, t('bundleOk'), 'ok');
+          loadModules();
+          setTimeout(loadSources, 900);
+        }).catch(function (error) {
+          setStatus(status, t('bundleErrPrefix') + (error.message || t('bundleErrFallback')), 'error');
+        });
+        return;
+      }
+      if (kind === 'module') {
+        playlistFile.value = '';
+        setStatus(status, t('detectedModule'));
+        sendModuleFile(file).then(function () {
+          setTab('modules');
+          setStatus(modulesStatus, t('moduleOk'), 'ok');
+        }).catch(function (error) {
+          setStatus(status, t('moduleErrPrefix') + (error.message || t('moduleErrFallback')), 'error');
+        });
+        return;
+      }
+      if (kind === 'backup') {
+        playlistFile.value = '';
+        setStatus(status, t('detectedBackup'));
+        sendBackupFile(file).then(function () {
+          setTab('backup');
+          setStatus(backupStatus, t('backupSent'), 'ok');
+        }).catch(function (error) {
+          setStatus(status, t('backupErrPrefix') + (error.message || t('moduleErrFallback')), 'error');
+        });
+        return;
+      }
+      /* 'playlist' (a zip with a playlist inside is unpacked by the TV). */
+      setStatus(status, t('detectedPlaylist'));
+      submitPlaylistForm();
+    }).catch(function (error) {
+      setStatus(status, error.message || t('readFileErrDot'), 'error');
+    });
+  }
+
+  langToggle.addEventListener('click', function () {
+    currentLang = currentLang === 'ru' ? 'en' : 'ru';
+    try {
+      window.localStorage.setItem('sp_phone_lang', currentLang);
+    } catch (ignore) {}
+    applyTranslations();
+  });
 
   tabPlaylists.addEventListener('click', function () { setTab('playlists'); });
   tabModules.addEventListener('click', function () { setTab('modules'); });
@@ -598,18 +1124,29 @@
   document.getElementById('modules-refresh').addEventListener('click', loadModules);
   moduleUpload.addEventListener('click', uploadModule);
   backupImport.addEventListener('click', importBackup);
+  playlistFile.addEventListener('change', function () {
+    handlePickedFile(playlistFile.files && playlistFile.files[0]);
+  });
   cancelEdit.addEventListener('click', resetForm);
   type.addEventListener('change', toggleXtream);
 
-  form.addEventListener('submit', function (event) {
-    event.preventDefault();
+  /* Shared by the submit button and the universal file picker. */
+  function submitPlaylistForm() {
+    if (button.disabled) return;
+    var file = playlistFile.files && playlistFile.files[0];
     var url = document.getElementById('url').value.trim();
-    if (!url) {
-      setStatus(status, 'Укажите ссылку на плейлист.', 'error');
-      return;
+    if (!file) {
+      if (!url) {
+        setStatus(status, t('needUrlOrFile'), 'error');
+        return;
+      }
+      if (!/^(https?:\/\/|magnet:\?|torrent:|torrserve:)/i.test(url)) {
+        setStatus(status, t('badUrlScheme'), 'error');
+        return;
+      }
     }
-    if (!/^(https?:\/\/|magnet:\?|torrent:|torrserve:)/i.test(url)) {
-      setStatus(status, 'Ссылка должна начинаться с http://, https://, magnet: или torrserve:', 'error');
+    if (file && file.size > 16 * 1024 * 1024) {
+      setStatus(status, t('fileTooLarge'), 'error');
       return;
     }
     var source = {
@@ -621,38 +1158,66 @@
       password: document.getElementById('password').value
     };
     button.disabled = true;
-    setStatus(status, editing ? 'Сохраняем изменения…' : 'Отправляем на телевизор…');
-    var request = editing
-      ? api('/api/action', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'update', source: Object.assign({ id: editing }, source) })
-        })
-      : api('/api/submit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(source)
-        });
-    request.then(function () {
-      button.disabled = false;
-      if (editing) {
-        resetForm();
-        setTab('playlists');
-        setStatus(listStatus, 'Изменения отправлены на телевизор.', 'ok');
-        setTimeout(loadSources, 900);
-      } else {
-        setStatus(status, 'Ссылка отправлена на телевизор. Плейлист появится в списке.', 'ok');
-        form.reset();
-        toggleXtream();
-        setStatus(listStatus, 'Ссылка отправлена на телевизор.', 'ok');
-        setTimeout(loadSources, 900);
-      }
-    }).catch(function (error) {
-      button.disabled = false;
-      setStatus(status, error.message || 'Не удалось отправить. Проверьте Wi-Fi и попробуйте ещё раз.', 'error');
-    });
+
+    function send() {
+      setStatus(status, t(editing ? 'savingChanges' : 'sendingCommand'));
+      var request = editing
+        ? api('/api/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'update', source: Object.assign({ id: editing }, source) })
+          })
+        : api('/api/submit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(source)
+          });
+      request.then(function () {
+        button.disabled = false;
+        if (editing) {
+          resetForm();
+          setTab('playlists');
+          setStatus(listStatus, t('changesSent'), 'ok');
+          setTimeout(loadSources, 900);
+        } else {
+          setStatus(status, t(file ? 'fileSentList' : 'linkSentList'), 'ok');
+          form.reset();
+          toggleXtream();
+          setStatus(listStatus, t(file ? 'fileSentShort' : 'linkSentShort'), 'ok');
+          setTimeout(loadSources, 900);
+        }
+      }).catch(function (error) {
+        button.disabled = false;
+        setStatus(status, error.message || t('sendErrWifi'), 'error');
+      });
+    }
+
+    if (file) {
+      setStatus(status, t('uploadingFile'));
+      uploadPlaylistFile(file).then(function (upload) {
+        source.url = upload.url;
+        /* The playlist names itself inside the file: fill an empty
+         * "Name" with it, a manual name always wins. */
+        if (upload.name && !source.name) {
+          document.getElementById('name').value = upload.name;
+          source.name = upload.name;
+        }
+        send();
+      }).catch(function (error) {
+        button.disabled = false;
+        setStatus(status, error.message || t('uploadFileErr'), 'error');
+      });
+      return;
+    }
+    send();
+  }
+
+  form.addEventListener('submit', function (event) {
+    event.preventDefault();
+    submitPlaylistForm();
   });
 
+  applyTranslations();
   loadSources();
   setInterval(function () {
     if (document.hidden) return;

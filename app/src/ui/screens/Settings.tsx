@@ -2,9 +2,6 @@ import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import {
   Activity,
-  Fingerprint,
-  Link2,
-  UserRound,
   Clock,
   Database,
   FileText,
@@ -30,8 +27,7 @@ import {
 import type { Accent, PlayerEngine, Settings } from '../../core/settings';
 import { resetSettings, settings, updateSettings } from '../../core/settings';
 import { setDiagLog } from '../../core/phone-service';
-import { detectDeviceIdentity } from '../../core/identity';
-import { t } from '../../core/i18n';
+import { SUPPORTED_LANGUAGES, t } from '../../core/i18n';
 import { navigate } from '../../core/router';
 import { clearAllCache, clearPlaylistsCache } from '../../data/cache';
 import { clearPortalCache } from '../../data/portal-service';
@@ -41,7 +37,8 @@ import { forgetAllRuntimes, refreshAllPlaylists, runtimes, splitEpgUrls } from '
 import { sources } from '../../store/sources';
 import { openDialog, toast } from '../../store/ui';
 import { ListRow, ScreenHeader, type IconComponent } from '../components/common';
-import { openFeedbackDialog } from '../components/Dialogs';
+import { openFeedbackDialog, openUpdateDialog } from '../components/Dialogs';
+import { availableUpdate, checkForUpdates, updateChecking } from '../../core/updates';
 import { BackupPanel } from '../components/BackupPanel';
 
 type Category = 'general' | 'playback' | 'interface' | 'data' | 'about';
@@ -228,55 +225,13 @@ export function SettingsScreen(): JSX.Element {
     return urls.length === 1 ? urls[0] : `${host(urls[0])} +${urls.length - 1}`;
   };
 
-  const askMac = (): void => {
-    openDialog({
-      kind: 'input',
-      title: t('settings.deviceMac'),
-      value: current.deviceMac,
-      language: 'en',
-      placeholder: 'AA:BB:CC:DD:EE:FF',
-      onApply: (value) => set({ deviceMac: value }),
-    });
-  };
-
-  const askUserAgent = (): void => {
-    openDialog({
-      kind: 'input',
-      title: t('settings.userAgent'),
-      value: current.userAgent || navigator.userAgent,
-      language: 'en',
-      onApply: (value) => set({ userAgent: value === navigator.userAgent ? '' : value }),
-    });
-  };
-
-  const askProxy = (): void => {
-    openDialog({
-      kind: 'input',
-      title: t('settings.proxy'),
-      value: current.proxyTemplate,
-      language: 'en',
-      placeholder: 'http://example.com/proxy.php?url={url}',
-      onApply: (value) => set({ proxyTemplate: value }),
-    });
-  };
-
-  const detectDevice = async (): Promise<void> => {
-    const detected = await detectDeviceIdentity();
-    if (detected.mac || detected.id) {
-      set({ deviceMac: current.deviceMac || detected.mac || '', deviceId: current.deviceId || detected.id || '' });
-      toast(t('settings.detectDone'), 'success');
-    } else {
-      toast(t('settings.detectNone'), 'info');
-    }
-  };
-
   const licenses = (): void => {
     openDialog({
       kind: 'info',
       title: t('settings.licenses'),
       text:
         'Preact — MIT\n@preact/signals — MIT\nhls.js — Apache-2.0\nLucide icons — ISC\nqrcode-generator — MIT\n\n' +
-        `sergPlayer ${__APP_VERSION__} — проигрыватель плейлистов, каталогов и EPG. Плагины, движки и парсеры подключаются отдельно.`,
+        t('settings.licensesDescApp', { version: __APP_VERSION__ }),
     });
   };
 
@@ -305,12 +260,17 @@ export function SettingsScreen(): JSX.Element {
               icon={Languages}
               title={t('settings.language')}
               subtitle={t('settings.languageDesc')}
-              value={current.language === 'ru' ? 'Русский' : 'English'}
+              value={
+                SUPPORTED_LANGUAGES.find((entry) => entry.id === current.language)?.nativeName ??
+                SUPPORTED_LANGUAGES[0].nativeName
+              }
               onClick={() =>
-                selectValue(t('settings.language'), [
-                  { value: 'ru', label: 'Русский' },
-                  { value: 'en', label: 'English' },
-                ], current.language, (value) => set({ language: value as Settings['language'] }))
+                selectValue(
+                  t('settings.language'),
+                  SUPPORTED_LANGUAGES.map((entry) => ({ value: entry.id, label: entry.nativeName })),
+                  current.language,
+                  (value) => set({ language: value as Settings['language'] }),
+                )
               }
               chevron
             />
@@ -357,7 +317,15 @@ export function SettingsScreen(): JSX.Element {
               icon={Play}
               title={t('settings.engine')}
               subtitle={t('settings.engineDesc')}
-              value={t(`settings.engine${current.playerEngine === 'auto' ? 'Auto' : current.playerEngine === 'native' ? 'Native' : 'Hls'}`)}
+              value={t(
+                current.playerEngine === 'auto'
+                  ? 'settings.engineAuto'
+                  : current.playerEngine === 'native'
+                    ? 'settings.engineNative'
+                    : current.playerEngine === 'mse'
+                      ? 'settings.engineMse'
+                      : 'settings.engineHls',
+              )}
               onClick={() =>
                 selectValue(
                   t('settings.engine'),
@@ -365,6 +333,7 @@ export function SettingsScreen(): JSX.Element {
                     { value: 'auto', label: t('settings.engineAuto') },
                     { value: 'native', label: t('settings.engineNative') },
                     { value: 'hlsjs', label: t('settings.engineHls') },
+                    { value: 'mse', label: t('settings.engineMse') },
                   ],
                   current.playerEngine,
                   (value) => set({ playerEngine: value as PlayerEngine }),
@@ -563,41 +532,6 @@ export function SettingsScreen(): JSX.Element {
 
         {category === 'data' ? (
           <div class="list">
-            <div class="settings-group-title">{t('settings.network')}</div>
-            <ListRow
-              icon={Fingerprint}
-              title={t('settings.sendIdentity')}
-              subtitle={t('settings.sendIdentityDesc')}
-              value={current.sendIdentity ? t('common.on') : t('common.off')}
-              onClick={() => toggleValue(t('settings.sendIdentity'), current.sendIdentity, (value) => set({ sendIdentity: value }))}
-              chevron
-            />
-            <ListRow
-              icon={Fingerprint}
-              title={t('settings.deviceMac')}
-              subtitle={t('settings.deviceMacDesc')}
-              value={current.deviceMac || '—'}
-              onClick={askMac}
-              chevron
-            />
-            <ListRow
-              icon={UserRound}
-              title={t('settings.userAgent')}
-              subtitle={t('settings.userAgentDesc')}
-              value={current.userAgent ? `${current.userAgent.slice(0, 26)}…` : t('common.auto')}
-              onClick={askUserAgent}
-              chevron
-            />
-            <ListRow
-              icon={Link2}
-              title={t('settings.proxy')}
-              subtitle={t('settings.proxyDesc')}
-              value={current.proxyTemplate || '—'}
-              onClick={askProxy}
-              chevron
-            />
-            <ListRow icon={Fingerprint} title={t('settings.detectDevice')} subtitle={t('settings.detectDeviceDesc')} onClick={() => void detectDevice()} chevron />
-
             <div class="settings-group-title">{t('settings.epgSection')}</div>
             <ListRow
               icon={FileText}
@@ -645,6 +579,32 @@ export function SettingsScreen(): JSX.Element {
                   text: `sergPlayer ${__APP_VERSION__}`,
                 })
               }
+              chevron
+            />
+            <ListRow
+              icon={RefreshCw}
+              title={t('settings.checkUpdate')}
+              subtitle={
+                updateChecking.value
+                  ? t('settings.checkingUpdate')
+                  : availableUpdate.value?.hasUpdate
+                    ? t('update.availableToast', { version: availableUpdate.value.version })
+                    : t('settings.checkUpdateDesc')
+              }
+              value={availableUpdate.value?.hasUpdate ? `→ ${availableUpdate.value.version}` : __APP_VERSION__}
+              onClick={() => {
+                void checkForUpdates({ force: true }).then((info) => {
+                  if (!info) {
+                    toast(t('settings.updateCheckFailed'), 'error');
+                    return;
+                  }
+                  if (info.hasUpdate) {
+                    openUpdateDialog(info);
+                  } else {
+                    toast(t('settings.upToDate', { version: __APP_VERSION__ }), 'success');
+                  }
+                });
+              }}
               chevron
             />
             <ListRow icon={Activity} title={t('settings.diagnostics')} subtitle={t('settings.diagnosticsDesc')} onClick={() => navigate({ name: 'diagnostics' })} chevron />

@@ -309,4 +309,19 @@ describe('rutor parser module', () => {
     );
     expect(withPageParam('rutor://browse/1/1?q=old', 'q', '')).toBe('rutor://browse/1/1');
   });
+
+  it('does not hang when a .torrent download returns an HTML error page', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://rutor.info/torrent/1116188') return htmlResponse(TORRENT_HTML);
+        if (url === 'https://d.rutor.info/download/1116188') return htmlResponse('<html><body>403 Forbidden</body></html>');
+        throw new Error(`unexpected fetch ${url}`);
+      }),
+    );
+    const page = await loadPage('rutor://torrent/1116188');
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]).toMatchObject({ name: 'Смотреть', directPlay: false });
+  });
 });

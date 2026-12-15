@@ -5,8 +5,116 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
     <meta name="referrer" content="never" />
     <title>sergPlayer</title>
+    <link rel="icon" type="image/png" href="./app-icon-film.png" />
+    <link rel="stylesheet" href="preloader/cat-preloader.css" />
+    <script>
+      /* Boot diagnostics: a script error before the UI renders would leave a black
+         screen on old TVs; show the message instead. Removed once the app mounts. */
+      (function () {
+        function show(msg) {
+          try {
+            var app = document.getElementById('app');
+            if (!app || app.childNodes.length) return;
+            var ov = document.getElementById('serg-boot');
+            if (ov) ov.remove();
+            var box = document.createElement('pre');
+            box.id = 'boot-error';
+            box.style.cssText = 'margin:0;padding:48px;color:#fff;background:#111;font:22px/1.4 monospace;white-space:pre-wrap;word-break:break-word;min-height:100vh;box-sizing:border-box;';
+            box.textContent = 'sergPlayer boot error\n\n' + msg + '\n\n' + navigator.userAgent;
+            app.appendChild(box);
+          } catch (e) {}
+        }
+        window.addEventListener('error', function (e) {
+          show((e && e.message ? e.message : 'error') + (e && e.filename ? '\n' + e.filename + ':' + e.lineno + ':' + e.colno : ''));
+        });
+        window.addEventListener('unhandledrejection', function (e) {
+          var r = e && e.reason;
+          show('Unhandled rejection: ' + (r && (r.stack || r.message) ? (r.stack || r.message) : String(r)));
+        });
+      })();
+    </script>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('asp4.settings.v1');
+          var lang = 'ru';
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && parsed.language === 'en') lang = 'en';
+          }
+          document.documentElement.lang = lang;
+          if (lang === 'en') {
+            document.addEventListener('DOMContentLoaded', function () {
+              var msg = document.getElementById('serg-boot-msg');
+              if (msg) msg.textContent = 'LOADING';
+            });
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
+    <!-- Бут-прелоадер sergPlayer: домашний кинотеатр с котом (чистый HTML/SVG+CSS, мгновенный рендер на webOS) -->
+    <div id="serg-boot" class="cat-preloader">
+      <div class="sp-cinema-scene">
+        <div class="sp-tv-glow"></div>
+        <!-- Smart-TV экран с кинолентой и кнопкой Play -->
+        <div class="sp-tv-frame">
+          <div class="sp-tv-screen">
+            <div class="sp-filmstrip top"></div>
+            <div class="sp-screen-beam"></div>
+            <div class="sp-play-badge">
+              <span class="sp-play-tri"></span>
+            </div>
+            <div class="sp-filmstrip bottom"></div>
+          </div>
+          <div class="sp-tv-led"></div>
+        </div>
+        <div class="sp-tv-stand"></div>
+
+        <!-- Кот-киноман с пультом ДУ и попкорном -->
+        <div class="sp-couch-row">
+          <div class="sp-popcorn" aria-hidden="true">
+            <div class="sp-popcorn-puffs">
+              <span class="p1"></span><span class="p2"></span><span class="p3"></span><span class="p4"></span>
+            </div>
+            <div class="sp-popcorn-cup"></div>
+          </div>
+
+          <div class="sp-cat-wrap" aria-hidden="true">
+            <div class="sp-cat-tail"></div>
+            <div class="sp-cat-body">
+              <div class="sp-cat-chest"></div>
+            </div>
+            <div class="sp-cat-head">
+              <span class="sp-cat-ear left"></span>
+              <span class="sp-cat-ear right"></span>
+              <span class="sp-cat-eye left"><span class="sp-cat-pupil"></span></span>
+              <span class="sp-cat-eye right"><span class="sp-cat-pupil"></span></span>
+              <span class="sp-cat-nose"></span>
+              <span class="sp-cat-whiskers left"></span>
+              <span class="sp-cat-whiskers right"></span>
+            </div>
+            <div class="sp-cat-paw">
+              <div class="sp-remote">
+                <span class="sp-remote-ir"></span>
+                <span class="sp-remote-btn r1"></span>
+                <span class="sp-remote-btn r2"></span>
+                <span class="sp-remote-btn r3"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sp-boot-brand">
+        <span class="sp-brand-serg">serg</span><span class="sp-brand-player">Player</span>
+      </div>
+      <div class="sp-boot-status">
+        <span id="serg-boot-msg">ИДЁТ ЗАГРУЗКА</span>
+      </div>
+      <div class="cat-preloader-bar"><div class="cat-preloader-fill"></div></div>
+    </div>
     <div id="app"></div>
     <script type="module" src="./src/main.tsx"></script>
   </body>

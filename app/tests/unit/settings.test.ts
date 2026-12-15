@@ -1,12 +1,14 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_EPG_URL,
   DEFAULT_SETTINGS,
+  flushSettingsWrite,
   loadSettings,
   resetSettings,
   saveSettings,
   settings,
   updateSettings,
+  updateSettingsDebounced,
 } from '../../src/core/settings';
 
 describe('settings store', () => {
@@ -95,8 +97,33 @@ describe('settings store', () => {
     ]);
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('recovers from broken JSON', () => {
     localStorage.setItem('asp4.settings.v1', '{broken');
     expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('coalesces rapid debounced updates into a single localStorage write', () => {
+    vi.useFakeTimers();
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+    updateSettingsDebounced({ catalogFontScale: 110 }, 400);
+    updateSettingsDebounced({ catalogFontScale: 120 }, 400);
+    updateSettingsDebounced({ catalogFontScale: 130 }, 400);
+
+    expect(settings.value.catalogFontScale).toBe(130);
+    expect(setItemSpy).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(400);
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(localStorage.getItem('asp4.settings.v1') || '{}').catalogFontScale).toBe(130);
+
+    updateSettingsDebounced({ tileScale: 90 }, 400);
+    flushSettingsWrite();
+    expect(setItemSpy).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(localStorage.getItem('asp4.settings.v1') || '{}').tileScale).toBe(90);
+    setItemSpy.mockRestore();
   });
 });

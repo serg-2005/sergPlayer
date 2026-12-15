@@ -3,14 +3,18 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Search, SearchX, Smartphone, X } from 'lucide-preact';
 import type { SearchHit } from '../../data/search-service';
 import { mergeSearchHits, searchLocal, searchProviders } from '../../data/search-service';
-import { openDialog } from '../../store/ui';
+import { openDialog, toast } from '../../store/ui';
+import { beginBusy, endBusy } from '../../store/busy';
 import { openPhoneSearchDialog } from '../components/Dialogs';
 import { clearSearchHistory, forgetSearch, phoneSearchRequest, rememberSearch, searchHistory } from '../../store/search';
+import { favoriteItemIdSet, favoriteKey, favoriteNameKey, favoriteNameSet, favoriteSet, toggleFavorite } from '../../store/favorites';
 import { getSource } from '../../store/sources';
 import { engineForSource, findEngine } from '../../modules/registry';
+import { focusedElement } from '../../core/focus';
+import { pushKeyHandler } from '../../core/input';
 import { navigate } from '../../core/router';
 import { lang, localizeText, t } from '../../core/i18n';
-import { settings, updateSettings } from '../../core/settings';
+import { settings, updateSettingsDebounced } from '../../core/settings';
 import { EmptyState, ListRow, ScreenHeader, Spinner } from '../components/common';
 import { playSingle } from '../navigation';
 
@@ -24,17 +28,21 @@ function engineLabel(hit: SearchHit): string {
   return localizeText(engine?.meta?.label, lang.value, engine?.id || source.type);
 }
 
-export function SearchScreen(): JSX.Element {
+export function SearchScreen({ initialQuery }: { initialQuery?: string } = {}): JSX.Element {
+  const favSet = favoriteSet.value;
+  const favNameSet = favoriteNameSet.value;
+  const favIdSet = favoriteItemIdSet.value;
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [providerLoading, setProviderLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const requestRef = useRef(0);
+  const lastInitialQueryRef = useRef('');
   // Same font knob as the catalogs: only the result rows follow it.
   const fontScale = settings.value.catalogFontScale;
   const stepFont = (delta: number): void =>
-    updateSettings({ catalogFontScale: Math.min(175, Math.max(75, fontScale + delta)) });
+    updateSettingsDebounced({ catalogFontScale: Math.min(175, Math.max(75, fontScale + delta)) });
 
   const run = (value: string): void => {
     const trimmed = value.trim();
@@ -51,8 +59,10 @@ export function SearchScreen(): JSX.Element {
     setHits([]);
     setLoading(true);
     setProviderLoading(false);
+    const busyTok = beginBusy();
     void searchLocal(trimmed)
       .then((local) => {
+        endBusy(busyTok);
         if (request !== requestRef.current) return;
         setHits(local);
         setLoading(false);
@@ -68,6 +78,7 @@ export function SearchScreen(): JSX.Element {
           });
       })
       .catch(() => {
+        endBusy(busyTok);
         if (request === requestRef.current) {
           setLoading(false);
           setProviderLoading(false);
@@ -76,12 +87,42 @@ export function SearchScreen(): JSX.Element {
   };
 
   useEffect(() => {
+    const q = String(initialQuery || '').trim();
+    if (!q || q === lastInitialQueryRef.current) return;
+    lastInitialQueryRef.current = q;
+    run(q);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialQuery]);
+
+  useEffect(() => {
     const pending = phoneSearchRequest.value;
     if (!pending) return;
     phoneSearchRequest.value = null;
     run(pending.query);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phoneSearchRequest.value]);
+
+  useEffect(() => {
+    const remove = pushKeyHandler((command) => {
+      if (command !== 'long-ok') return false;
+      const focused = focusedElement();
+      const id = focused?.closest<HTMLElement>('[data-item-id]')?.getAttribute('data-item-id') || '';
+      const sep = id.indexOf('|');
+      if (sep <= 0) return false;
+      const sourceId = id.slice(0, sep);
+      const itemId = id.slice(sep + 1);
+      const hit = hits.find((entry) => entry.sourceId === sourceId && entry.item.id === itemId);
+      if (!hit || hit.item.searchOn) return false;
+      const added = toggleFavorite(hit.sourceId, hit.item.id, {
+        item: hit.item,
+        source: getSource(hit.sourceId),
+        sourceName: hit.sourceName,
+      });
+      toast(added ? t('toast.favAdded') : t('toast.favRemoved'), added ? 'success' : 'info', 1800);
+      return true;
+    });
+    return remove;
+  }, [hits]);
 
   const ask = (): void => {
     openDialog({
@@ -219,6 +260,12 @@ export function SearchScreen(): JSX.Element {
               dataId={`${hit.sourceId}|${hit.item.id}`}
               title={hit.item.name}
               subtitle={[...new Set([hit.sourceName, hit.provider, hit.item.group].filter(Boolean))].join(' · ')}
+              favorite={
+                favSet.has(favoriteKey(hit.sourceId, hit.item.id)) ||
+                (hit.item.kind !== 'live' &&
+                  (favIdSet.has(hit.item.id) || favNameSet.has(favoriteNameKey(hit.item.name))))
+              }
+              longPressOk={!hit.item.searchOn}
               value={engineLabel(hit)}
               chevron
               onClick={() => open(hit)}

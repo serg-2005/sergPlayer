@@ -1,8 +1,22 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { fileURLToPath } from 'node:url';
+
+function webosClassicScriptPlugin(): Plugin {
+  return {
+    name: 'webos-classic-script',
+    apply: 'build',
+    transformIndexHtml(html) {
+      return html
+        .replace(/\s+type="module"/g, '')
+        .replace(/\s+crossorigin(?:="[^"]*")?/g, '')
+        .replace(/<script\s+src="(\.\/assets\/[^"]+)"/g, '<script defer src="$1"');
+    },
+  };
+}
 
 export default defineConfig({
   base: './',
+  plugins: [webosClassicScriptPlugin()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
@@ -15,12 +29,18 @@ export default defineConfig({
   build: {
     outDir: '../MyTVApp',
     emptyOutDir: true,
-    target: 'es2017',
+    target: 'chrome68',
     cssTarget: 'chrome61',
     minify: 'esbuild',
     sourcemap: false,
     assetsInlineLimit: 4096,
     chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      output: {
+        format: 'iife',
+        inlineDynamicImports: true,
+      },
+    },
   },
   server: {
     host: '127.0.0.1',

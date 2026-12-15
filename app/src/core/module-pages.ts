@@ -10,7 +10,12 @@
 import { signal } from '@preact/signals';
 import type { PortalPage } from '../data/portal-service';
 import type { MediaItem } from '../data/models';
+import { peekPendingPlaybackIntent } from '../media/player-state';
+import { rememberCardOrigin } from '../ui/screens/portal-memory';
+import { lang, t } from './i18n';
 import { navigate } from './router';
+
+const GENERIC_MODULE_PAGE_TITLE_RE = /^(torrent|торрент|смотреть|watch|file|файл|stream|поток|video|видео)$/i;
 
 export interface ModuleListItem {
   name: string;
@@ -22,15 +27,6 @@ export interface ModuleListItem {
 export const MODULE_ITEMS_SOURCE = 'module-items';
 
 const pages = signal<Record<string, PortalPage>>({});
-
-/** Ordering choices offered for module lists (files inside a torrent).
- * Two values only, flipped by the toolbar's A↕Z icon button. */
-const MODULE_SORTS = [
-  { value: 'name', label: 'По алфавиту (А→Я)' },
-  { value: 'nameDesc', label: 'По алфавиту (Я→А)' },
-];
-
-const nameCollator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
 
 /**
  * The page a module registered for this URL, with the requested ordering
@@ -44,10 +40,15 @@ export function resolveModulePage(url: string): PortalPage | undefined {
   const match = /[?&]sort=([^&#]*)/.exec(url);
   const requested = match ? decodeURIComponent(match[1]) : page.sort || 'name';
   const sort = requested === 'nameDesc' ? 'nameDesc' : 'name';
+  const collator = new Intl.Collator(lang.value, { numeric: true, sensitivity: 'base' });
+  const sorts = [
+    { value: 'name', label: t('portal.sortAz') },
+    { value: 'nameDesc', label: t('portal.sortZa') },
+  ];
   let items = page.items;
-  if (sort === 'nameDesc') items = [...items].sort((a, b) => nameCollator.compare(b.name, a.name));
-  else items = [...items].sort((a, b) => nameCollator.compare(a.name, b.name));
-  return { ...page, url, items, sorts: MODULE_SORTS, sort, sortParam: 'sort', sortToggle: true };
+  if (sort === 'nameDesc') items = [...items].sort((a, b) => collator.compare(b.name, a.name));
+  else items = [...items].sort((a, b) => collator.compare(a.name, b.name));
+  return { ...page, url, items, sorts, sort, sortParam: 'sort', sortToggle: true };
 }
 
 /** The page a module registered for this URL (unsorted). */
@@ -63,18 +64,49 @@ export function openModuleItems(
   options: { sourceId?: string } = {},
 ): void {
   const url = `module-items://${moduleId}/${Date.now()}`;
+  const intent = peekPendingPlaybackIntent();
+  const rawTitle = String(title || '').trim();
+  const intentTitle = intent?.list?.seriesTitle || intent?.list?.pageTitle || intent?.name;
+  const resolvedTitle =
+    (!rawTitle || GENERIC_MODULE_PAGE_TITLE_RE.test(rawTitle)) && intentTitle && !GENERIC_MODULE_PAGE_TITLE_RE.test(intentTitle.trim())
+      ? intentTitle.trim()
+      : (rawTitle || intentTitle || moduleId);
+  const poster = intent?.list?.poster || intent?.logo;
+  if (poster || intent?.list?.cardId || resolvedTitle) {
+    rememberCardOrigin(url, {
+      cardId: intent?.list?.cardId,
+      kpId: intent?.list?.kpId,
+      seriesTitle: resolvedTitle,
+      poster,
+      totalEpisodes: Math.max(items.length, intent?.list?.totalEpisodes || 0) || undefined,
+    });
+  }
   const list: MediaItem[] = items.map((entry, index) => ({
     id: `${moduleId}:file:${index}`,
     name: entry.name,
     url: entry.url,
     kind: 'movie',
-    group: title,
+    group: resolvedTitle,
     description: entry.description,
-    logo: entry.logo,
+    logo: entry.logo || poster,
   }));
-  pages.value = {
-    ...pages.value,
-    [url]: { url, title, items: list, groups: [title], warnings: [], fetchedAt: Date.now(), forceList: true },
+  const current = pages.value;
+  const keys = Object.keys(current);
+  const next: Record<string, PortalPage> = {};
+  const keepFrom = Math.max(0, keys.length - 15);
+  for (let i = keepFrom; i < keys.length; i++) {
+    next[keys[i]] = current[keys[i]];
+  }
+  next[url] = {
+    url,
+    title: resolvedTitle,
+    items: list,
+    groups: [resolvedTitle],
+    warnings: [],
+    fetchedAt: Date.now(),
+    forceList: true,
+    ...(poster ? { logo: poster } : {}),
   };
-  navigate({ name: 'portal', sourceId: options.sourceId || MODULE_ITEMS_SOURCE, url, title });
+  pages.value = next;
+  navigate({ name: 'portal', sourceId: options.sourceId || MODULE_ITEMS_SOURCE, url, title: resolvedTitle });
 }

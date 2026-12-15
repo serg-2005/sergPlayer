@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { strToU8, zipSync } from 'fflate';
 import { DEFAULT_SETTINGS, saveSettings } from '../../src/core/settings';
 import { describeFetchError, fetchText, FetchError } from '../../src/data/fetch';
 
 beforeEach(() => {
   localStorage.clear();
-  saveSettings({ ...DEFAULT_SETTINGS, sendIdentity: false });
+  saveSettings({ ...DEFAULT_SETTINGS });
 });
 
 function textResponse(
@@ -37,8 +38,18 @@ function bytesResponse(bytes: number[], headers: Record<string, string> = {}): R
   } as unknown as Response;
 }
 
-function streamResponse(chunks: string[], headers: Record<string, string> = {}): { response: Response; cancelled: () => boolean } {
-  const bytes = chunks.map((chunk) => new TextEncoder().encode(chunk));
+function zipResponse(files: Record<string, string>): Response {
+  const entries: Record<string, Uint8Array> = {};
+  for (const [name, text] of Object.entries(files)) {
+    // Copy into this realm's Uint8Array: fflate's instanceof check rejects
+    // foreign-realm views under jsdom.
+    entries[name] = new Uint8Array(strToU8(text));
+  }
+  const zip = zipSync(entries);
+  return bytesResponse(Array.from(zip), { 'content-type': 'application/zip' });
+}
+
+function streamResponse(chunks: string[], headers: Record<string, string> = {}): { response: Response; cancelled: () => boolean } {  const bytes = chunks.map((chunk) => new TextEncoder().encode(chunk));
   let index = 0;
   let cancelled = false;
   const response = {
@@ -66,25 +77,6 @@ afterEach(() => {
 });
 
 describe('fetchText', () => {
-  it('serves bundled demo fixtures for the current origin without hitting the network', async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-
-    const demoUrl = new URL('demo/demo.m3u', window.location.href).href;
-    const text = await fetchText(demoUrl);
-    expect(text).toContain('#EXTM3U');
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('does not substitute fixtures for demo paths on a foreign origin', async () => {
-    const fetchMock = vi.fn(async () => textResponse('#EXTM3U\nremote'));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const text = await fetchText('http://other.example/demo/demo.m3u');
-    expect(text).toBe('#EXTM3U\nremote');
-    expect(fetchMock).toHaveBeenCalledWith('http://other.example/demo/demo.m3u', expect.anything());
-  });
-
   it('reads a plain text response and forwards request options', async () => {
     const fetchMock = vi.fn(async () => textResponse('#EXTM3U\n'));
     vi.stubGlobal('fetch', fetchMock);
@@ -110,6 +102,30 @@ describe('fetchText', () => {
     vi.stubGlobal('fetch', vi.fn(async () => response));
 
     await expect(fetchText('http://host/list.m3u')).resolves.toBe('Привет, мир');
+  });
+
+  it('extracts the first playlist file from a zipped body', async () => {
+    const m3u = '#EXTM3U\n#EXTINF:-1 group-title="G",One\nhttp://host/one.m3u8';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => zipResponse({ 'readme.md': 'not a playlist', 'list.m3u': m3u })),
+    );
+
+    await expect(fetchText('http://host/upload.zip')).resolves.toBe(m3u);
+  });
+
+  it('rejects a zip without a playlist file with a clear error', async () => {
+    const response = zipResponse({ 'cover.png': 'binary' });
+    vi.stubGlobal('fetch', vi.fn(async () => response));
+
+    await expect(fetchText('http://host/upload.zip')).rejects.toThrow(/нет файла плейлиста/);
+  });
+
+  it('does not mistake a module archive for a playlist', async () => {
+    const response = zipResponse({ 'manifest.json': '{"schema":1,"kind":"parser"}', 'main.js': 'code' });
+    vi.stubGlobal('fetch', vi.fn(async () => response));
+
+    await expect(fetchText('http://host/module.zip')).rejects.toThrow(/нет файла плейлиста/);
   });
 
   it('decodes a legacy charset announced in content-type', async () => {

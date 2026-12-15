@@ -5,6 +5,7 @@ import { uid } from '../core/utils';
 import { deletePlaylistCache } from '../data/cache';
 import { emitModuleEvent } from '../modules/events';
 import { pruneFavoritesForSource } from './favorites';
+import { t } from '../core/i18n';
 import { settings, updateSettings } from '../core/settings';
 
 const SOURCES_KEY = 'asp4.sources.v1';
@@ -91,41 +92,19 @@ export function reloadSources(): void {
   sources.value = load();
 }
 
-const DEMO_SOURCE_ID = 'demo-m3u';
-const DEMO_PORTAL_ID = 'demo-fxml';
-
-export function demoSourceConfigs(): SourceConfig[] {
-  return [
-    {
-      id: DEMO_SOURCE_ID,
-      name: 'Демо: тестовое ТВ',
-      type: 'm3u',
-      url: 'demo/demo.m3u',
-      epgUrl: 'demo/demo.xmltv',
-      createdAt: Date.now(),
-      demo: true,
-    },
-    {
-      id: DEMO_PORTAL_ID,
-      name: 'Демо: каталог FXML',
-      type: 'fxml',
-      url: 'demo/demo.fxml',
-      createdAt: Date.now(),
-      demo: true,
-    },
-  ];
-}
-
 const DEFAULTS_KEY = 'asp4.defaults.v1';
 /** Developer-only test playlist. The URL comes from the build environment, so
  *  the store package never carries it (see .env.production / .env.store). */
-const TEST_SOURCE_URL = String(import.meta.env.VITE_TEST_SOURCE || '').trim();
+function testSourceUrl(): string {
+  return String(import.meta.env.VITE_TEST_SOURCE || '').trim();
+}
 
 export function addTestSource(): SourceConfig | null {
-  if (!TEST_SOURCE_URL) return null;
-  const existing = sources.value.find((source) => source.url === TEST_SOURCE_URL);
+  const url = testSourceUrl();
+  if (!url) return null;
+  const existing = sources.value.find((source) => source.url === url);
   if (existing) return existing;
-  return addSource({ name: 'Домашний плейлист', type: 'auto', url: TEST_SOURCE_URL });
+  return addSource({ name: t('sources.homePlaylist'), type: 'auto', url });
 }
 
 /** First-run test playlist requested by the owner (not added in automation). */
@@ -135,21 +114,10 @@ export function ensureDefaultSources(): void {
     localStorage.setItem(DEFAULTS_KEY, '1');
     if (navigator.webdriver || localStorage.getItem('asp4.noSeed') === '1') return;
     if (sources.value.length) return;
-    if (!addTestSource()) return;
-    logger.info('sources', 'Добавлен тестовый плейлист по умолчанию', { url: TEST_SOURCE_URL });
+    const url = testSourceUrl();
+    if (!url || !addTestSource()) return;
+    logger.info('sources', 'Добавлен тестовый плейлист по умолчанию', { url });
   } catch {
     /* storage unavailable */
   }
-}
-
-export function addDemoSources(): number {
-  const existing = new Set(sources.value.map((source) => source.id));
-  const additions = demoSourceConfigs().filter((source) => !existing.has(source.id));
-  sources.value = [...sources.value, ...additions];
-  persist();
-  logger.info('sources', `Добавлены демо-источники: ${additions.length}`);
-  for (const source of additions) {
-    emitModuleEvent('source:added', { id: source.id, name: source.name, type: source.type });
-  }
-  return additions.length;
 }

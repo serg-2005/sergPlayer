@@ -1,6 +1,13 @@
 import Hls from 'hls.js';
 import type { ErrorData } from 'hls.js';
-import type { MediaItem } from '../data/models';
+import type { ExternalSubtitle, MediaItem, PlaybackListContext } from '../data/models';
+import {
+  decodeSubtitleBytes,
+  fetchSubtitleBuffer,
+  findActiveSubtitleText,
+  parseSubtitles,
+  type SubtitleCue,
+} from './subtitles';
 import { logger } from '../core/logger';
 import { settings } from '../core/settings';
 import { isHlsUrl } from '../core/utils';
@@ -9,14 +16,56 @@ import { emitModuleEvent } from '../modules/events';
 import { providerForUrl } from '../modules/registry';
 import { startPhoneServer } from '../core/phone-service';
 import { isFavorite, toggleFavorite } from '../store/favorites';
-import { history, recordPlay, updatePosition } from '../store/history';
+import { getSource } from '../store/sources';
+import { flushHistoryPersist, history, markEntryWatched, recordPlay, updatePosition } from '../store/history';
 import { toast } from '../store/ui';
 import { t } from '../core/i18n';
 import { describeCodecs } from './codecs';
-import { MseTorrentFeeder, isTorrentStreamUrl } from './mse-torrent';
-import { initialPlayerState, patchPlayer, player, type PlayerLevel, type PlayerTrack } from './player-state';
+import { isProbeableStreamUrl, probeTorrentStream } from './codec-probe';
+import {
+  MkvSubtitleReader,
+  humanizeTrackName,
+  langDisplayName,
+  type MkvAudioTrackInfo,
+  type MkvContainerInfo,
+  type MkvSubtitleTrackInfo,
+} from './mkv-subtitles';
+import { MseTorrentFeeder, isMseStreamableUrl } from './mse-torrent';
+import {
+  initialPlayerState,
+  patchPlayer,
+  peekPendingPlaybackIntent,
+  player,
+  setPendingPlaybackIntent,
+  setPreparingCancel,
+  type PlayerLevel,
+  type PlayerTrack,
+} from './player-state';
 
 const HIDE_DELAY = 3500;
+export const PLAYBACK_RATES = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2] as const;
+/** A URL handler may spend seconds resolving a torrent; keep the pending
+ *  intent only for this long so a stale one cannot tilt an unrelated open. */
+const INTENT_TTL = 300_000;
+const GENERIC_TITLE_RE = /^(torrent|торрент|смотреть|watch|file|файл|stream|поток|video|видео)$/i;
+
+/**
+ * What the user actually chose before a module URL handler took over. A
+ * TorrServe handler rewrites the catalog item into a stream URL with a new id,
+ * so the player cannot find the history entry from the rewritten item alone.
+ */
+export interface PlaybackIntent {
+  sourceId: string;
+  itemId: string;
+  url: string;
+  name?: string;
+  group?: string;
+  logo?: string;
+  kind?: MediaItem['kind'];
+  startAt: number;
+  /** Release/file-list page the item was picked from. */
+  list?: PlaybackListContext;
+}
 
 /**
  * Some TV firmwares stub `decodingInfo()` and answer `powerEfficient: false`
@@ -64,6 +113,7 @@ export class PlayerController {
   private hideTimer: ReturnType<typeof setTimeout> | undefined;
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private watchdogEngine: 'native' | 'hlsjs' = 'native';
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private stallTimer: ReturnType<typeof setTimeout> | undefined;
   private saveTimer: ReturnType<typeof setInterval> | undefined;
   private streamInfoTimer: ReturnType<typeof setInterval> | undefined;
@@ -71,6 +121,11 @@ export class PlayerController {
   private lastSaved = 0;
   private resumeAt = 0;
   private promptingResume = false;
+  private intent: PlaybackIntent | null = null;
+  private intentAt = 0;
+  private historyIntent: { itemId: string; list?: PlaybackListContext; index: number } | null = null;
+  private favIntent: { item: MediaItem; list?: PlaybackListContext; index: number } | null = null;
+  private seriesContext: PlaybackListContext | null = null;
   private pendingSeek: number | null = null;
   private lastSeekTarget: number | null = null;
   private seekAppliedAt = 0;
@@ -85,14 +140,38 @@ export class PlayerController {
   private vfcMode: 'hw' | 'sw' | null = null;
   private vfcBusy = false;
   private vfcUnsupported = false;
+  private vfcFallbackTimer: ReturnType<typeof setTimeout> | undefined;
   private lastDecodeKey = '';
   /** CPU load/temperature poller (local phone service). */
   private sysInfoTimer: ReturnType<typeof setInterval> | undefined;
   private sysServer: { port: number; token: string; ips: string[] } | null = null;
+  private currentStreamUrl = '';
+  private codecProbed = false;
+  private codecProbeController: AbortController | null = null;
+  private mkvInfo: MkvContainerInfo | null = null;
+  private mkvSubReader: MkvSubtitleReader | null = null;
+  private subtitleEntries: Array<{
+    kind: 'hls' | 'native' | 'external' | 'mkv';
+    nativeIdx?: number;
+    external?: ExternalSubtitle;
+    mkvTrack?: MkvSubtitleTrackInfo;
+  }> = [];
+  private externalCues: SubtitleCue[] = [];
+  private subtitleAbort: AbortController | null = null;
+  private lastSubtitleText = '';
+
+  private onTrackListChanged = (): void => {
+    this.syncAllTracks();
+  };
+
+  private onCanPlay = (): void => {
+    this.syncAllTracks();
+  };
 
   attach(video: HTMLVideoElement): void {
     this.video = video;
     video.addEventListener('loadedmetadata', this.onLoadedMetadata);
+    video.addEventListener('canplay', this.onCanPlay);
     video.addEventListener('timeupdate', this.onTimeUpdate);
     video.addEventListener('playing', this.onPlaying);
     video.addEventListener('pause', this.onPause);
@@ -100,6 +179,25 @@ export class PlayerController {
     video.addEventListener('progress', this.onProgress);
     video.addEventListener('ended', this.onEnded);
     video.addEventListener('error', this.onNativeError);
+    try {
+      const tt = video.textTracks as EventTarget | undefined;
+      tt?.addEventListener?.('addtrack', this.onTrackListChanged);
+      tt?.addEventListener?.('removetrack', this.onTrackListChanged);
+      tt?.addEventListener?.('change', this.onTrackListChanged);
+    } catch {
+      /* ignore */
+    }
+    try {
+      const at = (video as HTMLVideoElement & { audioTracks?: EventTarget }).audioTracks;
+      at?.addEventListener?.('addtrack', this.onTrackListChanged);
+      at?.addEventListener?.('removetrack', this.onTrackListChanged);
+      at?.addEventListener?.('change', this.onTrackListChanged);
+    } catch {
+      /* ignore */
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+    }
     if (this.pendingOpen) {
       this.pendingOpen = false;
       void this.loadCurrent();
@@ -117,6 +215,7 @@ export class PlayerController {
     const video = this.video;
     if (video) {
       video.removeEventListener('loadedmetadata', this.onLoadedMetadata);
+      video.removeEventListener('canplay', this.onCanPlay);
       video.removeEventListener('timeupdate', this.onTimeUpdate);
       video.removeEventListener('playing', this.onPlaying);
       video.removeEventListener('pause', this.onPause);
@@ -125,15 +224,37 @@ export class PlayerController {
       video.removeEventListener('ended', this.onEnded);
       video.removeEventListener('error', this.onNativeError);
       try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
+        const tt = video.textTracks as EventTarget | undefined;
+        tt?.removeEventListener?.('addtrack', this.onTrackListChanged);
+        tt?.removeEventListener?.('removetrack', this.onTrackListChanged);
+        tt?.removeEventListener?.('change', this.onTrackListChanged);
       } catch {
         /* ignore */
       }
+      try {
+        const at = (video as HTMLVideoElement & { audioTracks?: EventTarget }).audioTracks;
+        at?.removeEventListener?.('addtrack', this.onTrackListChanged);
+        at?.removeEventListener?.('removetrack', this.onTrackListChanged);
+        at?.removeEventListener?.('change', this.onTrackListChanged);
+      } catch {
+        /* ignore */
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      }
+      const hadSrc = video.hasAttribute('src') || Boolean(video.src);
+      if (hadSrc) {
+        try {
+          video.pause();
+          video.removeAttribute('src');
+          this.scheduleVideoReset(video, this.generation);
+        } catch {
+          /* ignore */
+        }
+      }
     }
     this.video = null;
-    this.teardownEngine();
+    this.teardownEngine(true);
     // The element is gone: polling streamInfo and the save interval have
     // nothing to update, so stop them or the timers keep the controller
     // (and the UI state it patches) alive as a zombie.
@@ -141,22 +262,82 @@ export class PlayerController {
     this.stopStreamInfo();
   }
 
+  /**
+   * Remembers the user's choice for the next `open()`. Module URL handlers
+   * (torrent streams) rewrite the item and open the player themselves, so the
+   * resume position and the release/page context must travel separately.
+   */
+  setIntent(intent: PlaybackIntent): void {
+    this.intent = intent;
+    this.intentAt = Date.now();
+    setPendingPlaybackIntent(intent);
+  }
+
+  peekIntent(): PlaybackIntent | null {
+    if (!this.intent || Date.now() - this.intentAt > INTENT_TTL) return peekPendingPlaybackIntent();
+    return this.intent;
+  }
+
+  private takeIntent(sourceId: string): PlaybackIntent | undefined {
+    const intent = this.intent;
+    this.intent = null;
+    setPendingPlaybackIntent(null);
+    if (!intent || Date.now() - this.intentAt > INTENT_TTL) return undefined;
+    // Handlers normally pass the source id through; an empty one is trusted.
+    if (sourceId && intent.sourceId && sourceId !== intent.sourceId) return undefined;
+    return intent;
+  }
+
   open(queue: MediaItem[], index: number, sourceId: string, sourceName: string, startAt = 0): void {
+    setPreparingCancel(null);
     patchPlayer({ preparing: undefined });
-    const initial = queue[index];
-    if (!initial) {
+    this.seriesContext = null;
+    const intent = this.takeIntent(sourceId);
+    const initialRaw = queue[index];
+    if (!initialRaw) {
       logger.warn('player', 'Пустая очередь воспроизведения');
       return;
     }
-    let list = queue;
+    const intentPoster = intent?.list?.poster || intent?.logo;
+    const rawIntentTitle = intent?.list?.seriesTitle || intent?.list?.pageTitle || intent?.name;
+    const intentTitle = rawIntentTitle && !GENERIC_TITLE_RE.test(rawIntentTitle.trim()) ? rawIntentTitle.trim() : undefined;
+    let list = (intentPoster || intentTitle)
+      ? queue.map((entry) => {
+          const cleanGroup = entry.group && !GENERIC_TITLE_RE.test(entry.group.trim()) ? entry.group : undefined;
+          return {
+            ...entry,
+            logo: entry.logo || intentPoster,
+            group: cleanGroup || intentTitle || entry.group,
+          };
+        })
+      : queue;
     let chosen = index;
+    const initial = list[chosen];
     if (initial.kind === 'live') {
-      const live = queue.filter((item) => item.kind === 'live');
+      const live = list.filter((item) => item.kind === 'live');
       const liveIndex = live.findIndex((item) => item.id === initial.id && item.url === initial.url);
       if (live.length && liveIndex >= 0) {
         list = live;
         chosen = liveIndex;
       }
+    }
+    if (intent?.list) {
+      this.seriesContext = {
+        ...intent.list,
+        seriesTitle:
+          (intent.list.seriesTitle && !GENERIC_TITLE_RE.test(intent.list.seriesTitle.trim())
+            ? intent.list.seriesTitle
+            : intentTitle) || intent.list.seriesTitle,
+        poster: intentPoster || intent.list.poster,
+        totalEpisodes: Math.max(intent.list.totalEpisodes || 0, list.length > 1 ? list.length : 0) || undefined,
+      };
+    } else if (intent && (intentTitle || intentPoster || list.length > 1)) {
+      this.seriesContext = {
+        pageTitle: intentTitle,
+        seriesTitle: intentTitle,
+        poster: intentPoster,
+        totalEpisodes: list.length > 1 ? list.length : undefined,
+      };
     }
     this.queue = list;
     this.index = chosen;
@@ -170,8 +351,34 @@ export class PlayerController {
     this.lastSeekTarget = null;
     this.seekAppliedAt = 0;
     this.resumeAt = 0;
-    const saved = history.value.find((entry) => entry.sourceId === sourceId && entry.itemId === initial.id);
-    const offered = Math.max(startAt, saved?.position ?? 0);
+    // The catalog identity (release-file id) wins over the rewritten stream
+    // item, so a module-resolved URL still resumes the entry the user picked.
+    const historySourceId = sourceId || intent?.sourceId || '';
+    const wantedId = intent?.itemId || initial.id;
+    const saved =
+      history.value.find((entry) => entry.sourceId === historySourceId && entry.itemId === wantedId) ??
+      history.value.find((entry) => entry.sourceId === historySourceId && entry.itemId === initial.id) ??
+      history.value.find((entry) => entry.sourceId === historySourceId && entry.url === initial.url);
+    const offered = Math.max(startAt, intent?.startAt ?? 0, saved?.position ?? 0);
+    this.historyIntent = intent
+      ? { itemId: intent.itemId, list: intent.list, index: chosen }
+      : null;
+    this.favIntent = intent
+      ? {
+          index: chosen,
+          list: intent.list,
+          item: {
+            ...initial,
+            id: intent.itemId || initial.id,
+            url: intent.url || initial.url,
+            name: intent.name || initial.name,
+            group: intent.group ?? initial.group,
+            logo: intent.logo ?? initial.logo,
+            kind: intent.kind ?? initial.kind,
+          },
+        }
+      : null;
+    const favTarget = this.favoriteTargetFor(initial, chosen);
     const canResume =
       (initial.kind !== 'live' || (saved?.duration ?? 0) > 10) &&
       offered > 10 &&
@@ -198,7 +405,7 @@ export class PlayerController {
       audioCodec: undefined,
       queue: list,
       queueIndex: chosen,
-      favorite: isFavorite(sourceId, initial.id),
+      favorite: favTarget ? isFavorite(favTarget.sourceId, favTarget.item.id) : false,
       audioTracks: [],
       audioIndex: 0,
       subtitleTracks: [],
@@ -226,17 +433,25 @@ export class PlayerController {
         : null);
     if (pendingPosition != null) this.commitSeek();
     this.savePosition(true, pendingPosition ?? undefined);
+    flushHistoryPersist();
     this.historyKey = '';
+    this.intent = null;
+    this.historyIntent = null;
+    this.favIntent = null;
+    this.seriesContext = null;
     this.generation++;
     this.pendingOpen = false;
     this.promptingResume = false;
-    this.teardownEngine();
+    this.teardownEngine(true);
     this.clearTimers();
     this.stopStreamInfo();
     this.controlsPinned = false;
+    this.currentStreamUrl = '';
+    this.codecProbed = false;
     this.queue = [];
     this.index = -1;
     this.item = null;
+    this.applyPlaybackRate(1);
     patchPlayer({
       ...initialPlayerState,
       open: false,
@@ -360,6 +575,8 @@ export class PlayerController {
     this.item = null;
     this.resumeAt = 0;
     this.promptingResume = false;
+    this.historyIntent = null;
+    this.favIntent = null;
     this.index = next;
     this.attempts = 0;
     this.altIndex = 0;
@@ -400,6 +617,8 @@ export class PlayerController {
   toggleInfo(): void {
     const info = !player.value.info;
     patchPlayer({ info, channelList: false, controls: true });
+    if (info) this.startSysInfo();
+    else this.stopSysInfo();
     // Opening the panel holds the controls; closing it hands them back to the
     // auto-hide timer so the bar does not stay on screen forever.
     this.scheduleHide();
@@ -407,6 +626,7 @@ export class PlayerController {
 
   closeOverlays(): boolean {
     if (player.value.channelList || player.value.info) {
+      if (player.value.info) this.stopSysInfo();
       patchPlayer({ channelList: false, info: false });
       this.scheduleHide();
       return true;
@@ -414,9 +634,33 @@ export class PlayerController {
     return false;
   }
 
+  private favoriteTargetFor(activeItem: MediaItem | null | undefined, index: number): {
+    sourceId: string;
+    item: MediaItem;
+    list?: PlaybackListContext;
+  } | null {
+    if (!activeItem) return null;
+    const effectiveSourceId = activeItem.sourceId || this.sourceId;
+    if (this.favIntent && this.favIntent.index === index) {
+      return {
+        sourceId: effectiveSourceId,
+        item: this.favIntent.item,
+        list: this.favIntent.list,
+      };
+    }
+    return { sourceId: effectiveSourceId, item: activeItem };
+  }
+
   toggleFavorite(): void {
-    if (!this.item) return;
-    const added = toggleFavorite(this.sourceId, this.item.id);
+    const target = this.favoriteTargetFor(this.item || player.value.item, this.index);
+    if (!target) return;
+    const source = getSource(target.sourceId);
+    const added = toggleFavorite(target.sourceId, target.item.id, {
+      item: target.item,
+      source,
+      sourceName: source?.name || player.value.sourceName || '',
+      list: target.list,
+    });
     patchPlayer({ favorite: added });
     toast(added ? t('toast.favAdded') : t('toast.favRemoved'), added ? 'success' : 'info', 1800);
   }
@@ -456,16 +700,173 @@ export class PlayerController {
     this.scheduleHide();
   }
 
+  setPlaybackRate(rate: number): number {
+    if (player.value.live) {
+      this.applyPlaybackRate(1);
+      patchPlayer({ playbackRate: 1 });
+      return 1;
+    }
+    const clamped = Math.max(PLAYBACK_RATES[0], Math.min(PLAYBACK_RATES[PLAYBACK_RATES.length - 1], rate));
+    const rounded = Math.round(clamped * 100) / 100;
+    this.applyPlaybackRate(rounded);
+    patchPlayer({ playbackRate: rounded, controls: true });
+    this.scheduleHide();
+    return rounded;
+  }
+
+  stepPlaybackRate(delta: -1 | 1): number {
+    const rates: readonly number[] = PLAYBACK_RATES;
+    const current = player.value.playbackRate || 1;
+    let idx = rates.findIndex((r) => Math.abs(r - current) < 0.01);
+    if (idx < 0) {
+      const oneIdx = Math.max(0, rates.indexOf(1));
+      idx = rates.reduce(
+        (best, r, i) => (Math.abs(r - current) < Math.abs(rates[best] - current) ? i : best),
+        oneIdx,
+      );
+    }
+    const nextIdx = Math.max(0, Math.min(rates.length - 1, idx + delta));
+    return this.setPlaybackRate(rates[nextIdx]);
+  }
+
+  private applyPlaybackRate(rate = player.value.playbackRate || 1): void {
+    const video = this.video;
+    if (!video) return;
+    const effective = player.value.live ? 1 : Number(rate.toFixed(1));
+    try {
+      const v = video as HTMLVideoElement & {
+        preservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+        mozPreservesPitch?: boolean;
+        audioTracks?: { enabled: boolean }[];
+      };
+      v.preservesPitch = true;
+      v.webkitPreservesPitch = true;
+      v.mozPreservesPitch = true;
+      // Only mutate playbackRate (never defaultPlaybackRate mid-playback — webOS UMS drops audio on it).
+      video.playbackRate = effective;
+      if (video.muted) video.muted = false;
+      const tracks = v.audioTracks;
+      if (tracks && tracks.length) {
+        const activeIdx = Math.max(0, Math.min(tracks.length - 1, player.value.audioIndex || 0));
+        if (!tracks[activeIdx].enabled) tracks[activeIdx].enabled = true;
+      }
+    } catch {
+      /* ignore unsupported rate */
+    }
+  }
+
+  private clearExternalSubtitles(): void {
+    if (this.mkvSubReader) {
+      this.mkvSubReader.destroy();
+      this.mkvSubReader = null;
+    }
+    if (this.subtitleAbort) {
+      try { this.subtitleAbort.abort(); } catch { /* ignore */ }
+      this.subtitleAbort = null;
+    }
+    this.externalCues = [];
+    if (this.lastSubtitleText) {
+      this.lastSubtitleText = '';
+      patchPlayer({ subtitleText: '' });
+    }
+  }
+
   setSubtitle(index: number): void {
-    if (this.hls) {
-      this.hls.subtitleTrack = index;
-    } else if (this.video) {
+    const targetEntry = index >= 0 && index < this.subtitleEntries.length ? this.subtitleEntries[index] : null;
+    const reuseMkvReader = Boolean(
+      targetEntry &&
+      targetEntry.kind === 'mkv' &&
+      targetEntry.mkvTrack &&
+      this.mkvSubReader &&
+      this.mkvInfo &&
+      this.currentStreamUrl,
+    );
+    if (!reuseMkvReader) {
+      this.clearExternalSubtitles();
+    }
+    if (!targetEntry) {
+      if (this.hls) this.hls.subtitleTrack = -1;
+      if (this.video) {
+        const tracks = this.video.textTracks;
+        for (let i = 0; i < tracks.length; i++) tracks[i].mode = 'disabled';
+      }
+      patchPlayer({ subtitleIndex: -1, subtitleText: '', controls: true });
+      this.scheduleHide();
+      return;
+    }
+
+    const entry = targetEntry;
+    if (entry.kind === 'hls' && this.hls && entry.nativeIdx != null) {
+      this.hls.subtitleTrack = entry.nativeIdx;
+      patchPlayer({ subtitleIndex: index, subtitleText: '', controls: true });
+    } else if (entry.kind === 'native' && this.video && entry.nativeIdx != null) {
       const tracks = this.video.textTracks;
       for (let i = 0; i < tracks.length; i++) {
-        tracks[i].mode = i === index ? 'showing' : 'disabled';
+        tracks[i].mode = i === entry.nativeIdx ? 'showing' : 'disabled';
+      }
+      patchPlayer({ subtitleIndex: index, subtitleText: '', controls: true });
+    } else if (entry.kind === 'external' && entry.external) {
+      if (this.hls) this.hls.subtitleTrack = -1;
+      if (this.video) {
+        const tracks = this.video.textTracks;
+        for (let i = 0; i < tracks.length; i++) tracks[i].mode = 'disabled';
+      }
+      this.lastSubtitleText = '';
+      patchPlayer({ subtitleIndex: index, subtitleText: '', controls: true });
+      const gen = this.generation;
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      this.subtitleAbort = ctrl;
+      const ext = entry.external;
+      void fetchSubtitleBuffer(ext.url, ctrl?.signal)
+        .then((buf) => {
+          if (gen !== this.generation || ctrl?.signal.aborted || player.value.subtitleIndex !== index) return;
+          const decoded = decodeSubtitleBytes(buf);
+          this.externalCues = parseSubtitles(decoded, ext.format);
+          const nowT = this.video?.currentTime || player.value.currentTime || 0;
+          const text = findActiveSubtitleText(this.externalCues, nowT);
+          this.lastSubtitleText = text;
+          patchPlayer({ subtitleText: text });
+        })
+        .catch(() => {
+          /* ignore aborted/unreachable subtitle */
+        });
+    } else if (entry.kind === 'mkv' && entry.mkvTrack && this.mkvInfo && this.currentStreamUrl) {
+      if (this.hls) this.hls.subtitleTrack = -1;
+      if (this.video) {
+        const tracks = this.video.textTracks;
+        for (let i = 0; i < tracks.length; i++) tracks[i].mode = 'disabled';
+      }
+      this.lastSubtitleText = '';
+      patchPlayer({ subtitleIndex: index, subtitleText: '', controls: true });
+      const info: MkvContainerInfo = this.mkvInfo;
+      if (!info.durationSec && this.video && Number.isFinite(this.video.duration) && this.video.duration > 0) {
+        info.durationSec = this.video.duration;
+      }
+      const nowT = this.video?.currentTime || player.value.currentTime || 0;
+      if (reuseMkvReader && this.mkvSubReader) {
+        this.mkvSubReader.setActiveTrack(entry.mkvTrack.trackNumber, nowT);
+      } else {
+        const gen = this.generation;
+        const reader = new MkvSubtitleReader(this.currentStreamUrl, info, entry.mkvTrack, {
+          headers: this.item?.headers,
+          onCues: (cues) => {
+            if (gen !== this.generation || this.mkvSubReader !== reader) return;
+            const activeIdx = player.value.subtitleIndex;
+            if (activeIdx < 0 || this.subtitleEntries[activeIdx]?.kind !== 'mkv') return;
+            this.externalCues = cues;
+            const curT = this.video?.currentTime || player.value.currentTime || 0;
+            const text = findActiveSubtitleText(this.externalCues, curT);
+            if (text !== this.lastSubtitleText) {
+              this.lastSubtitleText = text;
+              patchPlayer({ subtitleText: text });
+            }
+          },
+        });
+        this.mkvSubReader = reader;
+        reader.start(nowT);
       }
     }
-    patchPlayer({ subtitleIndex: index, controls: true });
     this.scheduleHide();
   }
 
@@ -511,26 +912,45 @@ export class PlayerController {
     this.cancelPendingSeek();
     if (this.watchdog) clearTimeout(this.watchdog);
     this.watchdog = undefined;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     if (this.saveTimer) clearInterval(this.saveTimer);
     this.saveTimer = undefined;
     if (this.stallTimer) clearTimeout(this.stallTimer);
     this.stallTimer = undefined;
     if (this.decodeTimer) clearInterval(this.decodeTimer);
     this.decodeTimer = undefined;
+    if (this.vfcFallbackTimer) clearTimeout(this.vfcFallbackTimer);
+    this.vfcFallbackTimer = undefined;
+    this.vfcBusy = false;
+    if (this.sysInfoTimer) clearInterval(this.sysInfoTimer);
+    this.sysInfoTimer = undefined;
+  }
+
+  private startSysInfo(): void {
+    if (this.sysInfoTimer) return;
+    this.sysInfoTimer = setInterval(() => this.pollSysInfo(), 5000);
+    this.pollSysInfo();
+  }
+
+  private stopSysInfo(): void {
     if (this.sysInfoTimer) clearInterval(this.sysInfoTimer);
     this.sysInfoTimer = undefined;
   }
 
   /**
-   * CPU load and temperature for the info overlay. The webview cannot read
-   * /proc, so the app's own phone service exposes /api/sysinfo (local only).
+   * CPU load, temperature and RAM telemetry for the info overlay. The webview
+   * cannot read /proc, so the app's own phone service exposes /api/sysinfo
+   * (polled only while the info panel is open).
    */
   private pollSysInfo(): void {
-    if (!player.value.open || this.sysInfoTimer == null) return;
+    if (!player.value.open || !player.value.info || this.sysInfoTimer == null) return;
+    const generation = this.generation;
     const ask = async (): Promise<void> => {
       try {
         if (!this.sysServer) {
           const server = await startPhoneServer();
+          if (generation !== this.generation || !player.value.open || this.sysInfoTimer == null) return;
           this.sysServer = { port: server.port, token: server.token, ips: server.ips || [] };
         }
         const hosts = Array.from(new Set(['127.0.0.1', ...this.sysServer.ips])).slice(0, 5);
@@ -541,12 +961,27 @@ export class PlayerController {
               `http://${host}:${this.sysServer.port}/api/sysinfo?room=${encodeURIComponent(this.sysServer.token)}`,
               { identity: false, timeoutMs: 4000, maxBytes: 4096 },
             );
-            const data = JSON.parse(text) as { ok?: boolean; load1?: number | null; cpuTempC?: number | null };
+            if (generation !== this.generation || !player.value.open || this.sysInfoTimer == null) return;
+            const data = JSON.parse(text) as {
+              ok?: boolean;
+              load1?: number | null;
+              cpuTempC?: number | null;
+              memTotalMb?: number | null;
+              memUsedMb?: number | null;
+              memFreeMb?: number | null;
+              appRssMb?: number | null;
+              svcRssMb?: number | null;
+            };
             if (!data.ok) return;
             patchPlayer({
               sysInfo: {
-                load1: typeof data.load1 === 'number' ? data.load1 : 0,
+                load1: typeof data.load1 === 'number' ? data.load1 : null,
                 cpuTempC: typeof data.cpuTempC === 'number' ? data.cpuTempC : null,
+                memTotalMb: typeof data.memTotalMb === 'number' ? data.memTotalMb : null,
+                memUsedMb: typeof data.memUsedMb === 'number' ? data.memUsedMb : null,
+                memFreeMb: typeof data.memFreeMb === 'number' ? data.memFreeMb : null,
+                appRssMb: typeof data.appRssMb === 'number' ? data.appRssMb : null,
+                svcRssMb: typeof data.svcRssMb === 'number' ? data.svcRssMb : null,
               },
             });
             return;
@@ -556,6 +991,7 @@ export class PlayerController {
         }
         throw lastError instanceof Error ? lastError : new Error('sysinfo недоступен');
       } catch {
+        if (generation !== this.generation || !player.value.open || this.sysInfoTimer == null) return;
         // Service restarted or unavailable: refetch its address next tick.
         this.sysServer = null;
         patchPlayer({ sysInfo: undefined });
@@ -615,24 +1051,34 @@ export class PlayerController {
       return;
     }
     this.vfcBusy = true;
+    const gen = this.generation;
     let frames = 0;
     let done = false;
     const started = performance.now();
     // A TV renders native video through a separate plane: callbacks may never
     // fire. Stop the measurement instead of hanging busy forever.
-    const fallback = window.setTimeout(() => {
+    if (this.vfcFallbackTimer) clearTimeout(this.vfcFallbackTimer);
+    this.vfcFallbackTimer = setTimeout(() => {
       if (done) return;
       done = true;
+      this.vfcFallbackTimer = undefined;
       this.vfcBusy = false;
-      if (frames < 2) this.vfcUnsupported = true;
+      if (gen === this.generation && frames < 2) this.vfcUnsupported = true;
     }, 2500);
     const loop = (): void => {
-      if (done) return;
+      if (done || gen !== this.generation || this.video !== video || !player.value.open) {
+        done = true;
+        if (this.vfcFallbackTimer) clearTimeout(this.vfcFallbackTimer);
+        this.vfcFallbackTimer = undefined;
+        this.vfcBusy = false;
+        return;
+      }
       frames++;
       const elapsed = performance.now() - started;
       if (elapsed >= 1000) {
         done = true;
-        window.clearTimeout(fallback);
+        if (this.vfcFallbackTimer) clearTimeout(this.vfcFallbackTimer);
+        this.vfcFallbackTimer = undefined;
         this.vfcBusy = false;
         if (player.value.status === 'playing') {
           const fps = (frames * 1000) / elapsed;
@@ -690,8 +1136,31 @@ export class PlayerController {
     if (player.value.streamInfo) patchPlayer({ streamInfo: undefined });
   }
 
-  private teardownEngine(): void {
+  private scheduleVideoReset(video: HTMLVideoElement, gen: number): void {
+    const run = (): void => {
+      if (this.generation !== gen || video.hasAttribute('src')) return;
+      try {
+        video.load();
+      } catch {
+        /* ignore */
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => window.setTimeout(run, 50));
+    } else {
+      window.setTimeout(run, 50);
+    }
+  }
+
+  private teardownEngine(deferLoad = false): void {
     this.ignoreNativeError = true;
+    this.clearExternalSubtitles();
+    this.subtitleEntries = [];
+    this.mkvInfo = null;
+    if (this.codecProbeController) {
+      this.codecProbeController.abort();
+      this.codecProbeController = null;
+    }
     if (this.mseFeeder) {
       try {
         this.mseFeeder.destroy();
@@ -709,10 +1178,18 @@ export class PlayerController {
       this.hls = null;
     }
     if (this.video) {
+      const video = this.video;
+      const hadSrc = video.hasAttribute('src') || Boolean(video.src);
       try {
-        this.video.pause();
-        this.video.removeAttribute('src');
-        this.video.load();
+        video.pause();
+        video.removeAttribute('src');
+        if (hadSrc) {
+          if (deferLoad) {
+            this.scheduleVideoReset(video, this.generation);
+          } else {
+            video.load();
+          }
+        }
       } catch {
         /* ignore */
       }
@@ -730,7 +1207,7 @@ export class PlayerController {
     // Some catalogs expose separate HLS audio tracks and quality levels. Native
     // TV HLS hides both, so their parser marks items for HLS.js when available.
     if (this.queue[this.index]?.forceHlsjs && hlsSupported) return 'hlsjs';
-    if (preference === 'hlsjs') return hlsSupported ? 'hlsjs' : 'native';
+    if (preference === 'hlsjs' || preference === 'mse') return hlsSupported ? 'hlsjs' : 'native';
     // Auto: prefer native on webOS/Tizen (hardware pipeline), hls.js elsewhere.
     const isTv = /web0s|webos|tizen/i.test(navigator.userAgent);
     if (isTv && nativeHls) return 'native';
@@ -745,7 +1222,15 @@ export class PlayerController {
     if (changed && previous) this.savePosition(true);
     this.item = item;
     if (changed) {
-      this.historyKey = recordPlay(this.sourceId, item).key;
+      // A handler-rewritten stream (local TorrServe link) is filed under the
+      // catalog id of the file the user actually picked, with its list context.
+      const identity = this.historyIntent && this.historyIntent.index === this.index ? this.historyIntent : null;
+      const listCtx = identity?.list || (this.seriesContext ? { ...this.seriesContext, index: this.index } : undefined);
+      const fallbackPoster = listCtx?.poster || this.seriesContext?.poster;
+      const recordedBase = identity && identity.itemId !== item.id ? { ...item, id: identity.itemId } : item;
+      const recorded = !recordedBase.logo && fallbackPoster ? { ...recordedBase, logo: fallbackPoster } : recordedBase;
+      this.historyKey = recordPlay(item.sourceId || this.sourceId, recorded, { list: listCtx }).key;
+      if (identity) this.historyIntent = null;
     }
     if (Object.keys(item.headers || {}).some((key) => /user-agent|referer/i.test(key))) {
       logger.warn('player', 'UA/Referer из плейлиста нельзя передать браузерным плеером; нужен прокси');
@@ -759,15 +1244,18 @@ export class PlayerController {
     this.vfcUnsupported = false;
     this.lastDecodeKey = '';
     this.decodeTimer = setInterval(() => this.assessDecode(), 5000);
-    this.sysInfoTimer = setInterval(() => this.pollSysInfo(), 5000);
-    this.pollSysInfo();
     // Buffering overlay: a module info provider claiming this URL publishes
     // live data while the stream starts. Restart it for the same item too
     // (fail() stops the polling, retry() must bring it back).
     if (changed || !player.value.streamInfo) this.startStreamInfo(item.url, generation);
+    const favTarget = this.favoriteTargetFor(item, this.index);
+    const effectiveSourceId = item.sourceId || this.sourceId;
+    const effectiveSource = item.sourceId ? getSource(item.sourceId) : undefined;
     patchPlayer({
       status: 'loading',
       item,
+      sourceId: effectiveSourceId,
+      ...(effectiveSource?.name ? { sourceName: effectiveSource.name } : {}),
       queueIndex: this.index,
       channelSelection: this.index,
       error: undefined,
@@ -780,11 +1268,14 @@ export class PlayerController {
       decode: undefined,
       sysInfo: undefined,
       live: item.kind === 'live',
-      favorite: isFavorite(this.sourceId, item.id),
+      favorite: favTarget ? isFavorite(favTarget.sourceId, favTarget.item.id) : false,
       info: false,
     });
 
     const url = this.altIndex > 0 && item.altUrls?.[this.altIndex - 1] ? item.altUrls[this.altIndex - 1] : item.url;
+    this.currentStreamUrl = url;
+    this.codecProbed = false;
+    this.mkvInfo = null;
     const engine = this.chooseEngine(url);
     patchPlayer({ engine });
 
@@ -796,7 +1287,9 @@ export class PlayerController {
     // remux and no webview back-buffer OOM. The MSE remux path (with explicit
     // back-buffer eviction) is opt-in via the 'mse' engine setting.
     if (
-      isTorrentStreamUrl(url) &&
+      item.kind !== 'live' &&
+      !isHlsUrl(url) &&
+      isMseStreamableUrl(url) &&
       MseTorrentFeeder.isSupported() &&
       this.engineOverride !== 'native' &&
       settings.value.playerEngine === 'mse'
@@ -815,9 +1308,13 @@ export class PlayerController {
           if (generation !== this.generation) return;
           const labels = describeCodecs(info.videoCodec, info.audioCodec);
           patchPlayer({ videoCodec: labels.video, audioCodec: labels.audio });
+          this.applyPlaybackRate(player.value.playbackRate || 1);
         },
         onCanStart: () => {
-          if (generation === this.generation) this.autoplay();
+          if (generation === this.generation) {
+            this.applyPlaybackRate(player.value.playbackRate || 1);
+            this.autoplay();
+          }
         },
         onError: (reason) => {
           if (generation !== this.generation) return;
@@ -908,7 +1405,9 @@ export class PlayerController {
         }
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR && this.attempts < 1) {
           this.attempts++;
-          setTimeout(() => {
+          if (this.retryTimer) clearTimeout(this.retryTimer);
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = undefined;
             if (generation === this.generation) {
               hls.startLoad();
               this.startWatchdog(generation, 'hlsjs');
@@ -951,6 +1450,8 @@ export class PlayerController {
     const video = this.video;
     if (!video) return;
     if (!settings.value.autoplay) {
+      if (this.watchdog) clearTimeout(this.watchdog);
+      this.watchdog = undefined;
       try {
         video.pause();
       } catch {
@@ -979,9 +1480,10 @@ export class PlayerController {
     const width = player.value.width || this.video?.videoWidth || 0;
     const height = player.value.height || this.video?.videoHeight || 0;
     if (width && height && level.videoCodec) {
+      const generation = this.generation;
       void mediaCapabilitiesHonest()
         .then((ok) => {
-          if (!ok) return;
+          if (!ok || generation !== this.generation || !player.value.open) return;
           return navigator.mediaCapabilities
             .decodingInfo({
               type: 'file',
@@ -994,6 +1496,7 @@ export class PlayerController {
               },
             })
             .then((info) => {
+              if (generation !== this.generation || !player.value.open) return;
               this.decodeHint = info.powerEfficient ? 'hw' : 'sw';
               this.assessDecode();
             });
@@ -1002,24 +1505,94 @@ export class PlayerController {
     }
   }
 
+  private buildCombinedSubtitleTracks(): PlayerTrack[] {
+    const entries: Array<{
+      kind: 'hls' | 'native' | 'external' | 'mkv';
+      nativeIdx?: number;
+      external?: ExternalSubtitle;
+      mkvTrack?: MkvSubtitleTrackInfo;
+    }> = [];
+    const tracks: PlayerTrack[] = [];
+    let nativeTextCount = 0;
+    if (this.hls) {
+      (this.hls.subtitleTracks || []).forEach((track, idx) => {
+        entries.push({ kind: 'hls', nativeIdx: idx });
+        tracks.push({
+          id: tracks.length,
+          name: humanizeTrackName(track.name, track.lang, t('player.unknownTrack', { n: tracks.length + 1 })),
+          lang: track.lang,
+        });
+      });
+    } else if (this.video) {
+      const list = this.video.textTracks;
+      nativeTextCount = list.length;
+      for (let i = 0; i < list.length; i++) {
+        const track = list[i];
+        entries.push({ kind: 'native', nativeIdx: i });
+        tracks.push({
+          id: tracks.length,
+          name: humanizeTrackName(track.label, track.language, t('player.unknownTrack', { n: tracks.length + 1 })),
+          lang: track.language,
+        });
+      }
+      if (nativeTextCount === 0 && this.mkvInfo?.subtitleTracks.length) {
+        for (const sub of this.mkvInfo.subtitleTracks) {
+          entries.push({ kind: 'mkv', mkvTrack: sub });
+          const fmtLabel = sub.format === 'ass' ? 'ASS' : sub.format === 'vtt' ? 'WebVTT' : 'SRT';
+          const detailParts = [fmtLabel];
+          if (sub.forced) detailParts.push(t('player.trackForced'));
+          if (sub.isDefault) detailParts.push(t('player.trackDefault'));
+          tracks.push({
+            id: tracks.length,
+            name: sub.label || humanizeTrackName(undefined, sub.lang, t('player.unknownTrack', { n: tracks.length + 1 })),
+            detail: detailParts.join(' · '),
+          });
+        }
+      }
+    }
+    const extList = this.item?.subtitles || [];
+    for (const ext of extList) {
+      if (!ext?.url) continue;
+      entries.push({ kind: 'external', external: ext });
+      tracks.push({
+        id: tracks.length,
+        name: humanizeTrackName(ext.label, ext.lang, t('player.unknownTrack', { n: tracks.length + 1 })),
+        lang: ext.lang,
+      });
+    }
+    this.subtitleEntries = entries;
+    return tracks;
+  }
+
+  private syncAllTracks(): void {
+    if (!player.value.open) return;
+    if (this.hls) {
+      this.syncHlsTracks();
+      return;
+    }
+    const subtitleTracks = this.buildCombinedSubtitleTracks();
+    const audioTracks = this.nativeAudioTracks();
+    patchPlayer({ subtitleTracks, audioTracks });
+  }
+
   private syncHlsTracks(): void {
     const hls = this.hls;
     if (!hls) return;
     const audioTracks: PlayerTrack[] = (hls.audioTracks || []).map((track, index) => ({
       id: index,
-      name: this.item?.audioNames?.[index] || track.name || track.lang || t('player.unknownTrack', { n: index + 1 }),
+      name:
+        this.item?.audioNames?.[index] ||
+        humanizeTrackName(track.name, track.lang, t('player.unknownTrack', { n: index + 1 })),
       lang: track.lang,
     }));
-    const subtitleTracks: PlayerTrack[] = (hls.subtitleTracks || []).map((track, index) => ({
-      id: index,
-      name: track.name || track.lang || t('player.unknownTrack', { n: index + 1 }),
-      lang: track.lang,
-    }));
+    const subtitleTracks = this.buildCombinedSubtitleTracks();
+    const currentSub = player.value.subtitleIndex;
+    const isExternalActive = currentSub >= 0 && this.subtitleEntries[currentSub]?.kind === 'external';
     patchPlayer({
       audioTracks,
       audioIndex: hls.audioTrack >= 0 ? hls.audioTrack : 0,
       subtitleTracks,
-      subtitleIndex: hls.subtitleTrack,
+      ...(isExternalActive ? {} : { subtitleIndex: hls.subtitleTrack }),
     });
   }
 
@@ -1028,7 +1601,8 @@ export class PlayerController {
     this.watchdogEngine = engine;
     this.watchdog = setTimeout(() => {
       if (generation !== this.generation) return;
-      if (player.value.status === 'playing') return;
+      const status = player.value.status;
+      if (status === 'playing' || status === 'paused' || this.promptingResume || !!player.value.resumeOffer) return;
       logger.warn('player', `Таймаут запуска (${engine})`);
       this.handleFailure(t('player.timeoutError'));
     }, this.deadlineMs());
@@ -1100,10 +1674,17 @@ export class PlayerController {
     if (!video || !this.historyKey) return;
     if (this.promptingResume || player.value.resumeOffer) return;
     if (player.value.live || !Number.isFinite(video.duration) || video.duration <= 0) return;
-    if (!force && Date.now() - this.lastSaved < 8000) return;
+    if (!force && Date.now() - this.lastSaved < 30_000) return;
     this.lastSaved = Date.now();
-    updatePosition(this.historyKey, positionOverride ?? video.currentTime, video.duration);
+    updatePosition(this.historyKey, positionOverride ?? video.currentTime, video.duration, force);
   }
+
+  private onVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.savePosition(true);
+      flushHistoryPersist();
+    }
+  };
 
   private onLoadedMetadata = (): void => {
     const video = this.video;
@@ -1121,41 +1702,143 @@ export class PlayerController {
     this.resumeAt = 0;
     // HLS is not always live: VOD playlists report a finite duration.
     const live = player.value.item?.kind === 'live' && !(Number.isFinite(video.duration) && video.duration > 0);
+    if (live && (player.value.playbackRate || 1) !== 1) {
+      this.applyPlaybackRate(1);
+    } else if (!live) {
+      this.applyPlaybackRate(player.value.playbackRate || 1);
+    this.syncAllTracks();
+    }
     patchPlayer({
       duration,
       live,
+      ...(live ? { playbackRate: 1 } : {}),
       width: video.videoWidth || 0,
       height: video.videoHeight || 0,
       ...(player.value.engine === 'hlsjs'
         ? {}
         : {
-            subtitleTracks: this.nativeSubtitleTracks(),
+            subtitleTracks: this.buildCombinedSubtitleTracks(),
             audioTracks: this.nativeAudioTracks(),
           }),
     });
     if (!this.saveTimer) {
-      this.saveTimer = setInterval(() => this.savePosition(), 10_000);
+      this.saveTimer = setInterval(() => this.savePosition(), 30_000);
+    }
+    if (
+      player.value.engine === 'native' &&
+      !this.codecProbed &&
+      isProbeableStreamUrl(this.currentStreamUrl)
+    ) {
+      this.codecProbed = true;
+      void this.probeNativeTorrentCodecs(this.currentStreamUrl, this.generation, this.item?.headers);
     }
   };
 
-  private nativeSubtitleTracks(): PlayerTrack[] {
-    const video = this.video;
-    if (!video) return [];
-    const tracks: PlayerTrack[] = [];
-    for (let i = 0; i < video.textTracks.length; i++) {
-      const track = video.textTracks[i];
-      tracks.push({ id: i, name: track.label || track.language || t('player.unknownTrack', { n: i + 1 }), lang: track.language });
+  private async probeNativeTorrentCodecs(
+    url: string,
+    generation: number,
+    headers?: Record<string, string>,
+  ): Promise<void> {
+    this.codecProbeController?.abort();
+    const controller = new AbortController();
+    this.codecProbeController = controller;
+    try {
+      const probed = await probeTorrentStream(url, { signal: controller.signal, headers });
+      if (this.codecProbeController === controller) this.codecProbeController = null;
+      if (generation !== this.generation || !player.value.open || controller.signal.aborted) return;
+      if (probed.codecs && (probed.codecs.video || probed.codecs.audio)) {
+        patchPlayer({
+          videoCodec: player.value.videoCodec || probed.codecs.video,
+          audioCodec: player.value.audioCodec || probed.codecs.audio,
+        });
+      }
+      if (probed.mkv) {
+        this.mkvInfo = probed.mkv;
+        this.syncAllTracks();
+      }
+    } catch {
+      if (this.codecProbeController === controller) this.codecProbeController = null;
     }
-    return tracks;
+  }
+
+  private formatMkvAudioDetails(m: MkvAudioTrackInfo): string {
+    const parts: string[] = [];
+    if (m.codecShort) parts.push(m.codecShort);
+    if (m.channels > 0) {
+      const layout = m.channels === 8 ? '7.1' : m.channels === 6 ? '5.1' : m.channels === 2 ? '2.0' : m.channels === 1 ? '1.0' : '';
+      const chText = t('player.trackChannels', { n: m.channels });
+      parts.push(layout ? `${layout} (${chText})` : chText);
+    }
+    if (m.sampleRateHz > 0) {
+      const khz = Number((m.sampleRateHz / 1000).toFixed(1));
+      parts.push(t('player.trackKhz', { n: khz }));
+    }
+    if (m.bitDepth > 0) parts.push(`${m.bitDepth} bit`);
+    if (m.isDefault) parts.push(t('player.trackDefault'));
+    return parts.join(' · ');
   }
 
   private nativeAudioTracks(): PlayerTrack[] {
-    const video = this.video as (HTMLVideoElement & { audioTracks?: { label?: string; language?: string }[] }) | null;
+    const video = this.video as (HTMLVideoElement & { audioTracks?: { label?: string; language?: string; kind?: string }[] }) | null;
     const tracks = video?.audioTracks;
     if (!tracks) return [];
+    const mkvTracks = this.mkvInfo?.audioTracks || [];
+    const exactMatch = mkvTracks.length === tracks.length;
+    const usedMkv = new Set<number>();
     const result: PlayerTrack[] = [];
+
     for (let i = 0; i < tracks.length; i++) {
-      result.push({ id: i, name: tracks[i].label || tracks[i].language || t('player.unknownTrack', { n: i + 1 }) });
+      const nativeLabel = String(tracks[i].label || '').trim();
+      const nativeLang = String(tracks[i].language || '').trim();
+      const isGenericNative =
+        !nativeLabel ||
+        /^(?:track\s*\d+|audio[_\s-]?\d+|дорожка\s*\d+|und|unk|unknown|[a-z]{2,3}(?:[-_][a-z]{2,4})?)$/i.test(nativeLabel);
+
+      let match: MkvAudioTrackInfo | undefined;
+      if (exactMatch) {
+        match = mkvTracks[i];
+      } else if (mkvTracks.length > 0) {
+        const targetLang = langDisplayName(nativeLang || (isGenericNative ? '' : nativeLabel));
+        if (targetLang) {
+          const j = mkvTracks.findIndex((mt, idx) => !usedMkv.has(idx) && langDisplayName(mt.lang || '') === targetLang);
+          if (j >= 0) {
+            usedMkv.add(j);
+            match = mkvTracks[j];
+          }
+        }
+        if (!match && i < mkvTracks.length && !usedMkv.has(i)) {
+          usedMkv.add(i);
+          match = mkvTracks[i];
+        }
+      }
+
+      let titlePart = '';
+      let detail = '';
+      if (match) {
+        titlePart =
+          humanizeTrackName(match.name, match.lang, '') ||
+          (!isGenericNative ? nativeLabel : '') ||
+          humanizeTrackName(nativeLabel, nativeLang, t('player.unknownTrack', { n: i + 1 }));
+        if (!isGenericNative && nativeLabel && !titlePart.toLowerCase().includes(nativeLabel.toLowerCase())) {
+          titlePart = `${titlePart} · ${nativeLabel}`;
+        }
+        detail = this.formatMkvAudioDetails(match);
+      } else {
+        titlePart = humanizeTrackName(nativeLabel, nativeLang, t('player.unknownTrack', { n: i + 1 }));
+        const extra =
+          !isGenericNative && nativeLabel && !titlePart.toLowerCase().includes(nativeLabel.toLowerCase())
+            ? nativeLabel
+            : tracks[i].kind && tracks[i].kind !== 'main'
+              ? String(tracks[i].kind)
+              : '';
+        detail = extra;
+      }
+
+      result.push({
+        id: i,
+        name: `${i + 1}. ${titlePart}`,
+        ...(detail ? { detail } : {}),
+      });
     }
     return result;
   }
@@ -1173,7 +1856,11 @@ export class PlayerController {
     } catch {
       buffered = 0;
     }
-    if (this.lastSeekTarget != null && Math.abs((video.currentTime || 0) - this.lastSeekTarget) < 1.5) {
+    if (
+      this.lastSeekTarget != null &&
+      (Math.abs((video.currentTime || 0) - this.lastSeekTarget) < 1.5 ||
+        (this.seekAppliedAt > 0 && Date.now() - this.seekAppliedAt > 2500))
+    ) {
       this.lastSeekTarget = null;
       this.seekAppliedAt = 0;
     }
@@ -1181,16 +1868,29 @@ export class PlayerController {
     // the old position; keep the slider pinned to the seek target so it does
     // not flicker to the start and back.
     const seekInFlight = this.lastSeekTarget != null;
+    const currentT = this.pendingSeek ?? (seekInFlight ? this.lastSeekTarget ?? 0 : video.currentTime || 0);
+    if (this.mkvSubReader) this.mkvSubReader.update(currentT);
+    let subPatch: { subtitleText?: string } | undefined;
+    if (this.externalCues.length) {
+      const nextSub = findActiveSubtitleText(this.externalCues, currentT);
+      if (nextSub !== this.lastSubtitleText) {
+        this.lastSubtitleText = nextSub;
+        subPatch = { subtitleText: nextSub };
+      }
+    }
     patchPlayer({
-      currentTime: this.pendingSeek ?? (seekInFlight ? this.lastSeekTarget ?? 0 : video.currentTime || 0),
+      currentTime: currentT,
       duration: Number.isFinite(video.duration) ? video.duration : 0,
       buffered,
+      ...(subPatch || {}),
     });
     this.savePosition();
   };
 
   private onPlaying = (): void => {
     if (this.promptingResume) {
+      if (this.watchdog) clearTimeout(this.watchdog);
+      this.watchdog = undefined;
       this.video?.pause();
       patchPlayer({ status: 'paused', controls: true });
       return;
@@ -1200,21 +1900,34 @@ export class PlayerController {
     this.attempts = 0;
     if (this.watchdog) clearTimeout(this.watchdog);
     this.watchdog = undefined;
+    if (!player.value.live) {
+      this.applyPlaybackRate(player.value.playbackRate || 1);
+    this.syncAllTracks();
+    }
     patchPlayer({
       status: 'playing',
       error: undefined,
       width: this.video?.videoWidth || player.value.width,
       height: this.video?.videoHeight || player.value.height,
     });
-    // The stream has started: buffering stats are no longer needed.
+    // The element is gone or playing: buffering stats are no longer needed.
     this.stopStreamInfo();
     this.scheduleHide();
+    if (
+      player.value.engine === 'native' &&
+      !this.codecProbed &&
+      isProbeableStreamUrl(this.currentStreamUrl)
+    ) {
+      this.codecProbed = true;
+      void this.probeNativeTorrentCodecs(this.currentStreamUrl, this.generation, this.item?.headers);
+    }
   };
 
   private onPause = (): void => {
     if (!player.value.open || player.value.status === 'error') return;
     if (this.stallTimer) clearTimeout(this.stallTimer);
     this.stallTimer = undefined;
+    this.savePosition(true);
     patchPlayer({ status: 'paused', controls: true });
     this.clearHideTimer();
   };
@@ -1244,21 +1957,38 @@ export class PlayerController {
     // their old behaviour: the stream can end without switching the channel.
     if (!player.value.live && this.index < this.queue.length - 1) {
       this.savePosition(true);
+      markEntryWatched(this.historyKey);
       this.clearHideTimer();
       logger.info('player', 'Автопереход к следующему ролику');
       this.zap(1);
       return;
     }
     this.savePosition(true);
+    markEntryWatched(this.historyKey);
     patchPlayer({ status: 'paused', controls: true, currentTime: this.video?.duration || 0 });
     this.clearHideTimer();
   };
 
   private onNativeError = (): void => {
     if (!player.value.open || !this.item || this.ignoreNativeError) return;
-    const code = this.video?.error?.code;
-    logger.warn('player', `native video error ${code ?? 'unknown'}`);
-    this.handleFailure(t('player.nativeError'));
+    const err = this.video?.error;
+    const code = err?.code;
+    const codeName =
+      code === 1
+        ? 'MEDIA_ERR_ABORTED'
+        : code === 2
+          ? 'MEDIA_ERR_NETWORK'
+          : code === 3
+            ? 'MEDIA_ERR_DECODE'
+            : code === 4
+              ? 'MEDIA_ERR_SRC_NOT_SUPPORTED'
+              : '';
+    const msg = err?.message?.trim() || '';
+    const head = codeName ? `${codeName} (${code})` : code != null ? `code ${code}` : '';
+    const detail = head && msg ? `${head}: ${msg}` : head || msg;
+    logger.warn('player', `native video error ${detail || 'unknown'}`);
+    const base = t('player.nativeError');
+    this.handleFailure(detail ? `${base} [${detail}]` : base);
   };
 }
 

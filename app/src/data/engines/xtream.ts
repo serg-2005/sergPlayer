@@ -5,6 +5,7 @@
  */
 import type { EngineRegistration } from '../../modules/types';
 import type { LoadedPlaylist } from '../models';
+import { t } from '../../core/i18n';
 import { fetchXtream, normalizeBaseUrl, parseXtreamInput } from '../parsers/xtream';
 
 type EngineDef = Omit<EngineRegistration, 'moduleId' | 'builtin'>;
@@ -16,7 +17,7 @@ export const xtreamEngine: EngineDef = {
   matchSource: ({ type, url }) => type === 'xtream' || /player_api\.php|get\.php\?/i.test(url),
   async parse(ctx): Promise<LoadedPlaylist> {
     const creds = parseXtreamInput(ctx.url, ctx.source?.username, ctx.source?.password);
-    if (!creds) throw new Error(ctx.source ? 'Xtream: укажите логин и пароль' : 'Нужны логин и пароль Xtream');
+    if (!creds) throw new Error(ctx.source ? t('data.xtream.needCredsSource') : t('data.xtream.needCreds'));
     return fetchXtream(creds, ctx.sourceId, {
       includeVod: ctx.options.includeVod ?? true,
       timeoutMs: ctx.options.timeoutMs,
@@ -31,7 +32,9 @@ export const xtreamEngine: EngineDef = {
   meta: {
     label: 'Xtream',
     icon: 'xtream',
-    description: 'Панель с логином и паролем',
-    validateUrl: (value: string) => (normalizeBaseUrl(value) ? null : 'Xtream: нужен адрес вида host:port'),
+    get description() {
+      return t('data.xtream.desc');
+    },
+    validateUrl: (value: string) => (normalizeBaseUrl(value) ? null : t('data.xtream.badUrl')),
   },
 };

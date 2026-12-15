@@ -1,9 +1,8 @@
-/** Legal surface: terms acceptance and the public docs/демо repository. */
+/** Legal surface: terms acceptance and the public docs repository. */
 export const TERMS_VERSION = '2026-12-05';
 
-/** Public repo with the plugin docs, the AI prompt and the legal demo. */
-export const PLUGINS_REPO = 'https://github.com/Webos-play/sergPlayer';
-export const DEMO_PLAYLIST_URL = `${PLUGINS_REPO}/raw/main/demo/demo.m3u`;
+/** Public repo with the plugin docs and the AI prompt. */
+export const PLUGINS_REPO = 'https://github.com/serg-2005/sergPlayer';
 export const PLUGIN_DOC_URL = `${PLUGINS_REPO}/blob/main/PLUGIN_API.md`;
 export const AI_PROMPT_URL = `${PLUGINS_REPO}/blob/main/AI_PROMPT.md`;
 export const EULA_URL = `${PLUGINS_REPO}/blob/main/EULA.md`;

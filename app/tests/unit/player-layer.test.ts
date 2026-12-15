@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import type { MediaItem } from '../../src/data/models';
-import { activeScopeId, focusElement } from '../../src/core/focus';
+import { activeScopeId, focusElement, focusedElement } from '../../src/core/focus';
 import { installInput } from '../../src/core/input';
 import { playerController } from '../../src/media/player';
 import { initialPlayerState, player } from '../../src/media/player-state';
@@ -120,5 +120,94 @@ describe('PlayerLayer Back handling', () => {
 
     expect(player.value.info).toBe(true);
     expect(togglePlay).not.toHaveBeenCalled();
+  });
+
+  it('focuses the Continue button automatically when the resume offer opens', async () => {
+    player.value = {
+      ...initialPlayerState,
+      open: true,
+      item: ITEM,
+      status: 'paused',
+      controls: true,
+      resumeOffer: { position: 42, duration: 100 },
+    };
+    await act(() => {
+      render(h(PlayerLayer, {}), container);
+    });
+
+    const continueBtn = container.querySelector<HTMLButtonElement>('.player-resume .btn.primary');
+    expect(continueBtn).not.toBeNull();
+    expect(focusedElement()).toBe(continueBtn);
+    expect(continueBtn?.classList.contains('focused')).toBe(true);
+  });
+
+  it('disables prev/next buttons for single item and enables zap for multi-item queue', async () => {
+    player.value = {
+      ...initialPlayerState,
+      open: true,
+      item: ITEM,
+      status: 'playing',
+      controls: true,
+      queue: [ITEM],
+      queueIndex: 0,
+    };
+    await act(() => {
+      render(h(PlayerLayer, {}), container);
+    });
+    const prevBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Предыдущий фильм / серия"]');
+    const nextBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Следующий фильм / серия"]');
+    expect(prevBtn?.disabled).toBe(true);
+    expect(prevBtn?.getAttribute('data-disabled')).toBe('true');
+    expect(nextBtn?.disabled).toBe(true);
+    expect(nextBtn?.getAttribute('data-disabled')).toBe('true');
+
+    const second: MediaItem = { id: 'm2', name: 'Movie 2', url: 'http://cdn.example/m2.mp4', kind: 'movie' };
+    await act(() => {
+      player.value = { ...player.value, queue: [ITEM, second], queueIndex: 0 };
+    });
+    expect(prevBtn?.disabled).toBe(false);
+    expect(nextBtn?.disabled).toBe(false);
+    const zapSpy = vi.spyOn(playerController, 'zap').mockImplementation(() => {});
+    await act(() => {
+      nextBtn?.click();
+      prevBtn?.click();
+    });
+    expect(zapSpy).toHaveBeenNthCalledWith(1, 1);
+    expect(zapSpy).toHaveBeenNthCalledWith(2, -1);
+  });
+
+  it('shows center action HUD animation on pause/play transitions and controls playback speed', async () => {
+    player.value = {
+      ...initialPlayerState,
+      open: true,
+      item: ITEM,
+      status: 'playing',
+      controls: true,
+      queue: [ITEM],
+      queueIndex: 0,
+    };
+    await act(() => {
+      render(h(PlayerLayer, {}), container);
+    });
+    expect(container.querySelector('.player-action-hud')).toBeNull();
+
+    await act(() => {
+      player.value = { ...player.value, status: 'paused' };
+    });
+    expect(container.querySelector('.player-action-hud')).not.toBeNull();
+
+    await act(() => {
+      player.value = { ...player.value, status: 'playing' };
+    });
+    expect(container.querySelector('.player-action-hud')).not.toBeNull();
+
+    const faster = container.querySelector<HTMLButtonElement>('button[aria-label="Ускорить"]');
+    const rateBtn = container.querySelector<HTMLButtonElement>('.pbutton.rate-pill');
+    expect(rateBtn?.textContent).toBe('1×');
+    await act(() => {
+      faster?.click();
+    });
+    expect(player.value.playbackRate).toBe(1.25);
+    expect(rateBtn?.textContent).toBe('1.25×');
   });
 });

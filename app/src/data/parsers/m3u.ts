@@ -1,5 +1,6 @@
 import type { MediaItem } from '../models';
 import { cleanLabel, hashString, mediaKind, resolveUrl } from '../../core/utils';
+import { t } from '../../core/i18n';
 
 export interface M3UParseResult {
   items: MediaItem[];
@@ -48,9 +49,9 @@ function urlName(rawUrl: string): string {
   }
   if (!last || /\.(php|asp|aspx|cgi|jsp)$/i.test(last)) {
     try {
-      return new URL(rawUrl).hostname || 'Поток';
+      return new URL(rawUrl).hostname || t('data.m3u.stream');
     } catch {
-      return last || 'Поток';
+      return last || t('data.m3u.stream');
     }
   }
   return last;
@@ -58,9 +59,9 @@ function urlName(rawUrl: string): string {
 
 function toItem(rawUrl: string, name: string, attrs: Record<string, string>, groupFallback: string, headers: Record<string, string>, baseUrl?: string): MediaItem {
   const url = baseUrl ? resolveUrl(rawUrl, baseUrl) : rawUrl;
-  const group = cleanLabel(attrs['group-title'] || groupFallback || 'Без группы');
+  const group = cleanLabel(attrs['group-title'] || groupFallback || t('portal.noGroup'));
   const tvgId = cleanLabel(attrs['tvg-id']);
-  const finalName = cleanLabel(name || attrs['tvg-name'] || urlName(url) || 'Канал');
+  const finalName = cleanLabel(name || attrs['tvg-name'] || urlName(url) || t('data.m3u.channel'));
   const number = attrs['tvg-chno'] ? Number(attrs['tvg-chno']) : undefined;
   const id = tvgId || hashString(`${url}|${finalName}`);
   const rawLogo = cleanLabel(attrs['tvg-logo']);
@@ -152,14 +153,14 @@ export function parseM3U(text: string, baseUrl?: string): M3UParseResult {
       }
       const item = toItem(line, pending.name, pending.attrs, groupFallback, headers, baseUrl);
       items.push(item);
-      groups.add(item.group || 'Без группы');
+      groups.add(item.group || t('portal.noGroup'));
       pending = null;
       headers = {};
     } else if (/^(https?|rtmp|rtsp|udp|rtp|file):\/\//i.test(line) && !hlsMediaPlaylist) {
       // Bare URL list without EXTINF – still useful.
       const item = toItem(line, urlName(line), {}, '', headers, baseUrl);
       items.push(item);
-      groups.add(item.group || 'Без группы');
+      groups.add(item.group || t('portal.noGroup'));
       headers = {};
     }
   }

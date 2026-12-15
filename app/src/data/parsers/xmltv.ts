@@ -1,5 +1,6 @@
 import type { EpgChannel, EpgData, EpgProgramme } from '../models';
 import { cleanLabel } from '../../core/utils';
+import { t } from '../../core/i18n';
 
 export interface XmltvParseResult {
   data: EpgData;
@@ -85,7 +86,7 @@ export function parseXmltv(
     if ((stop < min && start < min) || start > max) continue;
     programmes.push({
       channelId,
-      title: textOf(node, 'title') || 'Без названия',
+      title: textOf(node, 'title') || t('data.xmltv.untitled'),
       description: textOf(node, 'desc') || undefined,
       category: textOf(node, 'category') || undefined,
       start,
@@ -94,9 +95,35 @@ export function parseXmltv(
   }
 
   programmes.sort((a, b) => a.start - b.start);
+  sortedProgrammeLists.add(programmes);
   if (!channels.length) warnings.push('epg.noChannels');
   if (!programmes.length) warnings.push('epg.noProgrammes');
   return { data: { channels, programmes, fetchedAt: Date.now() }, warnings };
+}
+
+const sortedProgrammeLists = new WeakSet<EpgProgramme[]>();
+const MAX_PROGRAMME_SPAN_MS = 48 * 3600_000;
+
+function lowerBound(list: EpgProgramme[], startTime: number): number {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (list[mid].start < startTime) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function upperBound(list: EpgProgramme[], startTime: number): number {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (list[mid].start <= startTime) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 export function buildEpgIndex(programmes: EpgProgramme[]): Map<string, EpgProgramme[]> {
@@ -106,7 +133,10 @@ export function buildEpgIndex(programmes: EpgProgramme[]): Map<string, EpgProgra
     if (list) list.push(programme);
     else map.set(programme.channelId, [programme]);
   }
-  for (const list of map.values()) list.sort((a, b) => a.start - b.start);
+  for (const list of map.values()) {
+    list.sort((a, b) => a.start - b.start);
+    sortedProgrammeLists.add(list);
+  }
   return map;
 }
 
@@ -116,6 +146,22 @@ export function nowNext(
   at = Date.now(),
 ): { now?: EpgProgramme; next?: EpgProgramme } {
   if (!programmes?.length) return {};
+  if (sortedProgrammeLists.has(programmes)) {
+    const hi = upperBound(programmes, at) - 1;
+    let now: EpgProgramme | undefined;
+    for (let i = hi; i >= 0; i--) {
+      const programme = programmes[i];
+      if (at - programme.start > MAX_PROGRAMME_SPAN_MS) break;
+      if (now && programme.start < now.start) break;
+      if (programme.stop > at) {
+        now = programme;
+      }
+    }
+    const after = now ? now.stop : at + 1;
+    const nextIdx = lowerBound(programmes, after);
+    const next = nextIdx < programmes.length ? programmes[nextIdx] : undefined;
+    return { now, next };
+  }
   let now: EpgProgramme | undefined;
   for (const programme of programmes) {
     if (programme.start <= at && programme.stop > at) {
@@ -130,4 +176,18 @@ export function nowNext(
     }
   }
   return { now, next };
+}
+
+/** Return up to `limit` upcoming programmes starting at or after `after`. */
+export function nextProgrammes(
+  programmes: EpgProgramme[] | undefined,
+  after: number,
+  limit = 4,
+): EpgProgramme[] {
+  if (!programmes?.length || limit <= 0) return [];
+  if (sortedProgrammeLists.has(programmes)) {
+    const idx = lowerBound(programmes, after);
+    return programmes.slice(idx, idx + limit);
+  }
+  return programmes.filter((programme) => programme.start >= after).slice(0, limit);
 }

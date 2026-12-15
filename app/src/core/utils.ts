@@ -181,3 +181,14 @@ export function uniq<T>(values: T[]): T[] {
 export function sortRu(a: string, b: string): number {
   return a.localeCompare(b, 'ru', { sensitivity: 'base', numeric: true });
 }
+
+export function compareSemver(a: string, b: string): number {
+  const left = String(a || '').replace(/^v/i, '').split('.').map((part) => parseInt(part, 10) || 0);
+  const right = String(b || '').replace(/^v/i, '').split('.').map((part) => parseInt(part, 10) || 0);
+  const len = Math.max(left.length, right.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}

@@ -643,4 +643,44 @@ describe('MkvDemuxer seek', () => {
     expect(parsed.samples.length).toBeGreaterThan(0);
     expect(parsed.samples[0].is_sync).toBe(true);
   });
+
+  it('skips large unbuffered top-level elements incrementally without retaining them in RAM', async () => {
+    const voidSize = 512 * 1024;
+    // 4-byte EBML VINT for 512*1024 = 0x10080000
+    const voidElem = new Uint8Array(1 + 4 + voidSize);
+    voidElem[0] = 0xec;
+    voidElem[1] = 0x10;
+    voidElem[2] = 0x08;
+    voidElem[3] = 0x00;
+    voidElem[4] = 0x00;
+
+    // Locate Segment unknown-size header (18 53 80 67 01 FF FF FF FF FF FF FF) in buildMkv()
+    const full = buildMkv();
+    const segIdx = full.findIndex(
+      (_, i) => full[i] === 0x18 && full[i + 1] === 0x53 && full[i + 2] === 0x80 && full[i + 3] === 0x67,
+    );
+    expect(segIdx).toBeGreaterThan(0);
+    // Find size VINT length right after 4-byte Segment ID
+    const vintFirst = full[segIdx + 4];
+    let vintLen = 1;
+    for (let b = 0x80; b > 0; b >>= 1) {
+      if (vintFirst & b) break;
+      vintLen++;
+    }
+    const splitAt = segIdx + 4 + vintLen;
+    // Rebuild as unknown-size Segment so inserting 512 KB Void does not invalidate outer Segment size
+    const unknownSeg = [0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+    const head = full.slice(0, segIdx);
+    const body = full.slice(splitAt);
+    const combined = new Uint8Array(head.length + unknownSeg.length + voidElem.length + body.length);
+    combined.set(head, 0);
+    combined.set(unknownSeg, head.length);
+    combined.set(voidElem, head.length + unknownSeg.length);
+    combined.set(body, head.length + unknownSeg.length + voidElem.length);
+
+    const { info, segments } = await runDemuxer(combined, 64 * 1024);
+    expect(info.codecs).toContain('avc1.42c01e');
+    const parsed = await parseFmp4(info.initSegment, segments);
+    expect(parsed.samples.length).toBe(3);
+  });
 });

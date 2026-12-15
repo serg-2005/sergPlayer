@@ -34,9 +34,26 @@ try {
 
 var DIAG_FILE = require('path').join(__dirname, 'diag.log');
 var FETCH_LOG = require('path').join(__dirname, 'fetch.log');
+var FETCH_LOG_MAX = 1024 * 1024;
+var fetchLogWrites = 0;
 
 function fetchNote(text) {
+  if (!diagTimer) return;
   try {
+    fetchLogWrites += 1;
+    if (fetchLogWrites % 25 === 1) {
+      try {
+        if (fs.statSync(FETCH_LOG).size >= FETCH_LOG_MAX) {
+          try {
+            fs.renameSync(FETCH_LOG, FETCH_LOG + '.old');
+          } catch (rotateErr) {
+            fs.writeFileSync(FETCH_LOG, '');
+          }
+        }
+      } catch (statErr) {
+        /* log file does not exist yet */
+      }
+    }
     fs.appendFileSync(FETCH_LOG, new Date().toISOString() + ' ' + text + '\n');
   } catch (error) {
     /* ignore */
@@ -61,30 +78,99 @@ function diagNumberAfter(text, label) {
   return j > i ? Number(rest.slice(i, j)) : -1;
 }
 
+var cachedAppPid = '';
+var cachedAppPidAt = 0;
+
+function readAppRssMb() {
+  var now = Date.now();
+  if (cachedAppPid && now - cachedAppPidAt < 60000) {
+    try {
+      var cachedStatus = fs.readFileSync('/proc/' + cachedAppPid + '/status', 'utf8');
+      var cachedRss = diagNumberAfter(cachedStatus, 'VmRSS:');
+      if (cachedRss > 0) return Math.round(cachedRss / 1024);
+    } catch (ignore) {
+      cachedAppPid = '';
+    }
+  }
+  var appRss = null;
+  try {
+    var entries = fs.readdirSync('/proc');
+    for (var i = 0; i < entries.length; i++) {
+      if (!/^[0-9]+$/.test(entries[i])) continue;
+      var base = '/proc/' + entries[i];
+      var cmd = '';
+      try {
+        cmd = fs.readFileSync(base + '/cmdline', 'utf8');
+      } catch (error) {
+        continue;
+      }
+      if (cmd.indexOf('com.serg4.player') < 0 || cmd.indexOf('player.phone') >= 0) continue;
+      var status = fs.readFileSync(base + '/status', 'utf8');
+      var rss = diagNumberAfter(status, 'VmRSS:');
+      if (rss > 0) {
+        cachedAppPid = entries[i];
+        cachedAppPidAt = now;
+        appRss = Math.round(rss / 1024);
+        break;
+      }
+    }
+  } catch (error) {
+    /* process scan is best-effort */
+  }
+  return appRss;
+}
+
+function readMemoryInfo() {
+  var memTotalMb = null;
+  var memFreeMb = null;
+  var memUsedMb = null;
+  try {
+    var mem = fs.readFileSync('/proc/meminfo', 'utf8');
+    var totalKb = diagNumberAfter(mem, 'MemTotal:');
+    var availKb = diagNumberAfter(mem, 'MemAvailable:');
+    if (availKb < 0) {
+      var freeKb = Math.max(0, diagNumberAfter(mem, 'MemFree:'));
+      var buffersKb = Math.max(0, diagNumberAfter(mem, 'Buffers:'));
+      var cachedKb = Math.max(0, diagNumberAfter(mem, 'Cached:'));
+      if (freeKb + buffersKb + cachedKb > 0) availKb = freeKb + buffersKb + cachedKb;
+    }
+    if (totalKb > 0 && availKb >= 0) {
+      memTotalMb = Math.round(totalKb / 1024);
+      memFreeMb = Math.round(availKb / 1024);
+      memUsedMb = Math.max(0, memTotalMb - memFreeMb);
+    }
+  } catch (ignore) {
+    /* /proc/meminfo unavailable outside Linux */
+  }
+  if (memTotalMb === null || memFreeMb === null) {
+    try {
+      var osMod = require('os');
+      var totalBytes = osMod.totalmem();
+      var freeBytes = osMod.freemem();
+      if (totalBytes > 0) {
+        memTotalMb = Math.round(totalBytes / 1024 / 1024);
+        memFreeMb = Math.round(freeBytes / 1024 / 1024);
+        memUsedMb = Math.max(0, memTotalMb - memFreeMb);
+      }
+    } catch (ignore) {
+      /* ignore */
+    }
+  }
+  return {
+    memTotalMb: memTotalMb,
+    memUsedMb: memUsedMb,
+    memFreeMb: memFreeMb,
+    appRssMb: readAppRssMb(),
+    svcRssMb: Math.round(process.memoryUsage().rss / 1024 / 1024)
+  };
+}
+
 function diagSample() {
   try {
     var mem = fs.readFileSync('/proc/meminfo', 'utf8');
     var load = fs.readFileSync('/proc/loadavg', 'utf8').split(' ').slice(0, 3).join(' ');
-    var appRss = -1;
-    try {
-      var entries = fs.readdirSync('/proc');
-      for (var i = 0; i < entries.length; i++) {
-        if (!/^[0-9]+$/.test(entries[i])) continue;
-        var base = '/proc/' + entries[i];
-        var cmd = '';
-        try {
-          cmd = fs.readFileSync(base + '/cmdline', 'utf8');
-        } catch (error) {
-          continue;
-        }
-        if (cmd.indexOf('com.serg4.player') < 0 || cmd.indexOf('player.phone') >= 0) continue;
-        var status = fs.readFileSync(base + '/status', 'utf8');
-        var rss = diagNumberAfter(status, 'VmRSS:');
-        if (rss > 0) appRss = Math.round(rss / 1024);
-      }
-    } catch (error) {
-      /* process scan is best-effort */
-    }
+    var detectedAppRss = readAppRssMb();
+    var appRss = detectedAppRss != null ? detectedAppRss : -1;
     var line =
       [
         new Date().toISOString(),
@@ -131,14 +217,44 @@ var SERVICE_NAME = 'com.serg4.player.phone';
 var FIRST_PORT = 8977;
 var LAST_PORT = 8999;
 var PAGE = fs.readFileSync(__dirname + '/phone.html', 'utf8');
-var EXPIRED =
-  '<!DOCTYPE html><html lang="ru"><meta charset="utf-8">' +
-  '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-  '<body style="margin:0;background:#080d1b;color:#eff4ff;font:16px/1.5 -apple-system,Segoe UI,Roboto,Arial,sans-serif">' +
-  '<div style="max-width:560px;margin:48px auto;padding:24px">' +
-  '<h1 style="font-size:26px">Ссылка устарела</h1>' +
-  '<p style="color:#93a4c8">Откройте на телевизоре «Источники» и снова нажмите «С телефона» — появится новый QR-код.</p>' +
-  '</div></body></html>';
+
+function detectLang(parsed, request) {
+  var qLang = parsed && parsed.query && typeof parsed.query.lang === 'string'
+    ? parsed.query.lang.toLowerCase()
+    : '';
+  if (qLang === 'en' || qLang === 'ru') return qLang;
+  var accept = request && request.headers && typeof request.headers['accept-language'] === 'string'
+    ? request.headers['accept-language'].toLowerCase()
+    : '';
+  if (accept) {
+    var ruAt = accept.search(/\bru\b/);
+    var enAt = accept.search(/\ben\b/);
+    if (ruAt !== -1 && (enAt === -1 || ruAt < enAt)) return 'ru';
+    return 'en';
+  }
+  return 'ru';
+}
+
+function svcMsg(lang, ru, en) {
+  return lang === 'en' ? en : ru;
+}
+
+function expiredHtml(lang) {
+  var isEn = lang === 'en';
+  var title = isEn ? 'Link expired' : 'Ссылка устарела';
+  var text = isEn
+    ? 'Open "Sources" on your TV and tap "From phone" again — a new QR code will appear.'
+    : 'Откройте на телевизоре «Источники» и снова нажмите «С телефона» — появится новый QR-код.';
+  return (
+    '<!DOCTYPE html><html lang="' + (isEn ? 'en' : 'ru') + '"><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<body style="margin:0;background:#080d1b;color:#eff4ff;font:16px/1.5 -apple-system,Segoe UI,Roboto,Arial,sans-serif">' +
+    '<div style="max-width:560px;margin:48px auto;padding:24px">' +
+    '<h1 style="font-size:26px">' + title + '</h1>' +
+    '<p style="color:#93a4c8">' + text + '</p>' +
+    '</div></body></html>'
+  );
+}
 
 var server = null;
 var serverPort = 0;
@@ -155,6 +271,33 @@ var pendingModules = [];
 var moduleActions = [];
 var backup = null;
 var pendingImport = null;
+/* Playlist files uploaded from the phone page (plain or zip). RAM-only, a
+ * handful of slots: each one may be up to 16 MB and TV memory is tight. */
+var playlistFiles = {};
+var PLAYLIST_FILES_MAX = 4;
+var PLAYLIST_FILE_TTL_MS = 30 * 60 * 1000;
+var BACKUP_TTL_MS = 30 * 60 * 1000;
+var NODE_STORAGE_MAX_KEYS = 200;
+
+function prunePlaylistFiles(now) {
+  var tNow = now || Date.now();
+  var ids = Object.keys(playlistFiles);
+  for (var i = 0; i < ids.length; i++) {
+    var entry = playlistFiles[ids[i]];
+    if (entry && tNow - entry.at > PLAYLIST_FILE_TTL_MS) {
+      delete playlistFiles[ids[i]];
+    }
+  }
+}
+
+function getLiveBackup() {
+  if (!backup) return null;
+  if (Date.now() - backup.createdAt > BACKUP_TTL_MS) {
+    backup = null;
+    return null;
+  }
+  return backup;
+}
 /** Search query typed on the phone page, taken once by the TV. */
 var pendingSearch = null;
 /* Ads feed pushed from the standalone dashboard (or phone page). Single slot,
@@ -310,8 +453,9 @@ function readBody(request, maxBytes, done) {
     chunks.push(chunk);
   });
   request.on('end', function () {
+    var lang = request._spLang || 'ru';
     if (tooBig) {
-      done('Слишком большой запрос', null);
+      done(svcMsg(lang, 'Слишком большой запрос', 'Request too large'), null);
       return;
     }
     var parsed = null;
@@ -321,13 +465,13 @@ function readBody(request, maxBytes, done) {
       parsed = null;
     }
     if (!parsed) {
-      done('Некорректный JSON', null);
+      done(svcMsg(lang, 'Некорректный JSON', 'Invalid JSON'), null);
       return;
     }
     done(null, parsed);
   });
   request.on('error', function () {
-    done('Ошибка соединения', null);
+    done(svcMsg(request._spLang || 'ru', 'Ошибка соединения', 'Connection error'), null);
   });
 }
 
@@ -347,20 +491,89 @@ function readBuffer(request, maxBytes, done) {
     chunks.push(chunk);
   });
   request.on('end', function () {
+    var lang = request._spLang || 'ru';
     if (tooBig) {
-      done('Слишком большой запрос', null);
+      done(svcMsg(lang, 'Слишком большой запрос', 'Request too large'), null);
       return;
     }
     done(null, Buffer.concat(chunks));
   });
   request.on('error', function () {
-    done('Ошибка соединения', null);
+    done(svcMsg(request._spLang || 'ru', 'Ошибка соединения', 'Connection error'), null);
   });
 }
 
 function cleanType(value) {
   var types = ['auto', 'm3u', 'xtream', 'fxml', 'json', 'xmltv', 'torrserve'];
   return types.indexOf(value) === -1 ? 'auto' : value;
+}
+
+/* Content-Type for a downloaded playlist file: the app decodes text by
+ * extension, while the zip keeps the generic binary type. */
+function playlistContentType(name) {
+  var match = String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+  var ext = match ? match[1] : '';
+  if (ext === 'm3u' || ext === 'm3u8') return 'audio/x-mpegurl';
+  if (ext === 'xml' || ext === 'fxml') return 'application/xml';
+  if (ext === 'json') return 'application/json';
+  if (ext === 'txt') return 'text/plain';
+  return 'application/octet-stream';
+}
+
+/* The display name a playlist carries inside itself: `#PLAYLIST:<name>` in
+ * M3U-like files, `<playlist_name>` in XML/FXML, "playlist_name" in JSON. */
+function playlistNameFromBody(bytes) {
+  var text = '';
+  try {
+    text = bytes.toString('utf8');
+  } catch (error) {
+    return '';
+  }
+  if (text.charCodeAt(0) === 0xFEFF) text = text.substr(1);
+  var lines = text.split(/\r\n|\r|\n/);
+  for (var i = 0; i < lines.length; i++) {
+    var match = /^\s*#PLAYLIST\s*:\s*(.*)$/i.exec(lines[i]);
+    if (match) {
+      var directName = match[1].replace(/^\s+|\s+$/g, '').substr(0, 120);
+      if (directName) return directName;
+    }
+  }
+  var xml = /<playlist_name(?:\s[^>]*)?>([\s\S]*?)<\/playlist_name>/i.exec(text);
+  if (xml) {
+    var xmlName = xml[1];
+    if (/^<!\[CDATA\[/.test(xmlName) && /\]\]>$/.test(xmlName)) {
+      xmlName = xmlName.replace(/^<!\[CDATA\[/, '').replace(/\]\]>$/, '');
+    }
+    xmlName = xmlName.replace(/^\s+|\s+$/g, '').substr(0, 120);
+    if (xmlName) return xmlName;
+  }
+  try {
+    var parsed = JSON.parse(text);
+    if (parsed && typeof parsed.playlist_name === 'string') {
+      var jsonName = parsed.playlist_name.replace(/^\s+|\s+$/g, '').substr(0, 120);
+      if (jsonName) return jsonName;
+    }
+  } catch (error) {
+    /* not JSON */
+  }
+  return '';
+}
+
+/* Stores the upload under the file's own name (the extension drives the
+ * Content-Type) and reports the playlist's own name for the phone page. */
+function storePlaylistFile(name, bytes) {
+  var now = Date.now();
+  prunePlaylistFiles(now);
+  var id = randomId();
+  playlistFiles[id] = { name: name, bytes: bytes, at: now };
+  var ids = Object.keys(playlistFiles);
+  if (ids.length > PLAYLIST_FILES_MAX) {
+    ids.sort(function (a, b) {
+      return playlistFiles[a].at - playlistFiles[b].at;
+    });
+    while (ids.length > PLAYLIST_FILES_MAX) delete playlistFiles[ids.shift()];
+  }
+  return { id: id, name: playlistNameFromBody(bytes) || name };
 }
 
 function cleanSummary(raw) {
@@ -567,48 +780,48 @@ var NODE_MAX_TOTAL = 5 * 1024 * 1024;
 
 function builtinRequire(name) {
   if (NODE_BUILTINS.indexOf(name) === -1) {
-    throw new Error('Модуль Node "' + name + '" не разрешён');
+    throw new Error('Node module "' + name + '" is not allowed');
   }
   return require(name);
 }
 
 /** Validates {moduleId, entry, files, mount?}; returns a storable record. */
-function cleanNodeModule(payload) {
-  if (!payload || typeof payload !== 'object') return { ok: false, error: 'Некорректные данные' };
+function cleanNodeModule(payload, lang) {
+  if (!payload || typeof payload !== 'object') return { ok: false, error: svcMsg(lang, 'Некорректные данные', 'Invalid payload') };
   var moduleId = typeof payload.moduleId === 'string' ? payload.moduleId.replace(/^\s+|\s+$/g, '') : '';
-  if (!NODE_MODULE_ID_RE.test(moduleId)) return { ok: false, error: 'Некорректный id модуля' };
+  if (!NODE_MODULE_ID_RE.test(moduleId)) return { ok: false, error: svcMsg(lang, 'Некорректный id модуля', 'Invalid module id') };
   var entry = typeof payload.entry === 'string' ? payload.entry.replace(/^\s+|\s+$/g, '') : '';
-  if (!entry || entry.length > 80) return { ok: false, error: 'Некорректный entry (строка до 80 символов)' };
+  if (!entry || entry.length > 80) return { ok: false, error: svcMsg(lang, 'Некорректный entry (строка до 80 символов)', 'Invalid entry (string up to 80 chars)') };
   var rawFiles = payload.files;
   if (!rawFiles || typeof rawFiles !== 'object' || Array.isArray(rawFiles)) {
-    return { ok: false, error: 'files должен быть объектом {имя: base64}' };
+    return { ok: false, error: svcMsg(lang, 'files должен быть объектом {имя: base64}', 'files must be an object {name: base64}') };
   }
   var names = Object.keys(rawFiles);
   if (!names.length || names.length > NODE_MAX_FILES) {
-    return { ok: false, error: 'Файлов должно быть от 1 до ' + NODE_MAX_FILES };
+    return { ok: false, error: svcMsg(lang, 'Файлов должно быть от 1 до ' + NODE_MAX_FILES, 'Files count must be 1 to ' + NODE_MAX_FILES) };
   }
   var files = {};
   var total = 0;
   for (var i = 0; i < names.length; i++) {
     var name = names[i];
-    if (!name || name.length > 80) return { ok: false, error: 'Некорректное имя файла' };
+    if (!name || name.length > 80) return { ok: false, error: svcMsg(lang, 'Некорректное имя файла', 'Invalid file name') };
     var decoded = decodeBase64(rawFiles[name]);
-    if (!decoded) return { ok: false, error: 'Некорректный base64 файла "' + name + '"' };
+    if (!decoded) return { ok: false, error: svcMsg(lang, 'Некорректный base64 файла "' + name + '"', 'Invalid base64 for file "' + name + '"') };
     total += decoded.length;
-    if (total > NODE_MAX_TOTAL) return { ok: false, error: 'Суммарный размер файлов превышает 5 МБ' };
+    if (total > NODE_MAX_TOTAL) return { ok: false, error: svcMsg(lang, 'Суммарный размер файлов превышает 5 МБ', 'Total file size exceeds 5 MB') };
     files[name] = rawFiles[name];
   }
-  if (!files[entry]) return { ok: false, error: 'Файл entry отсутствует в files' };
+  if (!files[entry]) return { ok: false, error: svcMsg(lang, 'Файл entry отсутствует в files', 'File entry is missing in files') };
   var mount = typeof payload.mount === 'string' ? payload.mount.replace(/^\s+|\s+$/g, '') : '';
   if (mount && !NODE_MOUNT_RE.test(mount)) {
-    return { ok: false, error: 'Некорректный mount (путь, начинающийся с /)' };
+    return { ok: false, error: svcMsg(lang, 'Некорректный mount (путь, начинающийся с /)', 'Invalid mount (path starting with /)') };
   }
   return { ok: true, moduleId: moduleId, entry: entry, files: files, mount: mount };
 }
 
 /** Stores (or overwrites) a module's engine files by module id. */
-function putNodeModule(payload) {
-  var cleaned = cleanNodeModule(payload);
+function putNodeModule(payload, lang) {
+  var cleaned = cleanNodeModule(payload, lang);
   if (!cleaned.ok) return cleaned;
   nodeModules[cleaned.moduleId] = {
     entry: cleaned.entry,
@@ -632,21 +845,21 @@ function stopActiveNodeEngine() {
 }
 
 /** Compiles and starts the engine of a stored module. */
-function startNodeEngine(payload) {
+function startNodeEngine(payload, lang) {
   var moduleId = payload && typeof payload.moduleId === 'string'
     ? payload.moduleId.replace(/^\s+|\s+$/g, '')
     : '';
   var module = nodeModules[moduleId];
-  if (!module) return { ok: false, error: 'Модуль не загружен (сначала /api/node-module)' };
+  if (!module) return { ok: false, error: svcMsg(lang, 'Модуль не загружен (сначала /api/node-module)', 'Module not loaded (/api/node-module first)') };
   var buffer = decodeBase64(module.files[module.entry]);
-  if (!buffer) return { ok: false, error: 'Файл entry повреждён' };
+  if (!buffer) return { ok: false, error: svcMsg(lang, 'Файл entry повреждён', 'Entry file is corrupted') };
   var code = buffer.toString('utf8');
   var compiled;
   try {
     /* eslint-disable-next-line no-new-func */
     compiled = new Function('require', '__spNode', 'module', 'exports', code);
   } catch (error) {
-    return { ok: false, error: 'Ошибка компиляции: ' + (error && error.message ? error.message : String(error)) };
+    return { ok: false, error: svcMsg(lang, 'Ошибка компиляции: ', 'Compile error: ') + (error && error.message ? error.message : String(error)) };
   }
   var spNode = {
     storage: {
@@ -654,7 +867,14 @@ function startNodeEngine(payload) {
         return nodeStorage[String(key)];
       },
       set: function (key, value) {
-        nodeStorage[String(key)] = value;
+        var k = String(key);
+        if (!Object.prototype.hasOwnProperty.call(nodeStorage, k)) {
+          var existingKeys = Object.keys(nodeStorage);
+          while (existingKeys.length >= NODE_STORAGE_MAX_KEYS) {
+            delete nodeStorage[existingKeys.shift()];
+          }
+        }
+        nodeStorage[k] = value;
       }
     },
     log: function (msg) {
@@ -668,7 +888,7 @@ function startNodeEngine(payload) {
   try {
     result = compiled(builtinRequire, spNode, moduleObj, exportsObj);
   } catch (error) {
-    return { ok: false, error: 'Ошибка запуска: ' + (error && error.message ? error.message : String(error)) };
+    return { ok: false, error: svcMsg(lang, 'Ошибка запуска: ', 'Startup error: ') + (error && error.message ? error.message : String(error)) };
   }
   var handler = null;
   var stop = null;
@@ -683,7 +903,7 @@ function startNodeEngine(payload) {
   } else if (moduleObj.exports && typeof moduleObj.exports === 'function') {
     handler = moduleObj.exports;
   }
-  if (!handler) return { ok: false, error: 'Движок не вернул handler(req, res)' };
+  if (!handler) return { ok: false, error: svcMsg(lang, 'Движок не вернул handler(req, res)', 'Engine did not return handler(req, res)') };
   stopActiveNodeEngine();
   activeNodeEngine = { moduleId: moduleId, mount: module.mount || '', handler: handler, stop: stop };
   return { ok: true, moduleId: moduleId };
@@ -791,12 +1011,13 @@ function fetchProxiedText(target, callback, redirects, insecure, extraHeaders, m
       // Some TV firmware ships an old CA store. Retry once without certificate
       // verification; safe because the proxy only reaches whitelisted hosts.
       done = true;
-      fetchProxiedText(target, callback, redirects, true);
+      fetchProxiedText(target, callback, redirects, true, extraHeaders, method, body);
       return;
     }
     finish(new Error('Ошибка прокси: ' + (error && error.message ? error.message : 'соединение')));
   }
 
+  var postBody = method === 'POST' ? (body || '') : '';
   var upstreamRequest;
   try {
     var requestOptions = {
@@ -812,6 +1033,9 @@ function fetchProxiedText(target, callback, redirects, insecure, extraHeaders, m
         'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8'
       }, extraHeaders || {})
     };
+    if (requestOptions.method === 'POST') {
+      requestOptions.headers['Content-Length'] = Buffer.byteLength(postBody);
+    }
     if (parsed.protocol === 'https:') {
       requestOptions.rejectUnauthorized = !insecure;
       if (!insecure && ISRG_ROOT) requestOptions.ca = ISRG_ROOT;
@@ -828,7 +1052,17 @@ function fetchProxiedText(target, callback, redirects, insecure, extraHeaders, m
         }
         done = true;
         var sameHost = url.parse(redirectTarget).hostname === parsed.hostname;
-        fetchProxiedText(redirectTarget, callback, redirects + 1, insecure, sameHost ? extraHeaders : undefined);
+        var nextMethod = (status === 307 || status === 308) ? method : 'GET';
+        var nextBody = (status === 307 || status === 308) ? body : '';
+        fetchProxiedText(
+          redirectTarget,
+          callback,
+          redirects + 1,
+          insecure,
+          sameHost ? extraHeaders : undefined,
+          nextMethod,
+          nextBody
+        );
         return;
       }
 
@@ -886,8 +1120,7 @@ function fetchProxiedText(target, callback, redirects, insecure, extraHeaders, m
     finish(new Error('Прокси не ответил вовремя'));
   });
   if (requestOptions.method === 'POST') {
-    requestOptions.headers['Content-Length'] = Buffer.byteLength(body || '');
-    upstreamRequest.write(body || '');
+    upstreamRequest.write(postBody);
   }
   upstreamRequest.on('error', handleError);
   upstreamRequest.end();
@@ -908,7 +1141,8 @@ var PROXY_HEADER_ALLOWLIST = {
   'x-requested-with': 'X-Requested-With',
   accept: 'Accept',
   'accept-language': 'Accept-Language',
-  'content-type': 'Content-Type'
+  'content-type': 'Content-Type',
+  'dle-api-token': 'DLE-API-TOKEN'
 };
 
 /** App-provided request headers, limited to the names parsers really need. */
@@ -1052,15 +1286,22 @@ function reachableLookup(port, timeoutMs) {
 }
 
 /** Like proxyFetch, but answers JSON with status, set-cookie headers and base64 body. */
-function proxyFetchRaw(target, response, extraHeaders, method, body, hop) {
+function proxyFetchRaw(target, response, extraHeaders, method, body, hop, lang) {
   hop = hop || 0;
+  var done = false;
+  function finish(code, payload) {
+    if (done) return;
+    done = true;
+    sendJson(response, code, payload);
+  }
   var parsed = url.parse(String(target || ''));
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    sendJson(response, 400, { ok: false, error: 'Неподдерживаемая схема' });
+    finish(400, { ok: false, error: svcMsg(lang, 'Неподдерживаемая схема', 'Unsupported scheme') });
     return;
   }
   var transport = parsed.protocol === 'https:' ? https : http;
   var defaultPort = parsed.protocol === 'https:' ? 443 : 80;
+  var postText = method === 'POST' ? (body || '') : '';
   var options = {
     protocol: parsed.protocol,
     hostname: parsed.hostname,
@@ -1074,6 +1315,9 @@ function proxyFetchRaw(target, response, extraHeaders, method, body, hop) {
       'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8'
     }, extraHeaders || {})
   };
+  if (options.method === 'POST') {
+    options.headers['Content-Length'] = Buffer.byteLength(postText);
+  }
   if (parsed.protocol === 'https:') {
     options.rejectUnauthorized = false;
   }
@@ -1084,23 +1328,35 @@ function proxyFetchRaw(target, response, extraHeaders, method, body, hop) {
       upstream.resume();
       var nextTarget = url.resolve(String(target), location);
       if (!isAllowedTarget(nextTarget)) {
-        sendJson(response, 400, { ok: false, error: 'Прокси перенаправил на недопустимый адрес' });
+        finish(400, { ok: false, error: svcMsg(lang, 'Прокси перенаправил на недопустимый адрес', 'Proxy redirected to a disallowed URL') });
         return;
       }
-      proxyFetchRaw(nextTarget, response, extraHeaders, method, body, hop + 1);
+      var sameHost = url.parse(nextTarget).hostname === parsed.hostname;
+      var nextMethod = (status === 307 || status === 308) ? method : 'GET';
+      var nextBody = (status === 307 || status === 308) ? body : '';
+      done = true;
+      proxyFetchRaw(nextTarget, response, sameHost ? extraHeaders : undefined, nextMethod, nextBody, hop + 1, lang);
       return;
     }
     var chunks = [];
     var total = 0;
+    var tooBig = false;
     upstream.on('data', function (chunk) {
-      if (total > 8 * 1024 * 1024) return;
+      if (tooBig) return;
       total += chunk.length;
+      if (total > 8 * 1024 * 1024) {
+        tooBig = true;
+        finish(502, { ok: false, error: svcMsg(lang, 'Ответ прокси слишком большой', 'Proxy response too large') });
+        upstream.destroy();
+        return;
+      }
       chunks.push(chunk);
     });
     upstream.on('end', function () {
+      if (done || tooBig) return;
       var buffer = Buffer.concat(chunks);
       fetchNote('raw done ' + (upstream.statusCode || 0) + ' ' + target);
-      sendJson(response, 200, {
+      finish(200, {
         ok: true,
         status: upstream.statusCode || 0,
         location: upstream.headers.location || '',
@@ -1109,20 +1365,22 @@ function proxyFetchRaw(target, response, extraHeaders, method, body, hop) {
         bodyBase64: buffer.toString('base64')
       });
     });
+    upstream.on('error', function (error) {
+      fetchNote('raw upstream error ' + ((error && error.message) || ''));
+      finish(502, { ok: false, error: String((error && error.message) || error) });
+    });
   });
   request.on('error', function (error) {
     fetchNote('raw error ' + ((error && error.code) || '') + ' ' + ((error && error.message) || ''));
-    sendJson(response, 502, { ok: false, error: String((error && error.message) || error) });
+    finish(502, { ok: false, error: String((error && error.message) || error) });
   });
   request.setTimeout(25000, function () {
     fetchNote('raw timeout ' + target);
+    finish(504, { ok: false, error: svcMsg(lang, 'Прокси не ответил вовремя', 'Proxy timed out') });
     request.destroy();
-    sendJson(response, 504, { ok: false, error: 'Прокси не ответил вовремя' });
   });
   if (options.method === 'POST') {
-    var text = body || '';
-    options.headers['Content-Length'] = Buffer.byteLength(text);
-    request.write(text);
+    request.write(postText);
   }
   request.end();
 }
@@ -1143,6 +1401,11 @@ function handle(request, response) {
   var parsed = url.parse(request.url, true);
   var pathname = parsed.pathname || '/';
   var room = parsed.query.room || '';
+  var lang = detectLang(parsed, request);
+  var errExpired = svcMsg(lang, 'Ссылка устарела', 'Link expired');
+  var errNeedPost = svcMsg(lang, 'Нужен POST', 'POST required');
+  var errLocalOnly = svcMsg(lang, 'Доступно только приложению на телевизоре', 'Available only to the TV app');
+  request._spLang = lang;
 
   if (request.method === 'OPTIONS') {
     send(response, 204, 'text/plain', '');
@@ -1155,25 +1418,25 @@ function handle(request, response) {
     var proxyMethod = String(parsed.query.method || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
     var proxyBody = proxyMethod === 'POST' && typeof parsed.query.body === 'string' ? parsed.query.body.slice(0, 65536) : '';
     if (!isLocalRequest(request)) {
-      sendJson(response, 403, { ok: false, error: 'Доступно только приложению на телевизоре' });
+      sendJson(response, 403, { ok: false, error: errLocalOnly });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     var proxyTarget = typeof parsed.query.url === 'string' ? parsed.query.url : '';
     if (!allowedHosts().length) {
-      sendJson(response, 403, { ok: false, error: 'Прокси отключён' });
+      sendJson(response, 403, { ok: false, error: svcMsg(lang, 'Прокси отключён', 'Proxy disabled') });
       return;
     }
     if (!isAllowedTarget(proxyTarget)) {
-      sendJson(response, 400, { ok: false, error: 'Адрес не входит в список разрешённых' });
+      sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Адрес не входит в список разрешённых', 'URL host is not allowed') });
       return;
     }
     if (withCookies) {
       fetchNote('start raw ' + proxyTarget);
-      proxyFetchRaw(proxyTarget, response, extraHeaders, proxyMethod, proxyBody);
+      proxyFetchRaw(proxyTarget, response, extraHeaders, proxyMethod, proxyBody, 0, lang);
       return;
     }
     fetchNote('start ' + proxyTarget);
@@ -1183,7 +1446,7 @@ function handle(request, response) {
 
   if (pathname === '/' || pathname === '/index.html') {
     if (!token || room !== token) {
-      send(response, 403, 'text/html; charset=utf-8', EXPIRED);
+      send(response, 403, 'text/html; charset=utf-8', expiredHtml(lang));
       return;
     }
     send(response, 200, 'text/html; charset=utf-8', PAGE.replace(/__ROOM__/g, token));
@@ -1195,13 +1458,60 @@ function handle(request, response) {
     return;
   }
 
-  if (pathname === '/api/sysinfo') {
+  if (pathname === '/api/check-update') {
     if (!isLocalRequest(request)) {
-      sendJson(response, 403, { ok: false, error: 'Доступно только приложению на телевизоре' });
+      sendJson(response, 403, { ok: false, error: 'Forbidden' });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: 'Expired' });
+      return;
+    }
+    var ghOpts = {
+      hostname: 'api.github.com',
+      port: 443,
+      path: '/repos/serg-2005/sergPlayer/releases/latest',
+      method: 'GET',
+      headers: {
+        'User-Agent': 'sergPlayer-webOS',
+        'Accept': 'application/vnd.github+json'
+      }
+    };
+    if (ISRG_ROOT) ghOpts.ca = ISRG_ROOT;
+    var ghReq = https.request(ghOpts, function (upRes) {
+      var bodyChunks = [];
+      upRes.on('data', function (c) { bodyChunks.push(c); });
+      upRes.on('end', function () {
+        if ((upRes.statusCode || 0) >= 400) {
+          sendJson(response, 502, { ok: false, error: 'HTTP ' + upRes.statusCode });
+          return;
+        }
+        try {
+          var parsedGh = JSON.parse(Buffer.concat(bodyChunks).toString('utf8'));
+          sendJson(response, 200, { ok: true, release: parsedGh });
+        } catch (e) {
+          sendJson(response, 502, { ok: false, error: 'Invalid JSON' });
+        }
+      });
+    });
+    ghReq.setTimeout(10000, function () {
+      ghReq.destroy();
+      sendJson(response, 504, { ok: false, error: 'Timeout' });
+    });
+    ghReq.on('error', function (err) {
+      sendJson(response, 502, { ok: false, error: String((err && err.message) || err) });
+    });
+    ghReq.end();
+    return;
+  }
+
+  if (pathname === '/api/sysinfo') {
+    if (!isLocalRequest(request)) {
+      sendJson(response, 403, { ok: false, error: errLocalOnly });
+      return;
+    }
+    if (!token || room !== token) {
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     // The webview cannot read /proc itself; the service reads the system
@@ -1248,17 +1558,29 @@ function handle(request, response) {
         tempErr += (' ' + String((error && error.message) || error)).trim();
       }
     }
-    sendJson(response, 200, { ok: true, load1: load1, cpuTempC: cpuTempC, tempZone: tempZone, tempErr: tempErr || null });
+    var memInfo = readMemoryInfo();
+    sendJson(response, 200, {
+      ok: true,
+      load1: load1,
+      cpuTempC: cpuTempC,
+      tempZone: tempZone,
+      tempErr: tempErr || null,
+      memTotalMb: memInfo.memTotalMb,
+      memUsedMb: memInfo.memUsedMb,
+      memFreeMb: memInfo.memFreeMb,
+      appRssMb: memInfo.appRssMb,
+      svcRssMb: memInfo.svcRssMb
+    });
     return;
   }
 
   if (pathname === '/api/submit') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function (error, payload) {
@@ -1268,7 +1590,7 @@ function handle(request, response) {
       }
       var item = cleanItem(payload);
       if (!item) {
-        sendJson(response, 400, { ok: false, error: 'Укажите корректную ссылку на плейлист' });
+        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Укажите корректную ссылку на плейлист', 'Enter a valid playlist URL') });
         return;
       }
       pending = item;
@@ -1279,7 +1601,7 @@ function handle(request, response) {
 
   if (pathname === '/api/pending') {
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     var items = pending ? [pending] : [];
@@ -1289,11 +1611,11 @@ function handle(request, response) {
 
   if (pathname === '/api/ack-pending') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     pending = null;
@@ -1303,11 +1625,11 @@ function handle(request, response) {
 
   if (pathname === '/api/search') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function (error, payload) {
@@ -1317,7 +1639,7 @@ function handle(request, response) {
       }
       var query = payload && typeof payload.query === 'string' ? payload.query.trim().slice(0, 120) : '';
       if (!query) {
-        sendJson(response, 400, { ok: false, error: 'Пустой запрос' });
+        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Пустой запрос', 'Empty query') });
         return;
       }
       pendingSearch = query;
@@ -1328,7 +1650,7 @@ function handle(request, response) {
 
   if (pathname === '/api/search-take') {
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     var takenQuery = pendingSearch || '';
@@ -1339,7 +1661,7 @@ function handle(request, response) {
 
   if (pathname === '/api/sources') {
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     sendJson(response, 200, { ok: true, sources: sources });
@@ -1348,11 +1670,11 @@ function handle(request, response) {
 
   if (pathname === '/api/sync') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function (error, payload) {
@@ -1368,7 +1690,7 @@ function handle(request, response) {
 
   if (pathname === '/api/actions') {
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     sendJson(response, 200, { ok: true, items: actions });
@@ -1377,11 +1699,11 @@ function handle(request, response) {
 
   if (pathname === '/api/action') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function (error, payload) {
@@ -1390,7 +1712,7 @@ function handle(request, response) {
         return;
       }
       if (!queueAction(payload)) {
-        sendJson(response, 400, { ok: false, error: 'Некорректное действие' });
+        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Некорректное действие', 'Invalid action') });
         return;
       }
       sendJson(response, 200, { ok: true });
@@ -1400,11 +1722,11 @@ function handle(request, response) {
 
   if (pathname === '/api/ack') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function (error, payload) {
@@ -1422,11 +1744,11 @@ function handle(request, response) {
 
   if (pathname === '/api/modules-sync') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function (error, payload) {
@@ -1442,22 +1764,22 @@ function handle(request, response) {
 
   if (pathname === '/api/module-upload') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     var uploadType = String(request.headers['content-type'] || '').toLowerCase();
     if (uploadType &&
         uploadType.indexOf('application/zip') === -1 &&
         uploadType.indexOf('application/octet-stream') === -1) {
-      sendJson(response, 400, { ok: false, error: 'Ожидается ZIP-архив' });
+      sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Ожидается ZIP-архив', 'ZIP archive expected') });
       return;
     }
     if (pendingModules.length >= 10) {
-      sendJson(response, 429, { ok: false, error: 'Очередь переполнена' });
+      sendJson(response, 429, { ok: false, error: svcMsg(lang, 'Очередь переполнена', 'Queue is full') });
       return;
     }
     var uploadName = typeof parsed.query.name === 'string'
@@ -1470,7 +1792,7 @@ function handle(request, response) {
         return;
       }
       if (!isZipBytes(buffer)) {
-        sendJson(response, 400, { ok: false, error: 'Это не ZIP-архив' });
+        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Это не ZIP-архив', 'Not a ZIP archive') });
         return;
       }
       var id = randomId();
@@ -1487,7 +1809,7 @@ function handle(request, response) {
 
   if (pathname === '/api/pending-modules') {
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     sendJson(response, 200, { ok: true, items: pendingModuleItems() });
@@ -1496,11 +1818,11 @@ function handle(request, response) {
 
   if (pathname === '/api/ack-modules') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function (error, payload) {
@@ -1516,11 +1838,11 @@ function handle(request, response) {
 
   if (pathname === '/api/module-action') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function (error, payload) {
@@ -1530,7 +1852,7 @@ function handle(request, response) {
       }
       var queued = queueModuleAction(payload);
       if (!queued) {
-        sendJson(response, 400, { ok: false, error: 'Некорректное действие' });
+        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Некорректное действие', 'Invalid action') });
         return;
       }
       sendJson(response, 200, { ok: true, id: moduleActions[moduleActions.length - 1].id });
@@ -1540,7 +1862,7 @@ function handle(request, response) {
 
   if (pathname === '/api/module-actions') {
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     sendJson(response, 200, { ok: true, items: moduleActions });
@@ -1549,11 +1871,11 @@ function handle(request, response) {
 
   if (pathname === '/api/ack-module-actions') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function (error, payload) {
@@ -1569,10 +1891,57 @@ function handle(request, response) {
 
   if (pathname === '/api/modules') {
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     sendJson(response, 200, { ok: true, modules: modules });
+    return;
+  }
+
+  /* ── playlist file upload (phone page) ─────────────────────────────────── */
+
+  if (pathname === '/api/playlist-file') {
+    if (request.method === 'POST') {
+      if (!token || room !== token) {
+        sendJson(response, 403, { ok: false, error: errExpired });
+        return;
+      }
+      var playlistName = typeof parsed.query.name === 'string'
+        ? parsed.query.name.replace(/^\s+|\s+$/g, '').substr(0, 120)
+        : '';
+      if (!playlistName) playlistName = 'playlist.m3u';
+      readBuffer(request, 16 * 1024 * 1024, function (error, buffer) {
+        if (error) {
+          sendJson(response, 413, { ok: false, error: error });
+          return;
+        }
+        if (!buffer || !buffer.length) {
+          sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Пустой файл', 'Empty file') });
+          return;
+        }
+        var storedPlaylist = storePlaylistFile(playlistName, buffer);
+        sendJson(response, 200, {
+          ok: true,
+          url: '/api/playlist-file?id=' + encodeURIComponent(storedPlaylist.id) + '&room=' + encodeURIComponent(token),
+          name: storedPlaylist.name
+        });
+      });
+      return;
+    }
+    if (!token || room !== token) {
+      sendJson(response, 403, { ok: false, error: errExpired });
+      return;
+    }
+    prunePlaylistFiles(Date.now());
+    var playlistFileId = typeof parsed.query.id === 'string' ? parsed.query.id : '';
+    var playlistEntry = playlistFileId && Object.prototype.hasOwnProperty.call(playlistFiles, playlistFileId)
+      ? playlistFiles[playlistFileId]
+      : null;
+    if (!playlistEntry) {
+      sendJson(response, 404, { ok: false, error: svcMsg(lang, 'Файл не найден', 'File not found') });
+      return;
+    }
+    send(response, 200, playlistContentType(playlistEntry.name), playlistEntry.bytes);
     return;
   }
 
@@ -1581,7 +1950,7 @@ function handle(request, response) {
   if (pathname === '/api/backup') {
     if (request.method === 'POST') {
       if (!token || room !== token) {
-        sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+        sendJson(response, 403, { ok: false, error: errExpired });
         return;
       }
       readBody(request, 15 * 1024 * 1024, function (error, payload) {
@@ -1591,7 +1960,7 @@ function handle(request, response) {
         }
         var decoded = decodeBase64(payload && payload.bytesBase64);
         if (!decoded || decoded.length > 10 * 1024 * 1024) {
-          sendJson(response, 400, { ok: false, error: 'Некорректный архив' });
+          sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Некорректный архив', 'Invalid archive') });
           return;
         }
         var backupName = typeof payload.name === 'string'
@@ -1613,13 +1982,14 @@ function handle(request, response) {
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
+    var liveBackup = getLiveBackup();
     sendJson(response, 200, {
       ok: true,
-      backup: backup
-        ? { id: backup.id, name: backup.name, createdAt: backup.createdAt, size: backup.size }
+      backup: liveBackup
+        ? { id: liveBackup.id, name: liveBackup.name, createdAt: liveBackup.createdAt, size: liveBackup.size }
         : null
     });
     return;
@@ -1628,14 +1998,15 @@ function handle(request, response) {
   var backupMatch = pathname.match(/^\/api\/backup\/([^/]+)$/);
   if (backupMatch) {
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
-    if (!backup || decodeURIComponent(backupMatch[1]) !== backup.id) {
-      sendJson(response, 404, { ok: false, error: 'Архив не найден' });
+    var activeBackup = getLiveBackup();
+    if (!activeBackup || decodeURIComponent(backupMatch[1]) !== activeBackup.id) {
+      sendJson(response, 404, { ok: false, error: svcMsg(lang, 'Архив не найден', 'Archive not found') });
       return;
     }
-    var bytes = Buffer.from(backup.bytesBase64, 'base64');
+    var bytes = Buffer.from(activeBackup.bytesBase64, 'base64');
     response.writeHead(200, {
       'Content-Type': 'application/zip',
       'Content-Disposition': 'attachment; filename="sergplayer-backup.zip"',
@@ -1651,11 +2022,11 @@ function handle(request, response) {
 
   if (pathname === '/api/import') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     var importName = typeof parsed.query.name === 'string'
@@ -1668,7 +2039,7 @@ function handle(request, response) {
         return;
       }
       if (!isZipBytes(buffer)) {
-        sendJson(response, 400, { ok: false, error: 'Это не ZIP-архив' });
+        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Это не ZIP-архив', 'Not a ZIP archive') });
         return;
       }
       var id = randomId();
@@ -1681,7 +2052,7 @@ function handle(request, response) {
 
   if (pathname === '/api/pending-import') {
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     sendJson(response, 200, { ok: true, item: importItem() });
@@ -1690,11 +2061,11 @@ function handle(request, response) {
 
   if (pathname === '/api/ack-import') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     pendingImport = null;
@@ -1706,11 +2077,11 @@ function handle(request, response) {
 
   if (pathname === '/api/ads-feed') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, 200 * 1024, function (error, payload) {
@@ -1720,7 +2091,7 @@ function handle(request, response) {
       }
       var feed = cleanAdsFeed(payload);
       if (!feed) {
-        sendJson(response, 400, { ok: false, error: 'Некорректная лента рекламы' });
+        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Некорректная лента рекламы', 'Invalid ads feed') });
         return;
       }
       adsFeed = feed;
@@ -1731,7 +2102,7 @@ function handle(request, response) {
 
   if (pathname === '/api/pending-ads') {
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     sendJson(response, 200, { ok: true, feed: adsFeed });
@@ -1740,11 +2111,11 @@ function handle(request, response) {
 
   if (pathname === '/api/ack-ads') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     adsFeed = null;
@@ -1756,15 +2127,15 @@ function handle(request, response) {
 
   if (pathname === '/api/node-module') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!isLocalRequest(request)) {
-      sendJson(response, 403, { ok: false, error: 'Доступно только приложению на телевизоре' });
+      sendJson(response, 403, { ok: false, error: errLocalOnly });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     /* 5 MB decoded → base64 ~6.7 MB; 8 MB covers the envelope. */
@@ -1773,7 +2144,7 @@ function handle(request, response) {
         sendJson(response, 413, { ok: false, error: error });
         return;
       }
-      var result = putNodeModule(payload);
+      var result = putNodeModule(payload, lang);
       if (!result.ok) {
         sendJson(response, 400, result);
         return;
@@ -1785,15 +2156,15 @@ function handle(request, response) {
 
   if (pathname === '/api/node-engine-start') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!isLocalRequest(request)) {
-      sendJson(response, 403, { ok: false, error: 'Доступно только приложению на телевизоре' });
+      sendJson(response, 403, { ok: false, error: errLocalOnly });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function (error, payload) {
@@ -1801,7 +2172,7 @@ function handle(request, response) {
         sendJson(response, 400, { ok: false, error: error });
         return;
       }
-      var result = startNodeEngine(payload);
+      var result = startNodeEngine(payload, lang);
       if (!result.ok) {
         sendJson(response, 400, result);
         return;
@@ -1813,15 +2184,15 @@ function handle(request, response) {
 
   if (pathname === '/api/node-engine-stop') {
     if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: 'Нужен POST' });
+      sendJson(response, 405, { ok: false, error: errNeedPost });
       return;
     }
     if (!isLocalRequest(request)) {
-      sendJson(response, 403, { ok: false, error: 'Доступно только приложению на телевизоре' });
+      sendJson(response, 403, { ok: false, error: errLocalOnly });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     readBody(request, function () {
@@ -1834,17 +2205,17 @@ function handle(request, response) {
    * the TV itself may reach it, exactly like the /api endpoints above. */
   if (activeNodeEngine && activeNodeEngine.mount && pathname.indexOf(activeNodeEngine.mount) === 0) {
     if (!isLocalRequest(request)) {
-      sendJson(response, 403, { ok: false, error: 'Доступно только приложению на телевизоре' });
+      sendJson(response, 403, { ok: false, error: errLocalOnly });
       return;
     }
     if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: 'Ссылка устарела' });
+      sendJson(response, 403, { ok: false, error: errExpired });
       return;
     }
     try {
       activeNodeEngine.handler(request, response);
     } catch (error) {
-      sendJson(response, 500, { ok: false, error: 'Движок не обработал запрос' });
+      sendJson(response, 500, { ok: false, error: svcMsg(lang, 'Движок не обработал запрос', 'Engine failed to handle request') });
     }
     return;
   }
@@ -1895,6 +2266,7 @@ function startServer(callback, portOverride) {
       moduleActions = [];
       backup = null;
       pendingImport = null;
+      playlistFiles = {};
       adsFeed = null;
       stopActiveNodeEngine();
       nodeModules = {};
@@ -1915,6 +2287,7 @@ function stopServer(callback) {
   moduleActions = [];
   backup = null;
   pendingImport = null;
+  playlistFiles = {};
   adsFeed = null;
   stopActiveNodeEngine();
   nodeModules = {};

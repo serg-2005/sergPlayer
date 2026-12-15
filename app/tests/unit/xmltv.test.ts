@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { buildEpgIndex, nowNext, parseXmltv, parseXmltvDate } from '../../src/data/parsers/xmltv';
-import { buildDemoEpg } from '../../src/data/demo';
 
 const XML = `<?xml version="1.0" encoding="UTF-8"?>
 <tv>
@@ -50,17 +49,5 @@ describe('XMLTV', () => {
     ];
     const index = buildEpgIndex(programmes);
     expect(index.get('a')?.map((programme) => programme.title)).toEqual(['early', 'late']);
-  });
-
-  it('generates a rolling demo guide', () => {
-    const now = Date.UTC(2026, 10, 23, 12, 0, 0);
-    const demo = buildDemoEpg(now);
-    expect(demo.channels.length).toBeGreaterThanOrEqual(7);
-    expect(demo.programmes.length).toBeGreaterThan(50);
-    const programmes = demo.programmes.filter((programme) => programme.channelId === 'demo-bbb');
-    const { now: current, next } = nowNext(programmes, now);
-    expect(current).toBeDefined();
-    expect(next).toBeDefined();
-    expect(current!.start).toBeLessThanOrEqual(now);
   });
 });

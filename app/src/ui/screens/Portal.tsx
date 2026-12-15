@@ -1,39 +1,54 @@
 import type { JSX } from 'preact';
 import { memo } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { ArrowDownAZ, ArrowLeft, ArrowUpAZ, ArrowUpDown, ChevronDown, ChevronRight, CircleHelp, Folder, Globe, Info, LayoutGrid, List, ListFilter, RefreshCw, Search } from 'lucide-preact';
-import type { EpgProgramme, MediaItem } from '../../data/models';
+import { ArrowDownAZ, ArrowLeft, ArrowUpAZ, ArrowUpDown, ChevronDown, ChevronRight, CircleHelp, Folder, Globe, Info, LayoutGrid, List, ListFilter, RefreshCw, Search, Star } from 'lucide-preact';
+import type { EpgProgramme, MediaItem, PlaybackListContext, SeriesWatchRecord } from '../../data/models';
 import type { PortalPage } from '../../data/portal-service';
-import { loadPortalPage, withPageParam, withPageSort, withSearch } from '../../data/portal-service';
-import { describeFetchError } from '../../data/fetch';
-import { nowNext } from '../../data/parsers/xmltv';
+import { loadPortalPage, peekPortalPage, withPageParam, withPageSort, withSearch } from '../../data/portal-service';
+import { describeFetchError, fetchText } from '../../data/fetch';
+import { nextProgrammes, nowNext } from '../../data/parsers/xmltv';
+import { favoriteItemIdSet, favoriteKey, favoriteNameKey, favoriteNameSet, favoriteSet, toggleFavorite } from '../../store/favorites';
+import { cleanHistoryTitle, history, seriesProgress } from '../../store/history';
+import { normalizeSeriesKey, parseEpisodeInfo } from '../../core/episode-parse';
 import { getSource } from '../../store/sources';
 import { adsFeed } from '../../store/ads';
 import { activeAds, adVideoItem, insertAds, type AdDef } from '../../data/ads';
 import { hasDialog, openDialog, toast } from '../../store/ui';
+import { beginBusy, endBusy } from '../../store/busy';
 import { playerController } from '../../media/player';
 import { openExternalUrl } from '../../core/external';
-import { channelEpgId, ensureEpg, ensurePlaylist, epgProgrammeIndex, epgRuntimes, runtimes } from '../../store/data';
+import { channelEpgId, ensureEpg, ensurePlaylist, epgChannelMap, epgProgrammeIndex, epgRuntimes, runtimes } from '../../store/data';
 import { goBack, goToRoute, navigate, routeStack } from '../../core/router';
-import { focusElement, focusFirst, focusedElement, registerCustomNav } from '../../core/focus';
+import { focusElement, focusFirst, focusedElement, registerCustomNav, setActiveScope } from '../../core/focus';
 import { pushKeyHandler } from '../../core/input';
 import { lang, t } from '../../core/i18n';
-import { settings, updateSettings } from '../../core/settings';
+import { settings, updateSettings, updateSettingsDebounced } from '../../core/settings';
 import { sanitizeDescriptionHtml, sanitizeNameHtml } from '../../core/html';
 import { formatClock, resolveUrl } from '../../core/utils';
 import { countryName, countryOf, flagOf } from '../../core/countries';
-import { recallPortalView, rememberPortalView, portalViewKey } from './portal-memory';
+import {
+  recallCardOrigin,
+  recallPortalView,
+  rememberCardOrigin,
+  rememberPortalView,
+  portalViewKey,
+} from './portal-memory';
 import { EmptyState, ScreenHeader, Spinner, Tile } from '../components/common';
 import { DescriptionPanel } from '../components/DescriptionPanel';
 import { isPortalSource, playItems } from '../navigation';
+import { resolveCatalogBase, toMediaItem, type CatalogItem } from './Home';
 import { findParser, parserForUrl } from '../../modules/registry';
+import { dedupeCardItems, getCachedCardItems, runMissingResourceSearch, runSearchMore } from '../../data/card-search-service';
+import { LruMap } from '../../core/lru';
 
 interface PortalRowProps {
   item: MediaItem;
   index: number;
+  isFav: boolean;
+  watchProgress: number;
   liveNow?: EpgProgramme;
   logo?: string;
-  clock: number;
+  progressPct: number;
   tz: number;
   stepRow: (from: number, delta: number) => boolean;
   onFocusItem: (item: MediaItem, index: number) => void;
@@ -47,9 +62,11 @@ interface PortalRowProps {
 const PortalRow = memo(function PortalRow({
   item,
   index,
+  isFav,
+  watchProgress,
   liveNow,
   logo,
-  clock,
+  progressPct,
   tz,
   stepRow,
   onFocusItem,
@@ -71,14 +88,12 @@ const PortalRow = memo(function PortalRow({
 
   // A row can re-render when its EPG data arrives; Preact then rewrites the
   // class attribute and would drop the imperative "focused" class.
+  const hasLiveNow = !!liveNow;
   useEffect(() => {
     const el = ref.current;
     if (el && document.activeElement === el) el.classList.add('focused');
-  });
+  }, [hasLiveNow]);
 
-  const elapsed = liveNow
-    ? Math.max(0, Math.min(1, (clock - liveNow.start) / (liveNow.stop - liveNow.start)))
-    : 0;
   const nameHtml = useMemo(
     () => (item.nameHtml ? sanitizeNameHtml(item.nameHtml) : ''),
     [item.id, item.nameHtml],
@@ -90,6 +105,7 @@ const PortalRow = memo(function PortalRow({
       class={`list-row portal-row ${liveNow ? 'live-row' : ''}`}
       data-focusable
       data-autofocus={index === 0 ? '' : undefined}
+      data-longpress-ok={item.searchOn ? undefined : ''}
       data-item-id={item.id}
       data-index={index}
       onFocus={() => onFocusItem(item, index)}
@@ -119,6 +135,16 @@ const PortalRow = memo(function PortalRow({
           <span class="list-title">{item.name}</span>
         )}
       </span>
+      {watchProgress > 0.01 ? (
+        <span class={`row-watch-badge ${watchProgress >= 0.95 ? 'done' : ''}`}>
+          {watchProgress >= 0.95 ? '✓' : `${Math.round(watchProgress * 100)}%`}
+        </span>
+      ) : null}
+      {isFav ? (
+        <span class="item-fav-star" aria-label={t('common.favorites')}>
+          <Star size={16} fill="currentColor" />
+        </span>
+      ) : null}
       {liveNow ? (
         <span class="row-epg">
           <span class="row-epg-title">{liveNow.title}</span>
@@ -127,7 +153,7 @@ const PortalRow = memo(function PortalRow({
               {formatClock(new Date(liveNow.start), tz)}–{formatClock(new Date(liveNow.stop), tz)}
             </span>
             <span class="row-epg-bar">
-              <span style={{ width: `${elapsed * 100}%` }} />
+              <span style={{ width: `${progressPct}%` }} />
             </span>
           </span>
         </span>
@@ -136,14 +162,23 @@ const PortalRow = memo(function PortalRow({
           <ChevronRight size={22} />
         </span>
       ) : null}
+      {watchProgress > 0.01 ? (
+        <span class="row-watch-progress" aria-hidden="true">
+          <span style={{ width: `${Math.min(100, Math.round(watchProgress * 100))}%` }} />
+        </span>
+      ) : null}
     </button>
   );
 });
 
 interface PortalRowsProps {
   items: MediaItem[];
-  rowEpg: Map<string, { now?: EpgProgramme; logo?: string }>;
-  clock: number;
+  sourceId: string;
+  favSet: Set<string>;
+  favNameSet: Set<string>;
+  favIdSet: Set<string>;
+  rowProgress: Map<string, number>;
+  rowEpg: Map<string, { now?: EpgProgramme; logo?: string; progressPct: number }>;
   tz: number;
   stepRow: (from: number, delta: number) => boolean;
   onFocusItem: (item: MediaItem, index: number) => void;
@@ -157,8 +192,12 @@ interface PortalRowsProps {
  */
 const PortalRows = memo(function PortalRows({
   items,
+  sourceId,
+  favSet,
+  favNameSet,
+  favIdSet,
+  rowProgress,
   rowEpg,
-  clock,
   tz,
   stepRow,
   onFocusItem,
@@ -173,9 +212,17 @@ const PortalRows = memo(function PortalRows({
             key={item.id}
             item={item}
             index={index}
+            isFav={
+              favSet.has(favoriteKey(sourceId, item.id)) ||
+              (item.kind !== 'live' &&
+                (favIdSet.has(item.id) ||
+                  favNameSet.has(favoriteNameKey(item.name)) ||
+                  favNameSet.has(favoriteNameKey(item.origTitle))))
+            }
+            watchProgress={rowProgress.get(item.id) || 0}
             liveNow={info?.now}
             logo={info?.logo}
-            clock={clock}
+            progressPct={info?.progressPct ?? 0}
             tz={tz}
             stepRow={stepRow}
             onFocusItem={onFocusItem}
@@ -187,8 +234,67 @@ const PortalRows = memo(function PortalRows({
   );
 });
 
-/** Posters resolved in the background, keyed by the item's detail URL. */
-const posterCache = new Map<string, string>();
+/** Posters and quality marks resolved in the background, keyed by the item's detail URL. */
+const posterCache = new LruMap<string, { logo?: string; quality?: string }>(500);
+
+interface SimilarEntry {
+  id: string;
+  media: MediaItem;
+  sortTs: number;
+  dateKey: number;
+}
+
+interface PortalPageSnapshot {
+  page: PortalPage;
+  similarGroups: { year: number; items: SimilarEntry[] }[];
+  similarNextYear: number;
+  listSortDir: 'asc' | 'desc';
+  groupKey: string;
+}
+
+/** In-memory page state snapshots so pressing Back from a similar/nested page keeps "Find more" & similar results intact. */
+const portalPageCache = new LruMap<string, PortalPageSnapshot>(20);
+
+function stripQuery(u?: string): string {
+  if (!u) return '';
+  const idx = u.indexOf('?');
+  return idx >= 0 ? u.slice(0, idx) : u;
+}
+
+const CYR_TO_LAT: Record<string, string> = {
+  '\u0430': 'a', '\u0431': 'b', '\u0432': 'v', '\u0433': 'g', '\u0434': 'd',
+  '\u0435': 'e', '\u0451': 'e', '\u0436': 'zh', '\u0437': 'z', '\u0438': 'i',
+  '\u0439': 'y', '\u043a': 'k', '\u043b': 'l', '\u043c': 'm', '\u043d': 'n',
+  '\u043e': 'o', '\u043f': 'p', '\u0440': 'r', '\u0441': 's', '\u0442': 't',
+  '\u0443': 'u', '\u0444': 'f', '\u0445': 'h', '\u0446': 'ts', '\u0447': 'ch',
+  '\u0448': 'sh', '\u0449': 'shch', '\u044a': '', '\u044b': 'y', '\u044c': '',
+  '\u044d': 'e', '\u044e': 'yu', '\u044f': 'ya',
+};
+
+/** Transliterated Latin fingerprint so `Zvezdy.05.12.2026.mkv` matches Cyrillic show titles. */
+function translitKey(text?: string): string {
+  const base = favoriteNameKey(text);
+  if (!base) return '';
+  let out = '';
+  for (let i = 0; i < base.length; i++) {
+    const ch = base[i];
+    out += CYR_TO_LAT[ch] !== undefined ? CYR_TO_LAT[ch] : ch;
+  }
+  return out.length >= 3 ? out : '';
+}
+
+function extractMediaSortMeta(item: MediaItem): { sortTs: number; dateKey: number } {
+  const idDate = parseDateKeyFromText(item.id) || parseDateKeyFromText(item.detailUrl);
+  const badgeDate = parseDateKeyFromText(item.badge);
+  const nameDate = parseDateKeyFromText(item.name);
+  const dateKey = idDate || badgeDate || nameDate || 0;
+  let bumpedMs = 0;
+  if (typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration > 1_000_000_000) {
+    bumpedMs = item.duration < 1e12 ? item.duration * 1000 : item.duration;
+  }
+  const sortTs = dateKeyToTs(dateKey) || bumpedMs || 0;
+  return { sortTs, dateKey };
+}
 
 /** Tile badge: release size plus the swarm, seeds green and leechers red. */
 function swarmBadge(item: MediaItem): JSX.Element | undefined {
@@ -206,9 +312,133 @@ function swarmBadge(item: MediaItem): JSX.Element | undefined {
   );
 }
 
-export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: string; title?: string }): JSX.Element {
+/** Extracts a chronological YYYYMMDD key from `YYYY-MM-DD` or `DD.MM.YYYY` inside text (0 if none). */
+function parseDateKeyFromText(text?: string): number {
+  if (!text) return 0;
+  const iso = /(?:^|[^\d])((?:19|20)\d{2})[-./](0?[1-9]|1[0-2])[-./](0?[1-9]|[12]\d|3[01])(?:$|[^\d])/.exec(text);
+  if (iso) {
+    return Number(iso[1]) * 10000 + Number(iso[2]) * 100 + Number(iso[3]);
+  }
+  const dmy = /(?:^|[^\d])(0?[1-9]|[12]\d|3[01])[.-](0?[1-9]|1[0-2])[.-]((?:19|20)\d{2})(?:$|[^\d])/.exec(text);
+  if (dmy) {
+    return Number(dmy[3]) * 10000 + Number(dmy[2]) * 100 + Number(dmy[1]);
+  }
+  return 0;
+}
+
+function dateKeyToTs(key: number): number {
+  if (key <= 0) return 0;
+  const y = Math.floor(key / 10000);
+  const m = Math.floor((key % 10000) / 100);
+  const d = key % 100;
+  return Date.UTC(y, m - 1, d);
+}
+
+function formatDateDDMMYYYY(d: number, m: number, y: number): string {
+  return `${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}.${y}`;
+}
+
+/** Extracts display date/episode label and chronological sort timestamp for a similar catalog item. */
+function extractSimilarReleaseMeta(item: CatalogItem): { label: string; sortTs: number } {
+  const badge = (item.badge || '').trim();
+  const badgeDateKey = parseDateKeyFromText(badge);
+  const idMatch = /:((?:19|20)\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?=$|[^0-9])/.exec(item.id || '');
+  const idDateKey = idMatch ? Number(idMatch[1]) * 10000 + Number(idMatch[2]) * 100 + Number(idMatch[3]) : 0;
+  const titleDateKey = parseDateKeyFromText(item.title);
+
+  let bumpedMs = 0;
+  if (typeof item.bumpedAt === 'number' && Number.isFinite(item.bumpedAt) && item.bumpedAt > 0) {
+    bumpedMs = item.bumpedAt < 1e12 ? item.bumpedAt * 1000 : item.bumpedAt;
+  }
+
+  let label = badge;
+  if (!label && idMatch) {
+    label = formatDateDDMMYYYY(Number(idMatch[3]), Number(idMatch[2]), Number(idMatch[1]));
+  }
+  if (!label && bumpedMs > 0) {
+    const dt = new Date(bumpedMs);
+    if (!Number.isNaN(dt.getTime())) {
+      label = formatDateDDMMYYYY(dt.getDate(), dt.getMonth() + 1, dt.getFullYear());
+    }
+  }
+
+  const sortTs =
+    dateKeyToTs(idDateKey) ||
+    dateKeyToTs(badgeDateKey) ||
+    dateKeyToTs(titleDateKey) ||
+    bumpedMs ||
+    0;
+
+  return { label, sortTs };
+}
+
+/** Natural ascending comparator for release/episode/file lists (chronological when both carry dates). */
+function compareItemsNatural(a: MediaItem, b: MediaItem): number {
+  if (typeof a.number === 'number' && typeof b.number === 'number' && a.number !== b.number) {
+    return a.number - b.number;
+  }
+  const dateA = parseDateKeyFromText(a.name);
+  const dateB = parseDateKeyFromText(b.name);
+  if (dateA > 0 && dateB > 0 && dateA !== dateB) {
+    return dateA - dateB;
+  }
+  const cmp = (a.name || '').localeCompare(b.name || '', undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+  if (cmp !== 0) return cmp;
+  return (a.id || '').localeCompare(b.id || '', undefined, { numeric: true });
+}
+
+const FEED_LABEL_KEYS: Record<string, string> = {
+  movies: 'home.row.movies',
+  series: 'home.row.series',
+  series_ru: 'home.row.series_ru',
+  series_int: 'home.row.series_int',
+  tvshows: 'home.row.tvshows',
+  humor: 'home.row.humor',
+  top_rated: 'home.row.top_rated',
+  watching: 'home.row.watching',
+  uhd: 'home.row.uhd',
+};
+
+function inferCategoryLabelFromUrl(rawUrl?: string): string {
+  if (!rawUrl) return '';
+  const m = /^novinki:\/\/(?:item|feed)\/([^/?#]+)/i.exec(rawUrl);
+  if (!m) return '';
+  const feed = decodeURIComponent(m[1]).toLowerCase();
+  const key = FEED_LABEL_KEYS[feed];
+  return key ? t(key) : '';
+}
+
+export function PortalScreen({
+  sourceId,
+  url,
+  title,
+  categoryLabel,
+}: {
+  sourceId: string;
+  url: string;
+  title?: string;
+  categoryLabel?: string;
+}): JSX.Element {
   const source = getSource(sourceId);
+  const favSet = favoriteSet.value;
+  const favNameSet = favoriteNameSet.value;
+  const favIdSet = favoriteItemIdSet.value;
+  const historyList = history.value;
+  const seriesList = seriesProgress.value;
+  const catalogBase = resolveCatalogBase();
   const [page, setPage] = useState<PortalPage | null>(null);
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [sourceMenuPos, setSourceMenuPos] = useState<{ top: number; left: number; minWidth: number } | null>(null);
+  const sourceFilterBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [similarGroups, setSimilarGroups] = useState<{ year: number; items: SimilarEntry[] }[]>([]);
+  const [similarNextYear, setSimilarNextYear] = useState<number>(() => new Date().getFullYear());
+  const [similarLoadingYear, setSimilarLoadingYear] = useState<number | null>(null);
+  const [similarPreview, setSimilarPreview] = useState<MediaItem | null>(null);
+  const [listSortDir, setListSortDir] = useState<'asc' | 'desc'>('asc');
+  const similarAbortRef = useRef<AbortController | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [groupKey, setGroupKey] = useState('all');
@@ -219,9 +449,14 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
   const [nextError, setNextError] = useState('');
   const [clock, setClock] = useState(Date.now());
   const [renderLimit, setRenderLimit] = useState(300);
+  const [bgStatus, setBgStatus] = useState('');
+  const [searchingMore, setSearchingMore] = useState(false);
+  const [moreStatus, setMoreStatus] = useState('');
   const autoFocused = useRef(false);
   const restoreView = useRef<ReturnType<typeof recallPortalView> | null>(null);
   const loadToken = useRef(0);
+  const bgAbortRef = useRef<AbortController | null>(null);
+  const moreAbortRef = useRef<AbortController | null>(null);
   const loadingNextRef = useRef(false);
   const loadedUrlsRef = useRef<Set<string>>(new Set());
   /** URL of the page currently on screen: an in-flight loadMore for another
@@ -231,15 +466,30 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lastFolderKey = useRef('all');
   const pendingFolderFocus = useRef<'row' | 'folder' | ''>('');
+  const focusIndexRef = useRef(0);
+  const posterGenRef = useRef(0);
+  const posterActiveRef = useRef(0);
+  const posterQueueRef = useRef<Array<{ item: MediaItem; index: number; target: string }>>([]);
+  const posterAttemptedRef = useRef<Set<string>>(new Set());
   const [view, setView] = useState<'list' | 'grid'>(() => {
     try {
-      return localStorage.getItem('asp4.portalView') === 'grid' ? 'grid' : 'list';
+      return localStorage.getItem('asp4.portalView') === 'list' ? 'list' : 'grid';
     } catch {
-      return 'list';
+      return 'grid';
     }
   });
 
-  // Small clickable path in the header: playlist > category > subcategory.
+  const resolvedCategoryLabel = useMemo(() => {
+    if (categoryLabel) return categoryLabel;
+    for (const entry of routeStack.value) {
+      if (entry.name === 'portal' && entry.sourceId === sourceId && entry.categoryLabel) {
+        return entry.categoryLabel;
+      }
+    }
+    return inferCategoryLabelFromUrl(url) || inferCategoryLabelFromUrl(page?.url);
+  }, [categoryLabel, routeStack.value, sourceId, url, page?.url, lang.value]);
+
+  // Small clickable path in the header: category/source > item > nested release.
   const breadcrumbs = useMemo(() => {
     const entries: { label?: string; index: number }[] = [];
     routeStack.value.forEach((entry, index) => {
@@ -255,12 +505,14 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
       if (result.length && result[result.length - 1].label === text) return;
       result.push({ label: text, onClick: () => void goToRoute(index) });
     };
-    add(source?.name || entries[0].label, entries[0].index);
+    const rootIndex = entries[0].index > 0 ? entries[0].index - 1 : entries[0].index;
+    const rootCrumb = resolvedCategoryLabel || source?.name || entries[0].label;
+    add(rootCrumb, rootIndex);
     for (const entry of entries) add(entry.label, entry.index);
     const current = title || page?.title;
     if (current) add(current, entries[entries.length - 1].index);
     return result;
-  }, [sourceId, source?.name, routeStack.value, title, page?.title]);
+  }, [sourceId, source?.name, resolvedCategoryLabel, routeStack.value, title, page?.title]);
 
   // The catalog also carries TV channels: like the original sergPlayer, the
   // guide is loaded for this source and each live row shows its current show.
@@ -268,16 +520,7 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
   const epg = epgRuntime?.data;
   const tz = settings.value.timezoneOffset;
   const epgIndex = useMemo(() => (epg ? epgProgrammeIndex(epg) : undefined), [epg]);
-  const epgChannels = useMemo(
-    () => new Map((epg?.channels ?? []).map((channel) => [channel.id, channel])),
-    [epg],
-  );
-
-  useEffect(() => {
-    setClock(Date.now());
-    const timer = setInterval(() => setClock(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
+  const epgChannels = useMemo(() => (epg ? epgChannelMap(epg) : null), [epg]);
 
 
   // Release and file-list pages are list-only: their value is the description
@@ -296,14 +539,75 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
   };
 
   const nestedPage = !!source && resolveUrl(url) !== resolveUrl(source.url);
+  const appendCardItems = (targetUrl: string, incoming: MediaItem[]): void => {
+    if (!incoming.length) return;
+    setPage((current) => {
+      if (!current || current.url !== targetUrl) return current;
+      const added = dedupeCardItems(current.items, incoming);
+      if (!added.length) return current;
+      const newGroups = added.map((item) => item.group || t('portal.noGroup'));
+      return {
+        ...current,
+        items: [...current.items, ...added],
+        groups: Array.from(new Set([...current.groups, ...newGroups])),
+        warnings: [],
+      };
+    });
+  };
+
   const load = (force = false): void => {
     const token = ++loadToken.current;
-    setLoading(true);
-    setError('');
+    try { bgAbortRef.current?.abort(); } catch { /* ignore */ }
+    try { moreAbortRef.current?.abort(); } catch { /* ignore */ }
+    bgAbortRef.current = null;
+    moreAbortRef.current = null;
+    setBgStatus('');
+    setSearchingMore(false);
+    setMoreStatus('');
+
+    const cacheKey = portalViewKey(sourceId, url);
+    if (force) {
+      portalPageCache.delete(cacheKey);
+      if (pageUrlRef.current && pageUrlRef.current !== url) {
+        portalPageCache.delete(portalViewKey(sourceId, pageUrlRef.current));
+      }
+      setSimilarGroups([]);
+      setSimilarNextYear(new Date().getFullYear());
+      setListSortDir('asc');
+    } else {
+      const snap = portalPageCache.get(cacheKey);
+      if (snap) {
+        const memory =
+          recallPortalView(portalViewKey(sourceId, snap.page.url)) ??
+          recallPortalView(cacheKey);
+        restoreView.current = memory ?? null;
+        setPage(snap.page);
+        setSimilarGroups(snap.similarGroups);
+        setSimilarNextYear(snap.similarNextYear);
+        setListSortDir(snap.listSortDir);
+        setGroupKey(memory?.groupKey ?? snap.groupKey ?? 'all');
+        setFilter(memory?.filter ?? '');
+        const remembered = memory && snap.page.items.some((item) => item.id === memory.itemId) ? memory.itemId : '';
+        setDetailId(remembered || snap.page.items[0]?.id || snap.page.card?.meta.id || '');
+        setNextUrl(snap.page.nextPageUrl);
+        setLoading(false);
+        setError('');
+        setLoadingNext(false);
+        setNextError('');
+        loadingNextRef.current = false;
+        pageUrlRef.current = snap.page.url;
+        loadedUrlsRef.current = new Set([snap.page.url]);
+        return;
+      }
+    }
     // A PHP/FXML parser can expose nested pages even when its source URL has
     // no .fxml/.json suffix. Only the source root uses the cached playlist;
     // every deeper URL is loaded as a portal page.
     const direct = !!source && !isPortalSource(source) && !nestedPage;
+    const warmHit = !force && !direct ? peekPortalPage(url) : undefined;
+    const busyTok = !warmHit ? beginBusy() : 0;
+    if (!warmHit) setLoading(true);
+    setError('');
     const task = direct
       ? ensurePlaylist(source, { force }).then((playlist): PortalPage => {
           if (!playlist) throw new Error(runtimes.value[source.id]?.error || t('tv.loadFailed'));
@@ -322,36 +626,84 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
         // A slow page must not overwrite a newer one (the user may press Back
         // before the nested page has finished loading).
         if (token !== loadToken.current) return;
-        setPage(loaded);
+        const cachedCard = loaded.card ? getCachedCardItems(loaded.url) : null;
+        const mergedItems = cachedCard?.items.length
+          ? [...loaded.items, ...dedupeCardItems(loaded.items, cachedCard.items)]
+          : loaded.items;
+        const mergedGroups = cachedCard?.items.length
+          ? Array.from(new Set([...loaded.groups, ...mergedItems.map((i) => i.group || t('portal.noGroup'))]))
+          : loaded.groups;
+        const finalPage = mergedItems !== loaded.items
+          ? { ...loaded, items: mergedItems, groups: mergedGroups, warnings: mergedItems.length ? [] : loaded.warnings }
+          : loaded;
+        setPage(finalPage);
         // Coming back from a nested page: restore the group, filter and row.
-        const memory = recallPortalView(portalViewKey(sourceId, loaded.url));
+        const memory =
+          recallPortalView(portalViewKey(sourceId, finalPage.url)) ??
+          recallPortalView(portalViewKey(sourceId, url));
         restoreView.current = memory ?? null;
         setGroupKey(memory?.groupKey ?? 'all');
         setFilter(memory?.filter ?? '');
-        const remembered = memory && loaded.items.some((item) => item.id === memory.itemId) ? memory.itemId : '';
-        setDetailId(remembered || loaded.items[0]?.id || '');
-        setNextUrl(loaded.nextPageUrl);
+        const remembered = memory && finalPage.items.some((item) => item.id === memory.itemId) ? memory.itemId : '';
+        setDetailId(remembered || finalPage.items[0]?.id || finalPage.card?.meta.id || '');
+        setNextUrl(finalPage.nextPageUrl);
         setLoadingNext(false);
         setNextError('');
         loadingNextRef.current = false;
-        pageUrlRef.current = loaded.url;
-        loadedUrlsRef.current = new Set([loaded.url]);
+        pageUrlRef.current = finalPage.url;
+        loadedUrlsRef.current = new Set([finalPage.url]);
         if (!memory && scrollRef.current) scrollRef.current.scrollTop = 0;
+
+        if (finalPage.card?.missingResources?.length) {
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          bgAbortRef.current = ctrl;
+          void runMissingResourceSearch(finalPage.url, finalPage.card, {
+            existingItems: finalPage.items,
+            signal: ctrl?.signal,
+            onProgress: (names) => {
+              if (token !== loadToken.current || pageUrlRef.current !== finalPage.url) return;
+              setBgStatus(names.length ? t('portal.bgSearching', { names: names.join(', ') }) : '');
+            },
+            onItems: (items) => {
+              if (token !== loadToken.current) return;
+              appendCardItems(finalPage.url, items);
+            },
+          }).finally(() => {
+            if (token === loadToken.current && pageUrlRef.current === finalPage.url) {
+              setBgStatus('');
+            }
+          });
+        }
+
         // A page whose only item is a playable file is never shown: that is a
         // prokladka ("Смотреть"). Play it at once and drop the page from the
         // history, so Back from the player lands on the catalog instead of the
         // one-row page that would auto-play again.
-        const only = loaded.items.length === 1 ? loaded.items[0] : null;
+        const only = finalPage.items.length === 1 ? finalPage.items[0] : null;
         // The read-first page is for the tile catalog, where no description
         // panel exists. Coming from the list view the panel already showed the
         // text, so the release plays straight away.
         const keepPage =
           !!only && only.directPlay === false && (view === 'grid' || only.keepInList === true);
-        if (only && only.kind === 'movie' && !keepPage) {
-          playItems([only], 0, sourceId, source?.name || title || t('portal.title'));
+        if (!finalPage.card && only && only.kind === 'movie' && !keepPage) {
+          const origin = recallCardOrigin(finalPage.url);
+          const autoPoster = origin?.poster || only.logo;
+          const autoTitle = origin?.seriesTitle || cleanHistoryTitle(finalPage.title);
+          const autoList: PlaybackListContext | undefined =
+            autoPoster || origin?.cardId || autoTitle
+              ? {
+                  pageTitle: autoTitle,
+                  ...(origin?.cardId ? { cardId: origin.cardId } : {}),
+                  ...(origin?.kpId ? { kpId: origin.kpId } : {}),
+                  ...(autoTitle ? { seriesTitle: autoTitle } : {}),
+                  ...(autoPoster ? { poster: autoPoster } : {}),
+                }
+              : undefined;
+          const enrichedOnly = autoPoster && !only.logo ? { ...only, logo: autoPoster } : only;
+          playItems([enrichedOnly], 0, sourceId, source?.name || title || t('portal.title'), 0, autoList);
           window.setTimeout(() => {
             const top = routeStack.value[routeStack.value.length - 1] as unknown as { url?: string } | undefined;
-            if (top && top.url === loaded.url) goBack();
+            if (top && top.url === finalPage.url) goBack();
           }, 0);
         }
       })
@@ -360,6 +712,7 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
         setError(describeFetchError(caught));
       })
       .finally(() => {
+        if (busyTok) endBusy(busyTok);
         if (token === loadToken.current) setLoading(false);
       });
   };
@@ -409,6 +762,83 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
   useEffect(() => load(false), [url, sourceId]);
 
   useEffect(() => {
+    return () => {
+      try { bgAbortRef.current?.abort(); } catch { /* ignore */ }
+      try { moreAbortRef.current?.abort(); } catch { /* ignore */ }
+      try { similarAbortRef.current?.abort(); } catch { /* ignore */ }
+    };
+  }, []);
+
+  useEffect(() => {
+    try { similarAbortRef.current?.abort(); } catch { /* ignore */ }
+    similarAbortRef.current = null;
+    setSimilarLoadingYear(null);
+    setSimilarPreview(null);
+    setSourceMenuOpen(false);
+    if (!portalPageCache.get(portalViewKey(sourceId, url))) {
+      setSimilarGroups([]);
+      setSimilarNextYear(new Date().getFullYear());
+      setListSortDir('asc');
+    }
+  }, [url, sourceId]);
+
+  // Keep snapshot up to date whenever page items ("Find more"), similar results, sort or group change.
+  useEffect(() => {
+    if (loading || !page || pageUrlRef.current !== page.url) return;
+    const snap: PortalPageSnapshot = {
+      page,
+      similarGroups,
+      similarNextYear,
+      listSortDir,
+      groupKey,
+    };
+    portalPageCache.set(portalViewKey(sourceId, url), snap);
+    if (page.url !== url) {
+      portalPageCache.set(portalViewKey(sourceId, page.url), snap);
+    }
+  }, [loading, page, similarGroups, similarNextYear, listSortDir, groupKey, sourceId, url]);
+
+  const handleSearchMore = useCallback((): void => {
+    if (!page?.card || searchingMore) return;
+    const targetUrl = page.url;
+    const card = page.card;
+    const token = loadToken.current;
+    try { moreAbortRef.current?.abort(); } catch { /* ignore */ }
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    moreAbortRef.current = ctrl;
+    setSearchingMore(true);
+    setMoreStatus(t('portal.searchingMore'));
+    void runSearchMore(targetUrl, card, {
+      existingItems: page.items,
+      signal: ctrl?.signal,
+      onProgress: (names) => {
+        if (token !== loadToken.current || pageUrlRef.current !== targetUrl) return;
+        setMoreStatus(names.length ? t('portal.bgSearching', { names: names.join(', ') }) : t('portal.searchingMore'));
+      },
+      onItems: (items) => {
+        if (token !== loadToken.current) return;
+        appendCardItems(targetUrl, items);
+      },
+    })
+      .then(({ added, totalSearchers }) => {
+        if (token !== loadToken.current || pageUrlRef.current !== targetUrl) return;
+        if (totalSearchers === 0) {
+          toast(t('portal.noSearchersInstalled'), 'info');
+        } else if (added > 0) {
+          toast(t('portal.foundMore', { n: added }), 'success');
+        } else {
+          toast(t('portal.nothingMore'), 'info');
+        }
+      })
+      .finally(() => {
+        if (token === loadToken.current && pageUrlRef.current === targetUrl) {
+          setSearchingMore(false);
+          setMoreStatus('');
+        }
+      });
+  }, [page, searchingMore]);
+
+  useEffect(() => {
     autoFocused.current = false;
   }, [url, sourceId]);
 
@@ -418,15 +848,20 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
       if (autoFocused.current || hasDialog()) return;
       const memory = restoreView.current;
       if (memory) {
-        const row = Array.from(
-          scrollRef.current?.querySelectorAll<HTMLElement>('.portal-row') ?? [],
+        const target = Array.from(
+          scrollRef.current?.querySelectorAll<HTMLElement>('.portal-row, .tile') ?? [],
         ).find((element) => element.dataset.itemId === memory.itemId);
-        if (row) {
+        if (target) {
           restoreView.current = null;
           if (scrollRef.current) scrollRef.current.scrollTop = memory.scrollTop;
-          setDetailId(memory.itemId);
-          focusElement(row);
+          if (hasDetailPanel) setDetailId(memory.itemId);
+          focusElement(target);
           autoFocused.current = true;
+          return;
+        }
+        const idx = visible.findIndex((entry) => entry.id === memory.itemId);
+        if (idx >= renderLimit && visible.length > renderLimit) {
+          setRenderLimit(idx + 50);
           return;
         }
         // The remembered row lives on a page that has not been appended yet.
@@ -439,16 +874,36 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
       if (focusFirst('content')) autoFocused.current = true;
     });
     return () => cancelAnimationFrame(raf);
-  }, [loading, error, page, nextUrl]);
+  }, [loading, error, page, nextUrl, renderLimit, gridView]);
 
   useEffect(() => {
     const remove = pushKeyHandler((command) => {
-      if (!['info', 'menu'].includes(command)) return false;
+      if (!['info', 'menu', 'long-ok'].includes(command)) return false;
       const focused = focusedElement();
       const tile = focused?.closest<HTMLElement>('[data-item-id]');
       const itemId = tile?.getAttribute('data-item-id');
       const item = page?.items.find((entry) => entry.id === itemId);
       if (!item) return false;
+      if (command === 'long-ok') {
+        if (item.searchOn) return false;
+        const list: PlaybackListContext | undefined =
+          page && page.forceList && page.items.filter((entry) => entry.kind !== 'page').length > 1
+            ? {
+                pageUrl: page.url,
+                pageTitle: page.title,
+                itemId: item.id,
+                index: Math.max(0, page.items.findIndex((entry) => entry.id === item.id)),
+              }
+            : undefined;
+        const added = toggleFavorite(sourceId, item.id, {
+          item,
+          source,
+          sourceName: source?.name || title || page?.title || '',
+          list,
+        });
+        toast(added ? t('toast.favAdded') : t('toast.favRemoved'), added ? 'success' : 'info', 1800);
+        return true;
+      }
       openDialog({
         kind: 'info',
         title: item.name,
@@ -457,7 +912,7 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
       return true;
     });
     return remove;
-  }, [page]);
+  }, [page, sourceId, source, title]);
 
   // Countries hidden in Settings drop their sections everywhere: folder tabs,
   // folder counts and the rows themselves.
@@ -473,6 +928,16 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
     () => (page?.items || []).filter((item) => !isHiddenCountry(item.name) && !isHiddenCountry(item.group)),
     [page, isHiddenCountry],
   );
+  const groupCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    const noGroup = t('portal.noGroup');
+    for (const item of pageItems) {
+      const group = item.group || noGroup;
+      counts.set(group, (counts.get(group) || 0) + 1);
+    }
+    return counts;
+  }, [pageItems, lang.value]);
+
   const groups = useMemo(() => {
     if (!page) return [];
     return [{ id: 'all', name: t('common.all'), count: pageItems.length }, ...page.groups
@@ -480,9 +945,9 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
       .map((group) => ({
       id: `g:${group}`,
       name: group,
-      count: pageItems.filter((item) => (item.group || t('portal.noGroup')) === group).length,
+      count: groupCounts.get(group) || 0,
     }))];
-  }, [page, pageItems, isHiddenCountry, lang.value]);
+  }, [page, pageItems, groupCounts, isHiddenCountry, lang.value]);
 
   const directSource = !!source && !isPortalSource(source) && !nestedPage;
   const folderGroups = useMemo(
@@ -502,13 +967,13 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
     const result = folderGroups.map((group) => ({
       key: `g:${group}`,
       name: group,
-      count: pageItems.filter((item) => (item.group || t('portal.noGroup')) === group).length,
+      count: groupCounts.get(group) || 0,
     }));
     if (rootItems.length) {
       result.unshift({ key: 'root', name: t('portal.rootFolder'), count: rootItems.length });
     }
     return result;
-  }, [hasFolders, folderGroups, rootItems, pageItems, lang.value]);
+  }, [hasFolders, page, folderGroups, groupCounts, rootItems, lang.value]);
 
   useEffect(() => {
     // Only pages that actually list TV channels need the guide. Loading it for
@@ -549,7 +1014,7 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
     return remove;
   }, [hasFolders, groupKey]);
 
-  const filtered = useMemo(() => {
+  const filteredRaw = useMemo(() => {
     if (!page) return [];
     const needle = filter.trim().toLowerCase();
     return pageItems.filter((item) => {
@@ -559,6 +1024,19 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
       return true;
     });
   }, [pageItems, groupKey, filter]);
+
+  const filtered = useMemo(() => {
+    if (gridView || folderRoot || (page?.sorts?.length ?? 0) > 0) return filteredRaw;
+    const isDetailList = Boolean(
+      page?.forceList ||
+        page?.card ||
+        page?.items.some((item) => item.kind === 'live' || Boolean(item.description || item.descriptionHtml)),
+    );
+    if (!isDetailList || filteredRaw.length <= 1) return filteredRaw;
+    const sorted = [...filteredRaw];
+    sorted.sort((a, b) => (listSortDir === 'asc' ? compareItemsNatural(a, b) : compareItemsNatural(b, a)));
+    return sorted;
+  }, [filteredRaw, gridView, folderRoot, page, listSortDir]);
 
   const visible = folderRoot ? [] : filtered;
 
@@ -574,14 +1052,28 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
   const adsEnabled = settings.value.adsEnabled;
   const adsEveryN = settings.value.adsEveryN;
   const displayGrid = useMemo(() => {
-    const ads = gridView && adsEnabled && feed ? activeAds(feed, clock) : [];
+    const ads = gridView && adsEnabled && feed ? activeAds(feed, Date.now()) : [];
     return insertAds(renderedItems, ads, adsEveryN);
-  }, [renderedItems, view, adsEnabled, feed, adsEveryN, clock]);
+  }, [renderedItems, gridView, adsEnabled, feed, adsEveryN]);
   // Navigation/loadMore arithmetic uses the array actually on screen (with ads
   // in grid mode), not the ad-free `visible` list.
   const displayItems = gridView ? displayGrid.items : renderedItems;
   const displayLength = useRef(displayItems.length);
   displayLength.current = displayItems.length;
+
+  const needsEpgClock = useMemo(
+    () => !!epg && !folderRoot && !gridView && renderedItems.some((item) => item.kind === 'live'),
+    [epg, folderRoot, gridView, renderedItems],
+  );
+
+  useEffect(() => {
+    if (!needsEpgClock) return;
+    setClock(Date.now());
+    const timer = setInterval(() => setClock(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [needsEpgClock]);
+
+  const epgClock = needsEpgClock ? clock : 0;
 
   useEffect(() => {
     const mode = pendingFolderFocus.current;
@@ -592,26 +1084,205 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
       if (!root) return;
       const row = mode === 'folder'
         ? root.querySelector<HTMLElement>(`[data-folder-key="${lastFolderKey.current}"]`)
-        : root.querySelector<HTMLElement>('.portal-row');
+        : root.querySelector<HTMLElement>('.portal-row, .tile');
       if (row) focusElement(row);
     });
     return () => cancelAnimationFrame(raf);
   }, [groupKey, folderRoot, renderedItems.length, folders.length]);
 
+  const cardShowKeys = useMemo(() => {
+    const raw = page?.card?.query?.title || page?.title || title || '';
+    const keys = new Set<string>();
+    const nk = favoriteNameKey(raw);
+    const tk = translitKey(raw);
+    if (nk) keys.add(nk);
+    if (tk) keys.add(tk);
+    return keys;
+  }, [page?.card?.query?.title, page?.title, title]);
+
+  const watchLookup = useMemo(() => {
+    const byUrl = new Map<string, number>();
+    const byKey = new Map<string, number>();
+    const byTitleDate = new Map<string, number>();
+    const byTitle = new Map<string, number>();
+    const byDateForShow = new Map<number, number>();
+    const putMax = <K,>(map: Map<K, number>, key: K, val: number): void => {
+      if (!key || val <= 0) return;
+      const prev = map.get(key) || 0;
+      if (val > prev) map.set(key, val);
+    };
+
+    for (const entry of historyList) {
+      const pct =
+        entry.duration > 0
+          ? Math.min(1, Math.max(0, entry.position / entry.duration))
+          : entry.position > 15
+            ? 0.15
+            : 0;
+      if (pct <= 0) continue;
+      if (entry.url) {
+        putMax(byUrl, entry.url, pct);
+        putMax(byUrl, stripQuery(entry.url), pct);
+      }
+      if (entry.list?.pageUrl) {
+        putMax(byUrl, entry.list.pageUrl, pct);
+        putMax(byUrl, stripQuery(entry.list.pageUrl), pct);
+      }
+      if (entry.sourceId && entry.itemId) {
+        putMax(byKey, `${entry.sourceId}|${entry.itemId}`, pct);
+      }
+      if (entry.itemId) putMax(byKey, entry.itemId, pct);
+      if (entry.list?.itemId) putMax(byKey, entry.list.itemId, pct);
+
+      const dk =
+        parseDateKeyFromText(entry.name) ||
+        parseDateKeyFromText(entry.list?.pageTitle) ||
+        parseDateKeyFromText(entry.list?.pageUrl) ||
+        parseDateKeyFromText(entry.seriesTitle);
+      const titles = [entry.name, entry.list?.pageTitle, entry.seriesTitle].filter(Boolean) as string[];
+      let matchesCurrentShow = false;
+      for (const tStr of titles) {
+        const nk = favoriteNameKey(tStr);
+        const tk = translitKey(tStr);
+        if (nk && cardShowKeys.has(nk)) matchesCurrentShow = true;
+        if (tk && cardShowKeys.has(tk)) matchesCurrentShow = true;
+        if (dk > 0) {
+          if (nk) putMax(byTitleDate, `${nk}|${dk}`, pct);
+          if (tk) putMax(byTitleDate, `${tk}|${dk}`, pct);
+        } else {
+          if (nk) putMax(byTitle, nk, pct);
+          if (tk) putMax(byTitle, tk, pct);
+        }
+      }
+      if (dk > 0 && matchesCurrentShow) {
+        putMax(byDateForShow, dk, pct);
+      }
+    }
+
+    const seriesByKey = new Map<string, SeriesWatchRecord>();
+    for (const rec of seriesList) {
+      if (rec.seriesKey) seriesByKey.set(rec.seriesKey, rec);
+      const sk = normalizeSeriesKey(rec.title);
+      if (sk && !seriesByKey.has(sk)) seriesByKey.set(sk, rec);
+      const recPct =
+        rec.lastDuration > 0
+          ? Math.min(1, Math.max(0, rec.lastPosition / rec.lastDuration))
+          : rec.watchedEpisodes.length > 0
+            ? 0.5
+            : 0;
+      if (recPct > 0) {
+        if (rec.pageUrl) {
+          putMax(byUrl, rec.pageUrl, recPct);
+          putMax(byUrl, stripQuery(rec.pageUrl), recPct);
+        }
+        const recDk = parseDateKeyFromText(rec.lastItemName) || parseDateKeyFromText(rec.title);
+        if (recDk > 0) {
+          const nk = favoriteNameKey(rec.title);
+          const tk = translitKey(rec.title);
+          if (nk) putMax(byTitleDate, `${nk}|${recDk}`, recPct);
+          if (tk) putMax(byTitleDate, `${tk}|${recDk}`, recPct);
+          if ((nk && cardShowKeys.has(nk)) || (tk && cardShowKeys.has(tk))) {
+            putMax(byDateForShow, recDk, recPct);
+          }
+        }
+      }
+    }
+    return { byUrl, byKey, byTitleDate, byTitle, byDateForShow, seriesByKey };
+  }, [historyList, seriesList, cardShowKeys]);
+
+  const pageSeriesRecord = useMemo(() => {
+    const cardTitle = page?.card?.query?.title || page?.title || title || '';
+    if (!cardTitle) return undefined;
+    const sk = normalizeSeriesKey(cardTitle);
+    return sk ? watchLookup.seriesByKey.get(sk) : undefined;
+  }, [page?.card?.query?.title, page?.title, title, watchLookup]);
+
+  const computeWatchProgress = useCallback(
+    (item: MediaItem, releaseDateKey = 0): number => {
+      if (item.kind === 'live') return 0;
+      const directUrl =
+        (item.url ? watchLookup.byUrl.get(item.url) || watchLookup.byUrl.get(stripQuery(item.url)) || 0 : 0) ||
+        (item.detailUrl
+          ? watchLookup.byUrl.get(item.detailUrl) || watchLookup.byUrl.get(stripQuery(item.detailUrl)) || 0
+          : 0);
+      if (directUrl > 0) return directUrl;
+      const directKey = watchLookup.byKey.get(`${sourceId}|${item.id}`) || watchLookup.byKey.get(item.id) || 0;
+      if (directKey > 0) return directKey;
+      if (pageSeriesRecord) {
+        const epInfo = parseEpisodeInfo(item.name);
+        if (epInfo && epInfo.episode != null) {
+          const epKey = epInfo.season != null ? `s${epInfo.season}e${epInfo.episode}` : `e${epInfo.episode}`;
+          if (pageSeriesRecord.watchedEpisodes.includes(epKey)) return 1;
+          if (
+            pageSeriesRecord.lastSeason === epInfo.season &&
+            pageSeriesRecord.lastEpisode === epInfo.episode &&
+            pageSeriesRecord.lastDuration > 0
+          ) {
+            return Math.min(1, Math.max(0, pageSeriesRecord.lastPosition / pageSeriesRecord.lastDuration));
+          }
+        }
+      }
+      const nk = favoriteNameKey(item.name);
+      const tk = translitKey(item.name);
+      const dk = releaseDateKey || parseDateKeyFromText(item.name) || parseDateKeyFromText(item.badge);
+      if (dk > 0) {
+        const dated =
+          (nk ? watchLookup.byTitleDate.get(`${nk}|${dk}`) || 0 : 0) ||
+          (tk ? watchLookup.byTitleDate.get(`${tk}|${dk}`) || 0 : 0) ||
+          watchLookup.byDateForShow.get(dk) ||
+          0;
+        if (dated > 0) return dated;
+      } else {
+        const titled =
+          (nk ? watchLookup.byTitle.get(nk) || 0 : 0) ||
+          (tk ? watchLookup.byTitle.get(tk) || 0 : 0);
+        if (titled > 0) return titled;
+      }
+      const sk = normalizeSeriesKey(item.name);
+      const sRec = sk ? watchLookup.seriesByKey.get(sk) : undefined;
+      if (sRec && dk === 0) {
+        if (sRec.totalEpisodes && sRec.totalEpisodes > 0 && sRec.watchedEpisodes.length > 0) {
+          return Math.min(1, sRec.watchedEpisodes.length / sRec.totalEpisodes);
+        }
+        if (sRec.lastDuration > 0 && sRec.lastPosition > 0) {
+          return Math.min(1, sRec.lastPosition / sRec.lastDuration);
+        }
+      }
+      return 0;
+    },
+    [watchLookup, sourceId, pageSeriesRecord],
+  );
+
+  const rowProgress = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of renderedItems) {
+      const p = computeWatchProgress(item);
+      if (p > 0.01) map.set(item.id, p);
+    }
+    return map;
+  }, [renderedItems, computeWatchProgress]);
+
   // One guide lookup per channel per clock tick. Recomputing this for every
   // row on every keypress made D-pad movement in EPG-heavy catalogs expensive.
   const rowEpg = useMemo(() => {
-    const map = new Map<string, { now?: EpgProgramme; logo?: string }>();
+    const map = new Map<string, { now?: EpgProgramme; logo?: string; progressPct: number }>();
+    if (!renderedItems.length) return map;
     for (const item of renderedItems) {
       if (item.kind !== 'live') continue;
       const id = epg ? channelEpgId(epg, item) : null;
+      const now = id && epgClock ? nowNext(epgIndex?.get(id), epgClock).now : undefined;
+      const progressPct =
+        now && now.stop > now.start
+          ? Math.round(Math.max(0, Math.min(1, (epgClock - now.start) / (now.stop - now.start))) * 100)
+          : 0;
       map.set(item.id, {
-        now: id ? nowNext(epgIndex?.get(id), clock).now : undefined,
-        logo: item.logo || (id ? epgChannels.get(id)?.icon : undefined),
+        now,
+        logo: item.logo || (id ? epgChannels?.get(id)?.icon : undefined),
+        progressPct,
       });
     }
     return map;
-  }, [renderedItems, epg, epgIndex, epgChannels, clock]);
+  }, [renderedItems, epg, epgIndex, epgChannels, epgClock]);
 
   useEffect(() => {
     if (!visible.length) {
@@ -621,26 +1292,41 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
     if (!visible.some((item) => item.id === detailId)) setDetailId(visible[0].id);
   }, [page, groupKey, filter, detailId]);
 
-  const detailItem = visible.find((item) => item.id === detailId) || visible[0] || null;
+  const focusedRow = visible.find((item) => item.id === detailId) || visible[0] || null;
+  const detailItem = similarPreview || page?.card?.meta || focusedRow;
+  const releaseInfo = !similarPreview && page?.card?.meta
+    ? {
+        totalCount: visible.length,
+        sourceGroup: focusedRow?.group,
+        quality: focusedRow?.quality,
+        size: focusedRow?.size,
+        seeds: focusedRow?.seeds,
+        leeches: focusedRow?.leeches,
+        translation: focusedRow?.translation,
+      }
+    : undefined;
 
   // Guide info for the detail panel: current programme with its description
   // and the shows coming next, like the original sergPlayer.
   const detailEpgId =
     epg && detailItem && detailItem.kind === 'live' ? channelEpgId(epg, detailItem) : null;
   const detailProgrammes = detailEpgId ? epgIndex?.get(detailEpgId) : undefined;
-  const detailNow = detailProgrammes ? nowNext(detailProgrammes, clock).now : undefined;
-  const detailNext =
-    detailProgrammes && detailNow
-      ? detailProgrammes.filter((programme) => programme.start >= detailNow.stop).slice(0, 4)
-      : [];
+  const detailNow = useMemo(
+    () => (detailProgrammes ? nowNext(detailProgrammes, epgClock || Date.now()).now : undefined),
+    [detailProgrammes, epgClock],
+  );
+  const detailNext = useMemo(
+    () => (detailProgrammes && detailNow ? nextProgrammes(detailProgrammes, detailNow.stop, 4) : []),
+    [detailProgrammes, detailNow],
+  );
   // The split/full-width decision belongs to the whole loaded catalog, not to
   // the currently focused row. Toggling it on every focus forced a full page
   // relayout (and made large channel catalogs feel slow). If at least one
   // loaded item has a description the list stays in split mode; otherwise it
   // uses the full width.
   const hasDetailPanel = useMemo(
-    () => !gridView && !folderRoot && !!page?.items.some((item) => item.descriptionHtml || item.description),
-    [view, page?.items, folderRoot],
+    () => !gridView && !folderRoot && (!!page?.card?.meta || !!page?.items.some((item) => item.descriptionHtml || item.description)),
+    [view, page?.items, page?.card, folderRoot],
   );
 
   // Parser warnings: built-in engines send i18n keys, modules send ready text.
@@ -650,19 +1336,23 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
   const tileScale = settings.value.tileScale;
   const descScale = settings.value.descriptionFontScale;
   const stepDescFont = (delta: number): void => {
-    updateSettings({ descriptionFontScale: Math.min(175, Math.max(75, descScale + delta)) });
+    updateSettingsDebounced({ descriptionFontScale: Math.min(175, Math.max(75, descScale + delta)) });
+  };
+  const descPosterScale = settings.value.descriptionPosterScale;
+  const stepDescPoster = (delta: number): void => {
+    updateSettingsDebounced({ descriptionPosterScale: Math.min(160, Math.max(60, descPosterScale + delta)) });
   };
 
   const stepTiles = (delta: number): void => {
-    updateSettings({ tileScale: Math.min(150, Math.max(25, tileScale + delta)) });
+    updateSettingsDebounced({ tileScale: Math.min(150, Math.max(25, tileScale + delta)) });
   };
   const fontScale = settings.value.catalogFontScale;
   const stepCatalogFont = (delta: number): void => {
-    updateSettings({ catalogFontScale: Math.min(175, Math.max(75, fontScale + delta)) });
+    updateSettingsDebounced({ catalogFontScale: Math.min(175, Math.max(75, fontScale + delta)) });
   };
   const epgScale = settings.value.epgFontScale;
   const stepEpgFont = (delta: number): void => {
-    updateSettings({ epgFontScale: Math.min(175, Math.max(75, epgScale + delta)) });
+    updateSettingsDebounced({ epgFontScale: Math.min(175, Math.max(75, epgScale + delta)) });
   };
   // Flags found in the loaded page; toggling one hides/shows its sections.
   const countryCodes = useMemo(() => {
@@ -776,12 +1466,16 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
   };
 
   const rememberCurrentView = (itemId: string): void => {
-    rememberPortalView(portalViewKey(sourceId, url), {
+    const entry = {
       itemId,
       scrollTop: scrollRef.current?.scrollTop ?? 0,
       groupKey,
       filter,
-    });
+    };
+    rememberPortalView(portalViewKey(sourceId, url), entry);
+    if (page?.url && page.url !== url) {
+      rememberPortalView(portalViewKey(sourceId, page.url), entry);
+    }
   };
 
   // An ad tile never enters the playback queue: a video opens as a standalone
@@ -825,8 +1519,35 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
       return;
     }
     if (item.kind === 'page') {
+      const parentOrigin = page ? recallCardOrigin(page.url) : undefined;
+      if (page?.url && /^novinki:\/\/item\//i.test(page.url)) {
+        const parts = page.url.replace(/^novinki:\/\/item\/[^/]+\//i, '').split('?')[0];
+        const cardId = decodeURIComponent(parts || '');
+        if (cardId) {
+          rememberCardOrigin(item.url, {
+            cardId,
+            seriesTitle: page.card?.meta?.name || page.title,
+            poster: page.card?.meta?.logo || item.logo,
+          });
+        }
+      } else if (parentOrigin || page?.card?.meta?.logo || item.logo) {
+        const metaTitle = page?.card?.meta?.name || page?.title;
+        rememberCardOrigin(item.url, {
+          cardId: parentOrigin?.cardId,
+          kpId: parentOrigin?.kpId,
+          seriesTitle: parentOrigin?.seriesTitle || cleanHistoryTitle(metaTitle),
+          poster: parentOrigin?.poster || page?.card?.meta?.logo || item.logo,
+          totalEpisodes: parentOrigin?.totalEpisodes,
+        });
+      }
       rememberCurrentView(item.id);
-      navigate({ name: 'portal', sourceId, url: item.url, title: item.name });
+      navigate({
+        name: 'portal',
+        sourceId,
+        url: item.url,
+        title: item.name,
+        ...(resolvedCategoryLabel ? { categoryLabel: resolvedCategoryLabel } : {}),
+      });
       return;
     }
     // `standalone` items (a torrent chosen from a list) play on their own:
@@ -835,64 +1556,187 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
       ? [item]
       : filtered.filter((entry) => entry.kind !== 'page' && !displayGrid.adMap.has(entry.id));
     const index = queue.findIndex((entry) => entry.id === item.id);
-    playItems(queue.length ? queue : [item], Math.max(0, index), sourceId, source?.name || title || t('portal.title'));
+    // A file picked from a release page keeps that page in history: reopening
+    // the entry returns to the file list (the list is not a playback queue).
+    const playableCount = page ? page.items.filter((entry) => entry.kind !== 'page').length : 0;
+    const origin = page ? recallCardOrigin(page.url) : undefined;
+    const isMultiReleaseList = Boolean(page && page.forceList && playableCount > 1);
+    const resolvedPoster = origin?.poster || page?.card?.meta?.logo || item.logo;
+    const resolvedTitle = origin?.seriesTitle || cleanHistoryTitle(page?.title);
+    const list: PlaybackListContext | undefined =
+      isMultiReleaseList
+        ? {
+            pageUrl: page!.url,
+            pageTitle: resolvedTitle || page!.title,
+            itemId: item.id,
+            index: Math.max(0, page!.items.findIndex((entry) => entry.id === item.id)),
+            ...(origin?.cardId ? { cardId: origin.cardId } : {}),
+            ...(origin?.kpId ? { kpId: origin.kpId } : {}),
+            ...(resolvedTitle ? { seriesTitle: resolvedTitle } : {}),
+            ...(resolvedPoster ? { poster: resolvedPoster } : {}),
+            totalEpisodes: Math.max(playableCount, origin?.totalEpisodes || 0),
+          }
+        : resolvedPoster || origin?.cardId || resolvedTitle
+          ? {
+              ...(origin?.cardId ? { cardId: origin.cardId } : {}),
+              ...(origin?.kpId ? { kpId: origin.kpId } : {}),
+              ...(resolvedTitle ? { seriesTitle: resolvedTitle, pageTitle: resolvedTitle } : {}),
+              ...(resolvedPoster ? { poster: resolvedPoster } : {}),
+            }
+          : undefined;
+    const rawQueue = queue.length ? queue : [item];
+    const enrichedQueue = resolvedPoster
+      ? rawQueue.map((entry) => (entry.logo ? entry : { ...entry, logo: resolvedPoster }))
+      : rawQueue;
+    playItems(
+      enrichedQueue,
+      Math.max(0, index),
+      sourceId,
+      source?.name || title || t('portal.title'),
+      0,
+      list,
+    );
   };
 
   // Grid tiles start without artwork: catalog parsers keep posters on the
-  // detail page (rutor). Resolve them in the background, two at a time, and
-  // patch the tiles as they arrive; the cache makes Back instant.
+  // detail page (rutor). Reset the queue only when leaving the page or view,
+  // never when "load more" appends items while scrolling down.
+  useEffect(() => {
+    posterGenRef.current += 1;
+    posterActiveRef.current = 0;
+    posterQueueRef.current = [];
+    posterAttemptedRef.current.clear();
+    return () => {
+      posterGenRef.current += 1;
+      posterQueueRef.current = [];
+      posterActiveRef.current = 0;
+    };
+  }, [page?.url, gridView]);
+
   useEffect(() => {
     if (!page || !gridView) return;
+    const gen = posterGenRef.current;
     const pageUrl = page.url;
-    let cancelled = false;
-    const queue = page.items.filter((item) => !item.logo && (item.detailUrl || item.url)).slice(0, 60);
-    let active = 0;
-    const apply = (target: string, logo: string): void => {
+    const cachedBatch = new Map<string, { logo?: string; quality?: string }>();
+    for (let index = 0; index < page.items.length; index++) {
+      const item = page.items[index];
+      if (item.logo) continue;
+      const target = item.detailUrl || item.url;
+      if (!target || posterAttemptedRef.current.has(target)) continue;
+      posterAttemptedRef.current.add(target);
+      const cached = posterCache.get(target);
+      if (cached) {
+        cachedBatch.set(target, cached);
+      } else {
+        posterQueueRef.current.push({ item, index, target });
+      }
+    }
+    if (cachedBatch.size > 0) {
       setPage((current) =>
         current && current.url === pageUrl
           ? {
               ...current,
-              items: current.items.map((item) =>
-                (item.detailUrl || item.url) === target ? { ...item, logo } : item,
-              ),
+              items: current.items.map((item) => {
+                const hit = cachedBatch.get(item.detailUrl || item.url);
+                return hit
+                  ? { ...item, logo: hit.logo || item.logo, quality: hit.quality ?? item.quality }
+                  : item;
+              }),
+            }
+          : current,
+      );
+    }
+
+    const pendingPosters = new Map<string, { logo?: string; quality?: string }>();
+    let batchTimer = 0;
+
+    const flushPosters = (): void => {
+      batchTimer = 0;
+      if (posterGenRef.current !== gen || !pendingPosters.size) return;
+      const snapshot = new Map(pendingPosters);
+      pendingPosters.clear();
+      setPage((current) =>
+        current && current.url === pageUrl
+          ? {
+              ...current,
+              items: current.items.map((item) => {
+                const hit = snapshot.get(item.detailUrl || item.url);
+                return hit
+                  ? { ...item, logo: hit.logo || item.logo, quality: hit.quality ?? item.quality }
+                  : item;
+              }),
             }
           : current,
       );
     };
-    const pump = (): void => {
-      if (cancelled) return;
-      while (active < 2 && queue.length) {
-        const item = queue.shift() as MediaItem;
-        const target = item.detailUrl || item.url;
-        const cached = posterCache.get(target);
-        if (cached) {
-          apply(target, cached);
-          continue;
+
+    const apply = (target: string, info: { logo?: string; quality?: string }): void => {
+      pendingPosters.set(target, info);
+      if (!batchTimer) {
+        batchTimer = window.setTimeout(flushPosters, 150);
+      }
+    };
+
+    const pickNext = (): { item: MediaItem; index: number; target: string } | undefined => {
+      const q = posterQueueRef.current;
+      if (!q.length) return undefined;
+      const focus = focusIndexRef.current;
+      let bestPos = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < q.length; i++) {
+        if (q[i].index >= focus - 4) {
+          const dist = Math.abs(q[i].index - focus);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPos = i;
+          }
         }
+      }
+      if (bestPos < 0) {
+        for (let i = 0; i < q.length; i++) {
+          const dist = Math.abs(q[i].index - focus);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPos = i;
+          }
+        }
+      }
+      return q.splice(bestPos, 1)[0];
+    };
+
+    const pump = (): void => {
+      if (posterGenRef.current !== gen) return;
+      while (posterActiveRef.current < 3 && posterQueueRef.current.length) {
+        const entry = pickNext();
+        if (!entry) break;
+        const { item, target } = entry;
         const parser =
           (item.parserId ? findParser(item.parserId) : undefined) ||
           parserForUrl(item.url) ||
           (item.detailUrl ? parserForUrl(item.detailUrl) : undefined);
         if (!parser || typeof parser.loadItemInfo !== 'function') continue;
-        active += 1;
+        posterActiveRef.current += 1;
         Promise.resolve(parser.loadItemInfo(target))
           .then((info) => {
-            if (!info || !info.logo) return;
-            posterCache.set(target, info.logo);
-            if (!cancelled) apply(target, info.logo);
+            if (!info) return;
+            const patch = { logo: info.logo, quality: info.quality };
+            if (patch.logo) posterCache.set(target, patch);
+            if (posterGenRef.current === gen) apply(target, patch);
           })
           .catch(() => undefined)
           .finally(() => {
-            active -= 1;
+            if (posterGenRef.current !== gen) return;
+            posterActiveRef.current = Math.max(0, posterActiveRef.current - 1);
             pump();
           });
       }
     };
     pump();
     return () => {
-      cancelled = true;
+      if (batchTimer) window.clearTimeout(batchTimer);
+      pendingPosters.clear();
     };
-    // A new batch arrives with "load more": continue with what still has no art.
+    // A new batch arrives with "load more": continue without aborting active requests.
   }, [page?.url, page?.items.length, gridView]);
 
   const openFilter = (): void => {
@@ -909,8 +1753,10 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
   };
 
   const focusItem = (item: MediaItem, index: number): void => {
-    // Ad pseudo items have no catalog detail; keep the real selection stable.
-    if (!displayGrid.adMap.has(item.id)) setDetailId(item.id);
+    focusIndexRef.current = index;
+    // Ad pseudo items have no catalog detail; in grid view there is no detail
+    // panel at all, so avoid re-rendering the entire grid on every tile move.
+    if (hasDetailPanel && !displayGrid.adMap.has(item.id)) setDetailId(item.id);
     if (index >= displayLength.current - 3) loadMore();
   };
 
@@ -924,9 +1770,12 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
     const next = Math.max(0, Math.min(total - 1, from + delta));
     if (next === from) {
       if (delta > 0) {
-        const more = scrollRef.current?.querySelector<HTMLElement>('.portal-more .btn');
-        if (more) {
-          focusElement(more);
+        const nextTarget =
+          scrollRef.current?.querySelector<HTMLElement>('.portal-more .btn') ||
+          scrollRef.current?.querySelector<HTMLElement>('.portal-similar-row') ||
+          scrollRef.current?.parentElement?.querySelector<HTMLElement>('.portal-actions-footer .btn:not([disabled])');
+        if (nextTarget) {
+          focusElement(nextTarget);
           return true;
         }
       }
@@ -945,7 +1794,193 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
   const focusItemRef = useRef(focusItem);
   focusItemRef.current = focusItem;
   const onPlayRow = useCallback((item: MediaItem) => playRef.current(item), []);
-  const onFocusRow = useCallback((item: MediaItem, index: number) => focusItemRef.current(item, index), []);
+  const onFocusRow = useCallback((item: MediaItem, index: number) => {
+    setSimilarPreview(null);
+    focusItemRef.current(item, index);
+  }, []);
+
+  const similarKind: 'humor' | 'tvshow' | 'series' | null = useMemo(() => {
+    if (!page?.card?.query) return null;
+    const ck = page.card.query.catalogKind;
+    if (ck === 'humor' || ck === 'tvshow' || ck === 'series') return ck;
+    const m = /^novinki:\/\/item\/([^/]+)\//i.exec(page.url || '');
+    const feed = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+    if (feed === 'humor') return 'humor';
+    if (feed === 'tvshows') return 'tvshow';
+    if (feed === 'series' || feed === 'series_ru' || feed === 'series_int') return 'series';
+    if (page.card.query.kind === 'series') return 'series';
+    return null;
+  }, [page?.card?.query, page?.url]);
+
+  const similarFeedId = similarKind === 'humor' ? 'humor' : similarKind === 'tvshow' ? 'tvshows' : 'series';
+
+  const handleLoadSimilar = useCallback((): void => {
+    if (!page?.card?.query || !similarKind || !catalogBase || similarLoadingYear != null) return;
+    const year = similarNextYear;
+    const token = loadToken.current;
+    const targetUrl = page.url;
+    try { similarAbortRef.current?.abort(); } catch { /* ignore */ }
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    similarAbortRef.current = ctrl;
+    setSimilarLoadingYear(year);
+    const params = new URLSearchParams();
+    params.set('title', page.card.query.title || page.title || '');
+    params.set('kind', similarKind);
+    params.set('year', String(year));
+    if (page.card.query.id) params.set('exclude', page.card.query.id);
+
+    const similarVirtualUrl = `novinki://similar?${params.toString()}`;
+    const hasParserRoute = Boolean(parserForUrl(similarVirtualUrl));
+
+    const loadViaFallback = async (): Promise<{ resYear: number; entries: SimilarEntry[] }> => {
+      const reqUrl = `${catalogBase}similar.php?${params.toString()}`;
+      const rawText = await fetchText(reqUrl, { signal: ctrl?.signal });
+      let parsed: { year?: number; items?: CatalogItem[] } | null = null;
+      try {
+        parsed = JSON.parse(rawText) as { year?: number; items?: CatalogItem[] };
+      } catch {
+        parsed = null;
+      }
+      const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+      const resYear = typeof parsed?.year === 'number' && parsed.year > 1900 ? parsed.year : year;
+      const entries: SimilarEntry[] = rawItems
+        .filter((it) => it && typeof it.id === 'string')
+        .map((simItem) => {
+          const media = toMediaItem(similarFeedId, simItem, catalogBase);
+          const { label, sortTs } = extractSimilarReleaseMeta(simItem);
+          const hasLabel = Boolean(label && media.name.toLowerCase().includes(label.toLowerCase()));
+          const displayName = label && !hasLabel ? `${media.name} · ${label}` : media.name;
+          const compact: CatalogItem = {
+            ...simItem,
+            ...(simItem.description && simItem.description.length > 1200
+              ? { description: simItem.description.slice(0, 1200) }
+              : {}),
+          };
+          const itemUrl = `novinki://item/${encodeURIComponent(similarFeedId)}/${encodeURIComponent(simItem.id)}?data=${encodeURIComponent(JSON.stringify(compact))}`;
+          return {
+            id: `novinki:sim:${simItem.id}`,
+            media: {
+              ...media,
+              name: displayName,
+              url: itemUrl,
+              detailUrl: `novinki://item/${encodeURIComponent(similarFeedId)}/${encodeURIComponent(simItem.id)}`,
+            },
+            sortTs,
+            dateKey: parseDateKeyFromText(label) || parseDateKeyFromText(simItem.id),
+          };
+        });
+      return { resYear, entries };
+    };
+
+    const task = hasParserRoute
+      ? loadPortalPage(similarVirtualUrl, page.title, { force: true, source })
+          .then((simPage) => {
+            if (ctrl?.signal.aborted) return { resYear: year, entries: [] as SimilarEntry[] };
+            // Older novinki module without `novinki://similar` returns rootPage (no forceList) — fall back cleanly.
+            if (!simPage.forceList) return loadViaFallback();
+            const entries: SimilarEntry[] = simPage.items.map((media) => {
+              const { sortTs, dateKey } = extractMediaSortMeta(media);
+              return { id: media.id, media, sortTs, dateKey };
+            });
+            return { resYear: year, entries };
+          })
+          .catch(() => loadViaFallback())
+      : loadViaFallback();
+
+    void task
+      .then(({ resYear, entries }) => {
+        if (ctrl?.signal.aborted) return;
+        if (token !== loadToken.current || pageUrlRef.current !== targetUrl) return;
+        setSimilarGroups((prev) => {
+          const seen = new Set<string>();
+          for (const g of prev) {
+            for (const it of g.items) seen.add(it.id);
+          }
+          const fresh = entries.filter((it) => it && it.id && !seen.has(it.id));
+          return [...prev, { year: resYear, items: fresh }];
+        });
+        setSimilarNextYear(resYear - 1);
+      })
+      .catch((caught) => {
+        if (ctrl?.signal.aborted) return;
+        if (token !== loadToken.current || pageUrlRef.current !== targetUrl) return;
+        toast(`${t('portal.similarError')}: ${describeFetchError(caught)}`, 'error', 2600);
+      })
+      .finally(() => {
+        if (token === loadToken.current && pageUrlRef.current === targetUrl) {
+          setSimilarLoadingYear(null);
+        }
+      });
+  }, [page, similarKind, similarFeedId, catalogBase, similarLoadingYear, similarNextYear, source]);
+
+  const openSimilarEntry = useCallback(
+    (entry: SimilarEntry): void => {
+      if (page) {
+        const snap: PortalPageSnapshot = {
+          page,
+          similarGroups,
+          similarNextYear,
+          listSortDir,
+          groupKey,
+        };
+        portalPageCache.set(portalViewKey(sourceId, url), snap);
+        if (page.url !== url) portalPageCache.set(portalViewKey(sourceId, page.url), snap);
+      }
+      navigate({
+        name: 'portal',
+        sourceId,
+        url: entry.media.url,
+        title: entry.media.name,
+        ...(resolvedCategoryLabel ? { categoryLabel: resolvedCategoryLabel } : {}),
+      });
+    },
+    [page, similarGroups, similarNextYear, listSortDir, groupKey, sourceId, url, resolvedCategoryLabel],
+  );
+
+  const openSourceMenu = useCallback((): void => {
+    const btn = sourceFilterBtnRef.current;
+    if (btn) {
+      const rect = btn.getBoundingClientRect();
+      setSourceMenuPos({
+        top: Math.round(rect.bottom + 6),
+        left: Math.round(rect.left),
+        minWidth: Math.max(240, Math.round(rect.width)),
+      });
+    } else {
+      setSourceMenuPos(null);
+    }
+    setSourceMenuOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (!sourceMenuOpen) return;
+    setActiveScope('overlay', { focus: false });
+    const raf = window.requestAnimationFrame(() => {
+      if (hasDialog()) return;
+      const activeItem = document.querySelector<HTMLElement>('.source-dropdown-menu .source-dropdown-item.active');
+      if (activeItem) focusElement(activeItem);
+      else focusFirst('overlay');
+    });
+    const removeKey = pushKeyHandler((command) => {
+      if (command === 'back' && !hasDialog()) {
+        setSourceMenuOpen(false);
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      removeKey();
+      if (!hasDialog()) {
+        setActiveScope('content', { focus: false });
+        const trigger = sourceFilterBtnRef.current;
+        window.requestAnimationFrame(() => {
+          if (trigger && document.contains(trigger)) focusElement(trigger);
+          else focusFirst('content');
+        });
+      }
+    };
+  }, [sourceMenuOpen]);
 
   const epgProgress = epgRuntime?.progress;
   const epgPercent =
@@ -964,44 +1999,57 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
     else goBack();
   };
 
+  const useSourceDropdown = hasDetailPanel && !hasFolders && groups.length > 2;
+  const activeGroupObj = groups.find((g) => g.id === groupKey);
   const split = !loading && !error && !!page?.items.length;
   return (
     <div class={`screen ${split ? 'portal-screen' : ''}`}>
       <ScreenHeader
-        title={title || page?.title || t('portal.title')}
-        subtitle={source ? `${source.name} · ${filtered.length} ${t('portal.items')}` : t('portal.title')}
+        title={hasDetailPanel ? undefined : (title || page?.title || t('portal.title'))}
+        subtitle={hasDetailPanel ? undefined : (source ? source.name : undefined)}
         breadcrumbs={breadcrumbs}
         actions={
-          <>
-            <button class="btn" data-focusable onClick={goPortalBack} aria-label={t('common.back')}>
-              <ArrowLeft size={19} /> {t('common.back')}
-            </button>
-            {epgRuntime?.state === 'loading' ? (
+          hasDetailPanel ? (
+            epgRuntime?.state === 'loading' ? (
               <span class="chip" style={{ gap: '0.4rem' }}>
                 <Spinner label="" />
                 {epgPercent >= 0 ? `EPG ${epgPercent}%` : 'EPG'}
               </span>
             ) : epg ? (
               <span class="chip ok">EPG</span>
-            ) : null}
-            <button class="btn" data-focusable onClick={openFilter}>
-              <ListFilter size={19} /> {t('portal.search')}
-            </button>
-            {!listOnly ? (
-              <button
-                class="btn icon-only"
-                data-focusable
-                onClick={switchView}
-                aria-label={view === 'list' ? t('portal.viewGrid') : t('portal.viewList')}
-                title={view === 'list' ? t('portal.viewGrid') : t('portal.viewList')}
-              >
-                {view === 'list' ? <LayoutGrid size={19} /> : <List size={19} />}
+            ) : undefined
+          ) : (
+            <>
+              <button class="btn" data-focusable onClick={goPortalBack} aria-label={t('common.back')}>
+                <ArrowLeft size={19} /> {t('common.back')}
               </button>
-            ) : null}
-            <button class="btn icon-only" data-focusable onClick={() => load(true)} aria-label={t('common.refresh')}>
-              <RefreshCw size={19} />
-            </button>
-          </>
+              {epgRuntime?.state === 'loading' ? (
+                <span class="chip" style={{ gap: '0.4rem' }}>
+                  <Spinner label="" />
+                  {epgPercent >= 0 ? `EPG ${epgPercent}%` : 'EPG'}
+                </span>
+              ) : epg ? (
+                <span class="chip ok">EPG</span>
+              ) : null}
+              <button class="btn" data-focusable onClick={openFilter}>
+                <ListFilter size={19} /> {t('portal.search')}
+              </button>
+              {!listOnly ? (
+                <button
+                  class="btn icon-only"
+                  data-focusable
+                  onClick={switchView}
+                  aria-label={view === 'list' ? t('portal.viewGrid') : t('portal.viewList')}
+                  title={view === 'list' ? t('portal.viewGrid') : t('portal.viewList')}
+                >
+                  {view === 'list' ? <LayoutGrid size={19} /> : <List size={19} />}
+                </button>
+              ) : null}
+              <button class="btn icon-only" data-focusable onClick={() => load(true)} aria-label={t('common.refresh')}>
+                <RefreshCw size={19} />
+              </button>
+            </>
+          )
         }
       />
 
@@ -1015,7 +2063,7 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
             {t('common.retry')}
           </button>
         </EmptyState>
-      ) : !page || !page.items.length ? (
+      ) : !page || (!page.items.length && !page.card) ? (
         <EmptyState icon={Info} title={t('portal.empty')} text={page?.url}>
           {warningText ? <span class="portal-warning" role="status">{warningText}</span> : null}
         </EmptyState>
@@ -1024,41 +2072,88 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
           {warningText ? <div class="portal-warning" role="status">{warningText}</div> : null}
           <div class="catalog-toolbar">
             <div class="catalog-toolbar-left">
-              {sorts.length ? (
-                sortIsToggle ? (
-                  <button
-                    class="btn icon-only"
-                    data-focusable
-                    onClick={flipSort}
-                    aria-label={`${t('portal.sort')}: ${currentSort?.label || ''}`}
-                    title={`${t('portal.sort')}: ${currentSort?.label || ''}`}
-                  >
-                    {sortAscending ? <ArrowDownAZ size={19} /> : <ArrowUpAZ size={19} />}
-                  </button>
-                ) : (
-                  <button
-                    class="btn"
-                    data-focusable
-                    onClick={openSort}
-                    aria-label={`${t('portal.sort')}: ${currentSort?.label || ''}`}
-                    title={`${t('portal.sort')}: ${currentSort?.label || ''}`}
-                  >
-                    <ArrowUpDown size={19} /> {currentSort?.label || t('portal.sort')}
-                  </button>
-                )
+              {(useSourceDropdown ||
+                (hasDetailPanel && !folderRoot && !sorts.length && (filtered.length > 1 || similarGroups.length > 0)) ||
+                bgStatus ||
+                moreStatus ||
+                sorts.length > 0 ||
+                controls.length > 0) ? (
+                <div class="toolbar-extra-group">
+                  {useSourceDropdown ? (
+                    <button
+                      ref={sourceFilterBtnRef}
+                      type="button"
+                      class={`detail-font-btn toolbar-action-btn catalog-control source-filter-trigger ${groupKey !== 'all' ? 'active' : ''}`}
+                      data-focusable
+                      aria-haspopup="menu"
+                      aria-expanded={sourceMenuOpen}
+                      onClick={openSourceMenu}
+                    >
+                      <ListFilter size={16} />
+                      <span>
+                        {groupKey === 'all' || !activeGroupObj
+                          ? t('portal.foundInSources')
+                          : `${t('portal.foundInSources')}: ${activeGroupObj.name}`}
+                      </span>
+                      <ChevronDown size={15} />
+                    </button>
+                  ) : null}
+                  {hasDetailPanel && !folderRoot && !sorts.length && (filtered.length > 1 || similarGroups.length > 0) ? (
+                    <button
+                      type="button"
+                      class="detail-font-btn toolbar-action-btn catalog-control list-sort-btn"
+                      data-focusable
+                      onClick={() => {
+                        setListSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+                        if (scrollRef.current) scrollRef.current.scrollTop = 0;
+                      }}
+                      aria-label={listSortDir === 'asc' ? t('portal.sortAsc') : t('portal.sortDesc')}
+                      title={listSortDir === 'asc' ? t('portal.sortAsc') : t('portal.sortDesc')}
+                    >
+                      <ArrowUpDown size={15} />
+                      <span>{listSortDir === 'asc' ? '↑' : '↓'}</span>
+                    </button>
+                  ) : null}
+                  {(bgStatus || moreStatus) ? (
+                    <span class="chip" role="status">{moreStatus || bgStatus}</span>
+                  ) : null}
+                  {sorts.length ? (
+                    sortIsToggle ? (
+                      <button
+                        class="detail-font-btn toolbar-action-btn"
+                        data-focusable
+                        onClick={flipSort}
+                        aria-label={`${t('portal.sort')}: ${currentSort?.label || ''}`}
+                        title={`${t('portal.sort')}: ${currentSort?.label || ''}`}
+                      >
+                        {sortAscending ? <ArrowDownAZ size={16} /> : <ArrowUpAZ size={16} />}
+                      </button>
+                    ) : (
+                      <button
+                        class="detail-font-btn toolbar-action-btn"
+                        data-focusable
+                        onClick={openSort}
+                        aria-label={`${t('portal.sort')}: ${currentSort?.label || ''}`}
+                        title={`${t('portal.sort')}: ${currentSort?.label || ''}`}
+                      >
+                        <ArrowUpDown size={16} /> {currentSort?.label || t('portal.sort')}
+                      </button>
+                    )
+                  ) : null}
+                  {controls.map((control) => (
+                    <button
+                      class="detail-font-btn toolbar-action-btn catalog-control"
+                      key={control.id}
+                      data-focusable
+                      onClick={() => openControl(control)}
+                      title={controlText(control)}
+                    >
+                      {control.type === 'search' ? <Search size={16} /> : <ChevronDown size={16} />}
+                      {controlText(control)}
+                    </button>
+                  ))}
+                </div>
               ) : null}
-              {controls.map((control) => (
-                <button
-                  class="btn catalog-control"
-                  key={control.id}
-                  data-focusable
-                  onClick={() => openControl(control)}
-                  title={controlText(control)}
-                >
-                  {control.type === 'search' ? <Search size={19} /> : <ChevronDown size={19} />}
-                  {controlText(control)}
-                </button>
-              ))}
               <div class="toolbar-group font-size-group">
                 <span class="tile-size-label">{t('portal.catalogFont')}</span>
                 <button
@@ -1130,32 +2225,60 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
                 </div>
               ) : null}
               {hasDetailPanel && settings.value.descriptionFontControls ? (
-                <div class="toolbar-group font-size-group">
-                  <span class="tile-size-label">{t('portal.descriptionFont')}</span>
-                  <button
-                    class="detail-font-btn"
-                    data-focusable
-                    data-disabled={descScale <= 75 ? 'true' : undefined}
-                    disabled={descScale <= 75}
-                    onClick={() => stepDescFont(-10)}
-                    aria-label={t('portal.fontSmaller')}
-                    title={t('portal.fontSmaller')}
-                  >
-                    A−
-                  </button>
-                  <span class="detail-font-value">{descScale}%</span>
-                  <button
-                    class="detail-font-btn"
-                    data-focusable
-                    data-disabled={descScale >= 175 ? 'true' : undefined}
-                    disabled={descScale >= 175}
-                    onClick={() => stepDescFont(10)}
-                    aria-label={t('portal.fontLarger')}
-                    title={t('portal.fontLarger')}
-                  >
-                    A+
-                  </button>
-                </div>
+                <>
+                  <div class="toolbar-group font-size-group">
+                    <span class="tile-size-label">{t('portal.descriptionFont')}</span>
+                    <button
+                      class="detail-font-btn"
+                      data-focusable
+                      data-disabled={descScale <= 75 ? 'true' : undefined}
+                      disabled={descScale <= 75}
+                      onClick={() => stepDescFont(-10)}
+                      aria-label={t('portal.fontSmaller')}
+                      title={t('portal.fontSmaller')}
+                    >
+                      A−
+                    </button>
+                    <span class="detail-font-value">{descScale}%</span>
+                    <button
+                      class="detail-font-btn"
+                      data-focusable
+                      data-disabled={descScale >= 175 ? 'true' : undefined}
+                      disabled={descScale >= 175}
+                      onClick={() => stepDescFont(10)}
+                      aria-label={t('portal.fontLarger')}
+                      title={t('portal.fontLarger')}
+                    >
+                      A+
+                    </button>
+                  </div>
+                  <div class="toolbar-group font-size-group">
+                    <span class="tile-size-label">{t('portal.posterSize')}</span>
+                    <button
+                      class="detail-font-btn"
+                      data-focusable
+                      data-disabled={descPosterScale <= 60 ? 'true' : undefined}
+                      disabled={descPosterScale <= 60}
+                      onClick={() => stepDescPoster(-10)}
+                      aria-label={t('portal.posterSmaller')}
+                      title={t('portal.posterSmaller')}
+                    >
+                      −
+                    </button>
+                    <span class="detail-font-value">{descPosterScale}%</span>
+                    <button
+                      class="detail-font-btn"
+                      data-focusable
+                      data-disabled={descPosterScale >= 160 ? 'true' : undefined}
+                      disabled={descPosterScale >= 160}
+                      onClick={() => stepDescPoster(10)}
+                      aria-label={t('portal.posterLarger')}
+                      title={t('portal.posterLarger')}
+                    >
+                      +
+                    </button>
+                  </div>
+                </>
               ) : null}
               {epg || page?.items.some((item) => item.kind === 'live') ? (
                 <div class="toolbar-group font-size-group">
@@ -1182,6 +2305,20 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
                     title={t('portal.epgFontLarger')}
                   >
                     A+
+                  </button>
+                </div>
+              ) : null}
+              {hasDetailPanel ? (
+                <div class="toolbar-extra-group toolbar-extra-right">
+                  <button
+                    type="button"
+                    class="detail-font-btn toolbar-refresh-btn"
+                    data-focusable
+                    onClick={() => load(true)}
+                    aria-label={t('common.refresh')}
+                    title={t('common.refresh')}
+                  >
+                    <RefreshCw size={17} />
                   </button>
                 </div>
               ) : null}
@@ -1212,7 +2349,7 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
             </button>
           ) : null}
 
-          {!hasFolders && groups.length > 2 ? (
+          {!useSourceDropdown && !hasFolders && groups.length > 2 ? (
             <div class="tabs" style={{ marginBottom: '1rem' }}>
               {groups.map((group) => (
                 <button
@@ -1245,6 +2382,9 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
 
           <div class={`portal-body ${hasDetailPanel ? 'with-detail' : 'no-detail'}`}>
             <div class="portal-results">
+              <div class="portal-results-count">
+                {filtered.length} {t('portal.items')}
+              </div>
               <div
                 ref={scrollRef}
                 class={`portal-results-scroll ${gridView ? 'for-grid' : ''}`}
@@ -1273,27 +2413,62 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
                     ))}
                   </div>
                 ) : !gridView ? (
-                  <PortalRows
-                    items={renderedItems}
-                    rowEpg={rowEpg}
-                    clock={clock}
-                    tz={tz}
-                    stepRow={stepRow}
-                    onFocusItem={onFocusRow}
-                    onPlay={onPlayRow}
-                  />
+                  renderedItems.length ? (
+                    <PortalRows
+                      items={renderedItems}
+                      sourceId={sourceId}
+                      favSet={favSet}
+                      favNameSet={favNameSet}
+                      favIdSet={favIdSet}
+                      rowProgress={rowProgress}
+                      rowEpg={rowEpg}
+                      tz={tz}
+                      stepRow={stepRow}
+                      onFocusItem={onFocusRow}
+                      onPlay={onPlayRow}
+                    />
+                  ) : page.card ? (
+                    <div class="portal-more">
+                      {(bgStatus || moreStatus) ? (
+                        <Spinner label={moreStatus || bgStatus} />
+                      ) : (
+                        <span>{t('portal.noSourcesYet')}</span>
+                      )}
+                    </div>
+                  ) : null
                 ) : (
                   <div class="grid cols-4" data-view="grid">
                     {(displayGrid.items as MediaItem[]).map((item, index) => {
                       const ad = displayGrid.adMap.get(item.id);
+                      const isFav =
+                        !ad &&
+                        (favSet.has(favoriteKey(sourceId, item.id)) ||
+                          (item.kind !== 'live' &&
+                            (favIdSet.has(item.id) ||
+                              favNameSet.has(favoriteNameKey(item.name)) ||
+                              favNameSet.has(favoriteNameKey(item.origTitle)))));
+                      const tileProgress = !ad ? computeWatchProgress(item) : 0;
                       return (
-                        <div key={item.id} data-item-id={item.id} onFocus={() => focusItem(item, index)}>
+                        <div key={item.id} data-item-id={ad ? undefined : item.id} onFocus={() => focusItem(item, index)}>
                           <Tile
                             item={item}
                             ad={!!ad}
+                            favorite={isFav}
+                            progress={tileProgress > 0.01 ? tileProgress : undefined}
+                            longPressOk={!ad && !item.searchOn}
+                            dataItemId={ad ? undefined : item.id}
                             subtitle={ad ? t('ads.label') : undefined}
                             poster={item.kind !== 'live'}
-                            badge={ad ? t('ads.label') : item.searchOn ? t('portal.search') : swarmBadge(item)}
+                            mark={item.quality}
+                            badge={
+                              ad
+                                ? t('ads.label')
+                                : item.rating
+                                  ? item.rating
+                                  : item.searchOn
+                                    ? t('portal.search')
+                                    : swarmBadge(item)
+                            }
                             autofocus={index === 0}
                             onClick={() => (ad ? clickAd(ad) : play(item))}
                           />
@@ -1332,13 +2507,178 @@ export function PortalScreen({ sourceId, url, title }: { sourceId: string; url: 
                     <span>{t('portal.moreHint')}</span>
                   </div>
                 ) : null}
+                {similarGroups.length > 0 ? (
+                  <div class="portal-similar-section">
+                    <div class="portal-similar-head">{t('portal.similarTitle')}</div>
+                    {[...similarGroups]
+                      .sort((a, b) => (listSortDir === 'asc' ? a.year - b.year : b.year - a.year))
+                      .map((grp) => {
+                        const sortedItems = [...grp.items].sort((a, b) => {
+                          if (a.sortTs !== b.sortTs) {
+                            return listSortDir === 'asc' ? a.sortTs - b.sortTs : b.sortTs - a.sortTs;
+                          }
+                          const cmp = compareItemsNatural(a.media, b.media);
+                          return listSortDir === 'asc' ? cmp : -cmp;
+                        });
+                        return (
+                          <div class="portal-similar-group" key={grp.year}>
+                            <div class="portal-similar-year">{t('portal.similarYearHeading', { year: grp.year })}</div>
+                            {sortedItems.length === 0 ? (
+                              <div class="portal-similar-empty">{t('portal.similarEmptyYear', { year: grp.year })}</div>
+                            ) : (
+                              <div class="portal-list portal-similar-list">
+                                {sortedItems.map((entry) => {
+                                  const media = entry.media;
+                                  const simFav =
+                                    favSet.has(favoriteKey(sourceId, media.id)) ||
+                                    favIdSet.has(media.id) ||
+                                    favNameSet.has(favoriteNameKey(media.name)) ||
+                                    favNameSet.has(favoriteNameKey(media.origTitle));
+                                  const simProgress = computeWatchProgress(media, entry.dateKey);
+                                  const sub =
+                                    media.group && !media.name.toLowerCase().includes(media.group.toLowerCase())
+                                      ? media.group
+                                      : '';
+                                  return (
+                                    <button
+                                      key={`${grp.year}:${entry.id}`}
+                                      type="button"
+                                      class="list-row portal-row portal-similar-row"
+                                      data-focusable
+                                      onFocus={() => setSimilarPreview(media)}
+                                      onClick={() => openSimilarEntry(entry)}
+                                    >
+                                      <span class="list-main">
+                                        <span class="list-title">{media.name}</span>
+                                        {sub ? <span class="list-sub">{sub}</span> : null}
+                                      </span>
+                                      {simProgress > 0.01 ? (
+                                        <span class={`row-watch-badge ${simProgress >= 0.95 ? 'done' : ''}`}>
+                                          {simProgress >= 0.95 ? '✓' : `${Math.round(simProgress * 100)}%`}
+                                        </span>
+                                      ) : null}
+                                      {simFav ? (
+                                        <span class="item-fav-star" aria-label={t('common.favorites')}>
+                                          <Star size={16} fill="currentColor" />
+                                        </span>
+                                      ) : null}
+                                      <ChevronRight size={20} class="list-chevron" />
+                                      {simProgress > 0.01 ? (
+                                        <span class="row-watch-progress" aria-hidden="true">
+                                          <span style={{ width: `${Math.min(100, Math.round(simProgress * 100))}%` }} />
+                                        </span>
+                                      ) : null}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                ) : null}
               </div>
+              {(page.card?.canSearchMore || (similarKind && catalogBase)) ? (
+                <div class="portal-actions-footer">
+                  {page.card?.canSearchMore ? (
+                    <button
+                      class="btn portal-footer-btn"
+                      data-focusable
+                      data-autofocus={renderedItems.length === 0 && !bgStatus && !moreStatus ? '' : undefined}
+                      data-disabled={searchingMore ? 'true' : undefined}
+                      disabled={searchingMore}
+                      onClick={handleSearchMore}
+                    >
+                      {searchingMore ? (
+                        <Spinner label={t('portal.searchingMore')} />
+                      ) : (
+                        <>
+                          <Search size={18} /> {t('portal.findMore')}
+                        </>
+                      )}
+                    </button>
+                  ) : null}
+                  {similarKind && catalogBase ? (
+                    <button
+                      class="btn portal-footer-btn"
+                      data-focusable
+                      data-disabled={similarLoadingYear != null ? 'true' : undefined}
+                      disabled={similarLoadingYear != null}
+                      onClick={handleLoadSimilar}
+                    >
+                      {similarLoadingYear != null ? (
+                        <Spinner label={t('portal.similarLoading', { year: similarLoadingYear })} />
+                      ) : (
+                        <>
+                          <Search size={18} />{' '}
+                          {similarGroups.length === 0
+                            ? t('portal.similarReleases')
+                            : t('portal.similarReleasesYear', { year: similarNextYear })}
+                        </>
+                      )}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
 
             {hasDetailPanel ? (
-              <DescriptionPanel item={detailItem} epgNow={detailNow} epgNext={detailNext} tz={tz} />
+              <DescriptionPanel
+                item={detailItem}
+                epgNow={detailNow}
+                epgNext={detailNext}
+                tz={tz}
+                staticMeta={Boolean(!similarPreview && page?.card?.meta)}
+                releaseInfo={releaseInfo}
+              />
             ) : null}
           </div>
+          {sourceMenuOpen && useSourceDropdown ? (
+            <div
+              class="source-dropdown-backdrop"
+              data-nav-scope="overlay"
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('portal.foundInSources')}
+              onClick={(event) => {
+                if (event.target === event.currentTarget) setSourceMenuOpen(false);
+              }}
+            >
+              <div
+                class="source-dropdown-menu"
+                role="menu"
+                style={
+                  sourceMenuPos
+                    ? {
+                        top: `${sourceMenuPos.top}px`,
+                        left: `${sourceMenuPos.left}px`,
+                        minWidth: `${sourceMenuPos.minWidth}px`,
+                      }
+                    : undefined
+                }
+              >
+                {groups.map((group) => (
+                  <button
+                    key={group.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={group.id === groupKey}
+                    class={`btn source-dropdown-item ${group.id === groupKey ? 'active primary' : ''}`}
+                    data-focusable
+                    onClick={() => {
+                      setGroupKey(group.id);
+                      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+                      setSourceMenuOpen(false);
+                    }}
+                  >
+                    <span class="source-dropdown-label">{group.name}</span>
+                    <span class="source-dropdown-count">{group.count}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </>
       )}
     </div>

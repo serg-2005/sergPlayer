@@ -11,7 +11,6 @@ test('shows the current programme with time and progress right in the channel li
   });
   await waitForApp(page);
   await page.evaluate(() => {
-    window.__asp.addDemoSources();
     window.__asp.navigate({
       name: 'portal',
       sourceId: 'demo-fxml',

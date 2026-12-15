@@ -169,7 +169,7 @@ describe('mse-torrent container routing', () => {
   });
 
   it('routes MPEG-TS to the mux.js demuxer and appends fMP4 (no fallback)', async () => {
-    const ts = new Uint8Array(readFileSync(join(__dirname, '../../public/demo/hls/seg_526.ts')));
+    const ts = new Uint8Array(readFileSync(join(__dirname, '../fixtures/seg_526.mpegts')));
     serveFile(ts);
     const { ms, feeder, onError } = await play();
     expect(onError).not.toHaveBeenCalled();

@@ -332,17 +332,92 @@ describe('mse-torrent', () => {
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
       feeder.destroy();
     });
+
+    it('sets downloadOffset before sb.abort() can trigger updateend synchronously', async () => {
+      const video = makeVideo();
+      const { feeder, sb } = makeReady(video);
+      fetchMock.mockClear();
+      sb.updating = true;
+      sb.abort.mockImplementationOnce(() => {
+        sb.finishUpdate();
+      });
+      video.__buffered = [{ start: 120, end: 125 }];
+      video.__setCurrentTime(120);
+      video.dispatchEvent(new Event('seeking'));
+      vi.advanceTimersByTime(200);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      const headers = fetchMock.mock.calls[0][1].headers;
+      expect(headers.Range).toBe('bytes=5000000-5524287');
+      feeder.destroy();
+    });
+
+    it('recovers from QuotaExceededError early in playback without deadlocking', () => {
+      const video = makeVideo();
+      const { feeder, sb } = makeReady(video);
+      video.__buffered = [];
+      video.__setCurrentTime(1);
+
+      const seg = new ArrayBuffer(64);
+      sb.appendBuffer.mockImplementationOnce(() => {
+        throw new DOMException('full', 'QuotaExceededError');
+      });
+      lastFile().onSegment?.(1, {}, seg, 60, false);
+      expect(sb.appended).toHaveLength(1); // only init so far
+
+      vi.advanceTimersByTime(500);
+      expect(sb.appended).toHaveLength(2); // retried via fallback timer
+      feeder.destroy();
+    });
+
+    it('prevents an aborted download from clobbering the new seek download state', async () => {
+      const video = makeVideo();
+      let rejectFirst!: (reason?: unknown) => void;
+      const firstFetch = new Promise<Response>((_res, rej) => {
+        rejectFirst = rej;
+      });
+      const secondFetch = new Promise<Response>(() => {});
+      fetchMock
+        .mockReset()
+        .mockImplementationOnce(() => firstFetch)
+        .mockImplementationOnce(() => secondFetch);
+
+      const { feeder } = startFeeder(video, 30);
+      lastFile().onReady?.(INFO);
+      const ms = createdSources[createdSources.length - 1];
+      ms.sb!.finishUpdate();
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Seek spawns the second fetch while the first is still rejecting asynchronously.
+      video.__buffered = [];
+      video.__setCurrentTime(120);
+      video.dispatchEvent(new Event('seeking'));
+      vi.advanceTimersByTime(200);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+      // Rejecting the aborted first fetch must NOT clear `downloading` or trigger a third fetch.
+      rejectFirst(new DOMException('aborted', 'AbortError'));
+      await Promise.resolve();
+      await Promise.resolve();
+      video.dispatchEvent(new Event('timeupdate'));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      feeder.destroy();
+    });
   });
 
   describe('destroy', () => {
-    it('revokes the object URL, clears the video source and stops mp4box', () => {
+    it('revokes the object URL, clears the video source, stops mp4box and clears __mseDbg', () => {
+      localStorage.setItem('asp4.debug', '1');
       const video = makeVideo();
       const { feeder, ms } = makeReady(video);
+      expect((window as unknown as { __mseDbg?: unknown }).__mseDbg).toBeDefined();
       feeder.destroy();
       expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock');
       expect(video.src).toBe('');
       expect(lastFile().stop).toHaveBeenCalled();
       expect(ms.endOfStream).toHaveBeenCalled();
+      expect((window as unknown as { __mseDbg?: unknown }).__mseDbg).toBeUndefined();
+      localStorage.removeItem('asp4.debug');
       // Idempotent.
       feeder.destroy();
     });

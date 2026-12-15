@@ -18,6 +18,7 @@ import {
 import type { EpgProgramme, MediaItem } from '../../data/models';
 import { nowNext } from '../../data/parsers/xmltv';
 import { playerController } from '../../media/player';
+import { langDisplayName } from '../../media/mkv-subtitles';
 import { patchPlayer, player } from '../../media/player-state';
 import { formatClock, formatTime, isHlsUrl, maskUrl } from '../../core/utils';
 import { t } from '../../core/i18n';
@@ -37,15 +38,61 @@ export function PlayerLayer(): JSX.Element {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const bottomControlsRef = useRef<HTMLDivElement | null>(null);
+  const resumeBtnRef = useRef<HTMLButtonElement | null>(null);
   const buttonsModeRef = useRef(false);
   const revealedForRef = useRef<string>('');
   const openedAtRef = useRef(Date.now());
   const [buttonsMode, setButtonsMode] = useState(false);
   const [clock, setClock] = useState(Date.now());
+  const prevStatusRef = useRef(snapshot.status);
+  const prevRateRef = useRef(snapshot.playbackRate || 1);
+  const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pulseSeqRef = useRef(0);
+  const [actionPulse, setActionPulse] = useState<{
+    kind: 'play' | 'pause' | 'rate';
+    label?: string;
+    seq: number;
+  } | null>(null);
 
-  const source = snapshot.sourceId ? getSource(snapshot.sourceId) : undefined;
-  const playlist = snapshot.sourceId ? runtimes.value[snapshot.sourceId]?.playlist : undefined;
-  const epgRuntime = snapshot.sourceId ? epgRuntimes.value[snapshot.sourceId] : undefined;
+  const triggerActionPulse = (kind: 'play' | 'pause' | 'rate', label?: string): void => {
+    if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+    const seq = ++pulseSeqRef.current;
+    setActionPulse({ kind, label, seq });
+    pulseTimerRef.current = setTimeout(() => {
+      if (pulseSeqRef.current === seq) setActionPulse(null);
+    }, 700);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = snapshot.status;
+    if (snapshot.resumeOffer || snapshot.error) return;
+    if (snapshot.status === 'paused' && (prev === 'playing' || prev === 'buffering')) {
+      triggerActionPulse('pause');
+    } else if (snapshot.status === 'playing' && prev === 'paused') {
+      triggerActionPulse('play');
+    }
+  }, [snapshot.status, snapshot.resumeOffer, snapshot.error]);
+
+  useEffect(() => {
+    const nextRate = snapshot.playbackRate || 1;
+    const prevRate = prevRateRef.current;
+    prevRateRef.current = nextRate;
+    if (Math.abs(nextRate - prevRate) > 0.001) {
+      triggerActionPulse('rate', `${nextRate}×`);
+    }
+  }, [snapshot.playbackRate]);
+
+  const itemSourceId = snapshot.item?.sourceId || snapshot.sourceId;
+  const source = itemSourceId ? getSource(itemSourceId) : undefined;
+  const playlist = itemSourceId ? runtimes.value[itemSourceId]?.playlist : undefined;
+  const epgRuntime = itemSourceId ? epgRuntimes.value[itemSourceId] : undefined;
   const epg = epgRuntime?.data;
   const isLiveChannel = snapshot.item?.kind === 'live';
   const tz = settings.value.timezoneOffset;
@@ -139,15 +186,50 @@ export function PlayerLayer(): JSX.Element {
   useEffect(() => {
     if (snapshot.status === 'error') {
       setActiveScope('overlay', { focus: false });
-      requestAnimationFrame(() => focusFirst('overlay'));
+      const focusErr = (): void => {
+        if (player.value.status !== 'error') return;
+        const first = document.querySelector<HTMLElement>('.player-error [data-focusable]:not([disabled])');
+        if (first) focusElement(first);
+        else focusFirst('overlay');
+      };
+      focusErr();
+      const raf = requestAnimationFrame(focusErr);
+      const tmr = window.setTimeout(() => {
+        const el = focusedElement();
+        if (!el || !el.closest('.player-error')) focusErr();
+      }, 80);
+      return () => {
+        cancelAnimationFrame(raf);
+        window.clearTimeout(tmr);
+      };
     }
   }, [snapshot.status]);
 
   useEffect(() => {
     if (!snapshot.resumeOffer) return;
     setActiveScope('overlay', { focus: false });
-    requestAnimationFrame(() => focusFirst('overlay'));
-  }, [snapshot.resumeOffer?.position]);
+    const focusResume = (): void => {
+      if (!player.value.resumeOffer) return;
+      const target =
+        resumeBtnRef.current ||
+        document.querySelector<HTMLElement>('.player-resume-actions [data-focusable]:not([disabled])');
+      if (target) focusElement(target);
+      else focusFirst('overlay');
+    };
+    focusResume();
+    const raf = requestAnimationFrame(() => {
+      const el = focusedElement();
+      if (!el || !el.closest('.player-resume')) focusResume();
+    });
+    const tmr = window.setTimeout(() => {
+      const el = focusedElement();
+      if (!el || !el.closest('.player-resume')) focusResume();
+    }, 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(tmr);
+    };
+  }, [snapshot.resumeOffer]);
 
   useEffect(() => {
     if (!snapshot.channelList || !drawerRef.current) return;
@@ -166,7 +248,32 @@ export function PlayerLayer(): JSX.Element {
           setActiveScope('content');
           return true;
         }
-        if (['left', 'right', 'up', 'down', 'ok'].includes(command)) return false;
+        const btns = Array.from(
+          document.querySelectorAll<HTMLElement>('.player-resume-actions [data-focusable]:not([disabled])'),
+        );
+        if (command === 'left' || command === 'right' || command === 'up' || command === 'down') {
+          if (btns.length) {
+            const cur = focusedElement();
+            const idx = cur ? btns.indexOf(cur) : -1;
+            const delta = command === 'left' || command === 'up' ? -1 : 1;
+            const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(btns.length - 1, idx + delta));
+            focusElement(btns[nextIdx]);
+          }
+          return true;
+        }
+        if (command === 'ok') {
+          const cur = focusedElement();
+          if (cur && cur.closest('.player-resume-actions')) {
+            cur.click();
+          } else if (resumeBtnRef.current) {
+            focusElement(resumeBtnRef.current);
+            resumeBtnRef.current.click();
+          } else if (btns[0]) {
+            focusElement(btns[0]);
+            btns[0].click();
+          }
+          return true;
+        }
         return true;
       }
 
@@ -186,8 +293,30 @@ export function PlayerLayer(): JSX.Element {
         return true;
       }
       if (state.status === 'error') {
-        // Let the focus manager walk the error buttons.
-        return false;
+        const errBtns = Array.from(
+          document.querySelectorAll<HTMLElement>('.player-error [data-focusable]:not([disabled])'),
+        );
+        if (command === 'left' || command === 'right' || command === 'up' || command === 'down') {
+          if (errBtns.length) {
+            const cur = focusedElement();
+            const idx = cur ? errBtns.indexOf(cur) : -1;
+            const delta = command === 'left' || command === 'up' ? -1 : 1;
+            const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(errBtns.length - 1, idx + delta));
+            focusElement(errBtns[nextIdx]);
+          }
+          return true;
+        }
+        if (command === 'ok') {
+          const cur = focusedElement();
+          if (cur && cur.closest('.player-error')) {
+            cur.click();
+          } else if (errBtns[0]) {
+            focusElement(errBtns[0]);
+            errBtns[0].click();
+          }
+          return true;
+        }
+        return true;
       }
 
       playerController.showControls();
@@ -278,6 +407,52 @@ export function PlayerLayer(): JSX.Element {
     };
   }, []);
 
+  useEffect(() => {
+    if (
+      !snapshot.open ||
+      !snapshot.controls ||
+      !buttonsModeRef.current ||
+      snapshot.channelList ||
+      snapshot.info ||
+      snapshot.resumeOffer ||
+      snapshot.status === 'error' ||
+      hasDialog()
+    ) {
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      if (player.value.resumeOffer || player.value.status === 'error' || hasDialog() || !buttonsModeRef.current) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !active.closest('.player-controls')) {
+        const playBtn = bottomControlsRef.current?.querySelector<HTMLElement>('.pbutton.big');
+        if (playBtn) focusElement(playBtn);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [
+    snapshot.open,
+    snapshot.controls,
+    snapshot.channelList,
+    snapshot.info,
+    snapshot.resumeOffer,
+    snapshot.status,
+    snapshot.queue.length,
+    snapshot.audioTracks.length,
+    snapshot.subtitleTracks.length,
+    snapshot.levels.length,
+  ]);
+
+  const formatTrackOptionLabel = (name: string, lang?: string): string => {
+    const rawLang = String(lang || '').trim();
+    if (!rawLang) return name;
+    const human = langDisplayName(rawLang) || rawLang;
+    const lowName = name.toLowerCase();
+    if (lowName.includes(human.toLowerCase()) || lowName.includes(rawLang.toLowerCase())) {
+      return name;
+    }
+    return `${name} (${human})`;
+  };
+
   const openAudio = (): void => {
     const tracks = player.value.audioTracks;
     if (!tracks.length) {
@@ -289,7 +464,8 @@ export function PlayerLayer(): JSX.Element {
       title: t('player.audio'),
       options: tracks.map((track) => ({
         value: String(track.id),
-        label: track.lang ? `${track.name} (${track.lang})` : track.name,
+        label: formatTrackOptionLabel(track.name, track.lang),
+        ...(track.detail ? { description: track.detail } : {}),
       })),
       value: String(player.value.audioIndex),
       onSelect: (value) => playerController.setAudio(Number(value)),
@@ -309,7 +485,8 @@ export function PlayerLayer(): JSX.Element {
         { value: '-1', label: t('player.off') },
         ...tracks.map((track) => ({
           value: String(track.id),
-          label: track.lang ? `${track.name} (${track.lang})` : track.name,
+          label: formatTrackOptionLabel(track.name, track.lang),
+          ...(track.detail ? { description: track.detail } : {}),
         })),
       ],
       value: String(player.value.subtitleIndex),
@@ -499,7 +676,7 @@ export function PlayerLayer(): JSX.Element {
       </div>
 
       {snapshot.error ? (
-        <div class="player-error">
+        <div class="player-error" data-nav-scope="overlay">
           <div class="player-error-card">
             <div class="player-error-icon">
               <WifiOff size={30} />
@@ -609,12 +786,36 @@ export function PlayerLayer(): JSX.Element {
           ) : null}
           <div class="player-info-row">
             <span>{t('player.cpuLoad')}</span>
-            <b>{snapshot.sysInfo ? snapshot.sysInfo.load1.toFixed(2) : '—'}</b>
+            <b>{snapshot.sysInfo?.load1 != null ? snapshot.sysInfo.load1.toFixed(2) : '—'}</b>
           </div>
           <div class="player-info-row">
             <span>{t('player.cpuTemp')}</span>
             <b>{snapshot.sysInfo?.cpuTempC != null ? `${snapshot.sysInfo.cpuTempC} °C` : '—'}</b>
           </div>
+          <div class="player-info-row">
+            <span>{t('player.memUsed')}</span>
+            <b>
+              {snapshot.sysInfo?.memUsedMb != null
+                ? snapshot.sysInfo.memTotalMb != null
+                  ? `${snapshot.sysInfo.memUsedMb} / ${snapshot.sysInfo.memTotalMb} ${t('player.mb')}`
+                  : `${snapshot.sysInfo.memUsedMb} ${t('player.mb')}`
+                : '—'}
+            </b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.memFree')}</span>
+            <b>{snapshot.sysInfo?.memFreeMb != null ? `${snapshot.sysInfo.memFreeMb} ${t('player.mb')}` : '—'}</b>
+          </div>
+          {snapshot.sysInfo?.appRssMb != null || snapshot.sysInfo?.svcRssMb != null ? (
+            <div class="player-info-row">
+              <span>{t('player.memProcess')}</span>
+              <b>
+                {snapshot.sysInfo.appRssMb != null && snapshot.sysInfo.svcRssMb != null
+                  ? `${snapshot.sysInfo.appRssMb} / ${snapshot.sysInfo.svcRssMb} ${t('player.mb')}`
+                  : `${snapshot.sysInfo.appRssMb ?? snapshot.sysInfo.svcRssMb} ${t('player.mb')}`}
+              </b>
+            </div>
+          ) : null}
           <div class="player-info-row">
             <span>{t('player.quality')}</span>
             <b>
@@ -675,51 +876,94 @@ export function PlayerLayer(): JSX.Element {
         )}
 
         <div class="player-controls" ref={bottomControlsRef}>
-          {!snapshot.live ? (
-            <button class="pbutton" data-focusable onClick={() => playerController.seekBy(-10)} aria-label="-10">
-              <SkipBack size={20} />
-            </button>
-          ) : null}
+          <button
+            class="pbutton"
+            data-focusable
+            disabled={snapshot.queue.length <= 1}
+            data-disabled={snapshot.queue.length <= 1 ? 'true' : undefined}
+            onClick={() => playerController.zap(-1)}
+            aria-label={t('player.prevItem')}
+          >
+            <SkipBack size={20} />
+          </button>
           <button
             class="pbutton big"
+            data-focusable
             onClick={() => playerController.togglePlay()}
             aria-label={t('common.ok')}
           >
             {snapshot.status === 'playing' ? <Pause size={24} /> : <Play size={24} />}
           </button>
-          {!snapshot.live ? (
-            <button class="pbutton" data-focusable onClick={() => playerController.seekBy(10)} aria-label="+10">
-              <SkipForward size={20} />
-            </button>
-          ) : null}
           <button
             class="pbutton"
             data-focusable
+            disabled={snapshot.queue.length <= 1}
             data-disabled={snapshot.queue.length <= 1 ? 'true' : undefined}
-            onClick={() => playerController.toggleChannelList()}
-            aria-label={t('player.channels')}
+            onClick={() => playerController.zap(1)}
+            aria-label={t('player.nextItem')}
           >
-            <ListVideo size={20} />
+            <SkipForward size={20} />
           </button>
+          {snapshot.queue.length > 1 ? (
+            <button
+              class="pbutton"
+              data-focusable
+              onClick={() => playerController.toggleChannelList()}
+              aria-label={t('player.channels')}
+            >
+              <ListVideo size={20} />
+            </button>
+          ) : null}
           <button class="pbutton" data-focusable onClick={() => playerController.toggleInfo()} aria-label={t('player.info')}>
             <Info size={20} />
           </button>
-          <button class="pbutton" data-focusable onClick={openAudio} aria-label={t('player.audio')}>
-            <Volume2 size={20} />
-          </button>
-          <button class="pbutton" data-focusable onClick={openSubtitles} aria-label={t('player.subtitles')}>
-            <Subtitles size={20} />
-          </button>
-          <button class="pbutton" data-focusable onClick={openQuality} aria-label={t('player.quality')}>
-            <Gauge size={20} />
-          </button>
-          <button class="pbutton" data-focusable onClick={() => playerController.toggleFavorite()} aria-label={t('common.favorites')}>
-            <Star size={20} />
+          {snapshot.audioTracks.length > 1 ? (
+            <button class="pbutton" data-focusable onClick={openAudio} aria-label={t('player.audio')}>
+              <Volume2 size={20} />
+            </button>
+          ) : null}
+          {snapshot.subtitleTracks.length > 0 ? (
+            <button class="pbutton" data-focusable onClick={openSubtitles} aria-label={t('player.subtitles')}>
+              <Subtitles size={20} />
+            </button>
+          ) : null}
+          {snapshot.levels.length > 1 ? (
+            <button class="pbutton" data-focusable onClick={openQuality} aria-label={t('player.quality')}>
+              <Gauge size={20} />
+            </button>
+          ) : null}
+          <button
+            class={`pbutton ${snapshot.favorite ? 'is-fav' : ''}`}
+            data-focusable
+            onClick={() => playerController.toggleFavorite()}
+            aria-label={snapshot.favorite ? t('tv.favRemove') : t('tv.favAdd')}
+          >
+            <Star size={20} fill={snapshot.favorite ? 'currentColor' : 'none'} />
           </button>
           <span class="spacer" />
           <span class="player-hint">{t('player.keysHint')}</span>
         </div>
       </div>
+
+      {snapshot.subtitleText ? (
+        <div class={`player-subtitles ${snapshot.controls ? 'with-controls' : ''}`} aria-live="polite">
+          <span>{snapshot.subtitleText}</span>
+        </div>
+      ) : null}
+
+      {actionPulse && snapshot.status !== 'loading' && snapshot.status !== 'buffering' ? (
+        <div class="player-center">
+          <div key={actionPulse.seq} class="player-action-hud">
+            {actionPulse.kind === 'pause' ? (
+              <Pause size={44} />
+            ) : actionPulse.kind === 'play' ? (
+              <Play size={44} />
+            ) : (
+              <span class="player-action-rate">{actionPulse.label}</span>
+            )}
+          </div>
+        </div>
+      ) : null}
 
       {snapshot.status === 'loading' || snapshot.status === 'buffering' ? (
         <div class="player-center">
@@ -762,6 +1006,7 @@ export function PlayerLayer(): JSX.Element {
             </div>
             <div class="player-resume-actions">
               <button
+                ref={resumeBtnRef}
                 class="btn primary"
                 data-focusable
                 data-autofocus

@@ -10,19 +10,25 @@ const VIDEO: [RegExp, string][] = [
   [/^(av01|av1)/i, 'AV1'],
   [/^(vp09|vp9)/i, 'VP9'],
   [/^(vp08|vp8)/i, 'VP8'],
-  [/^(mp4v)/i, 'MPEG-4'],
+  [/^(mp2v|mpeg2|v_mpeg2)/i, 'MPEG-2'],
+  [/^(mp4v|xvid|divx|dx50|fmp4)/i, 'MPEG-4'],
+  [/^(mjpg|mjpeg)/i, 'MJPEG'],
   [/^(dvh|dolby)/i, 'Dolby Vision'],
 ];
 
 const AUDIO: [RegExp, string][] = [
+  [/^(mp4a\.69|mp4a\.6b|mp3)/i, 'MP3'],
+  [/^(mp2)/i, 'MP2'],
   [/^(mp4a|aac)/i, 'AAC'],
   [/^(ac-3|ac3)/i, 'AC-3'],
   [/^(ec-3|eac3)/i, 'E-AC-3'],
+  [/^(dts|dtsc|dtsh|dtse|dtsl)/i, 'DTS'],
+  [/^(mlpa|truehd)/i, 'TrueHD'],
   [/^(opus)/i, 'Opus'],
   [/^(vorbis)/i, 'Vorbis'],
   [/^(flac)/i, 'FLAC'],
-  [/^(mp3)/i, 'MP3'],
   [/^(alac)/i, 'ALAC'],
+  [/^(pcm|lpcm)/i, 'PCM'],
 ];
 
 function label(value: string | undefined, table: [RegExp, string][]): string | undefined {

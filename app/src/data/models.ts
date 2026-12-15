@@ -2,7 +2,23 @@
 
 export type SourceType = 'm3u' | 'xtream' | 'fxml' | 'json' | 'xmltv' | 'torrserve' | 'auto';
 
+export type FavoriteCategory = 'playlists' | 'parsers';
+
 export type MediaKind = 'live' | 'movie' | 'page' | 'item';
+
+export interface ActorCredit {
+  name: string;
+  photo?: string;
+  slug?: string;
+  id?: string;
+}
+
+export interface ExternalSubtitle {
+  label: string;
+  lang?: string;
+  url: string;
+  format?: 'srt' | 'vtt' | 'ass';
+}
 
 export interface MediaItem {
   /** Play standalone (no auto-advance queue) — e.g. a torrent selected in a list. */
@@ -24,6 +40,8 @@ export interface MediaItem {
   leeches?: number;
   /** Stable identifier inside a source (tvg-id, stream id or content hash). */
   id: string;
+  /** Optional owning source id when items from multiple sources share a queue. */
+  sourceId?: string;
   name: string;
   url: string;
   kind: MediaKind;
@@ -42,26 +60,32 @@ export interface MediaItem {
   catchupSource?: string;
   /** Additional URLs to try when the primary one fails (e.g. .ts next to .m3u8). */
   altUrls?: string[];
+  /** External subtitle tracks bundled with the release (SRT/VTT/ASS). */
+  subtitles?: ExternalSubtitle[];
   /** Per-item HTTP headers requested by the playlist (User-Agent / Referer). */
   headers?: Record<string, string>;
   /** Names for alternate audio tracks, in the order exposed by HLS.js. */
   audioNames?: string[];
   /** Prefer HLS.js over native playback to expose quality/audio track menus. */
   forceHlsjs?: boolean;
+  /** Rating chip for catalog tiles (e.g. "КП 5.6"). */
+  rating?: string;
+  /** Quality mark at the bottom of the tile poster (e.g. «Экранка»). */
+  quality?: string;
   /** VOD length in seconds when known. */
   duration?: number;
-}
-
-/** Optional per-source overrides of the provider identity. An unset field
- *  inherits the global Settings value; an empty string means "explicitly
- *  empty" (e.g. send no MAC for this playlist). */
-export interface SourceProvider {
-  proxyTemplate?: string;
-  deviceMac?: string;
-  deviceId?: string;
-  userAgent?: string;
-  /** Override the global "send identity" switch for this playlist. */
-  sendIdentity?: boolean;
+  /** Rich catalog metadata for structured description cards. */
+  origTitle?: string;
+  ratingImdb?: string;
+  translation?: string;
+  year?: string;
+  country?: string;
+  genres?: string;
+  durationMin?: number;
+  actors?: string[];
+  actorProfiles?: ActorCredit[];
+  directors?: string[];
+  badge?: string;
 }
 
 export interface SourceConfig {
@@ -76,11 +100,8 @@ export interface SourceConfig {
   engine?: string;
   createdAt: number;
   updatedAt?: number;
-  demo?: boolean;
   /** Cover image for the tile view: a downscaled data URL. */
   poster?: string;
-  /** Provider identity overrides for this playlist (see SourceProvider). */
-  provider?: SourceProvider;
 }
 
 export interface SortOption {
@@ -116,6 +137,33 @@ export interface LoadedPlaylist {
   epgUrl?: string;
 }
 
+export interface CardQuery {
+  id?: string;
+  title: string;
+  origTitle?: string;
+  ru?: boolean;
+  country?: string;
+  year?: string;
+  kind?: 'movie' | 'series';
+  /** Original catalog kind (`movie` | `series` | `tvshow` | `humor`) for similar-releases lookup. */
+  catalogKind?: 'movie' | 'series' | 'tvshow' | 'humor';
+  kpId?: string;
+  imdbId?: string;
+  poster?: string;
+  description?: string;
+}
+
+export interface CardSearchContext {
+  meta: MediaItem;
+  /** Resource codes not yet scanned on the catalog server (auto-search on open). */
+  missingResources?: string[];
+  /** Optional human labels by resource code for progress indicator. */
+  missingLabels?: Record<string, string>;
+  /** Enables the "Find more" button on the card. */
+  canSearchMore?: boolean;
+  query: CardQuery;
+}
+
 /** A catalog page produced by an engine (portal-style browsing). */
 export interface ParserPage {
   url: string;
@@ -134,6 +182,12 @@ export interface ParserPage {
   /** A release/file-list page renders as a list in both views: its value is
    *  the description panel and the file rows, not tiles. */
   forceList?: boolean;
+  /** Page-level artwork and synopsis (a release page, a file list). */
+  logo?: string;
+  description?: string;
+  descriptionHtml?: string;
+  /** Optional card search context for background missing-resource & "Find more" resolution. */
+  card?: CardSearchContext;
 }
 
 export interface EpgProgramme {
@@ -162,13 +216,32 @@ export type Route =
   | { name: 'tv'; sourceId?: string }
   | { name: 'sources' }
   | { name: 'source'; sourceId: string }
-  | { name: 'portal'; sourceId: string; url: string; title?: string }
-  | { name: 'search' }
-  | { name: 'favorites' }
+  | { name: 'portal'; sourceId: string; url: string; title?: string; categoryLabel?: string }
+  | { name: 'search'; query?: string }
+  | { name: 'favorites'; category?: FavoriteCategory }
   | { name: 'history' }
   | { name: 'settings' }
   | { name: 'diagnostics' }
   | { name: 'modules' };
+
+/** Release/file-list page an item was played from (a file inside a torrent
+ *  release). Kept in history so reopening the entry can return to the file
+ *  list instead of a single detached stream. */
+export interface PlaybackListContext {
+  /** Catalog page URL that renders the file rows (e.g. `rutor://torrent/123`). */
+  pageUrl?: string;
+  pageTitle?: string;
+  /** Id of the played row on that page. */
+  itemId?: string;
+  /** Row position in the list, used when the page is rebuilt without ids. */
+  index?: number;
+  /** Linked catalog card id (e.g. `series:хутор:2026`) for progress & new-episode tracking. */
+  cardId?: string;
+  kpId?: string;
+  seriesTitle?: string;
+  totalEpisodes?: number;
+  poster?: string;
+}
 
 export interface HistoryEntry {
   key: string;
@@ -182,6 +255,38 @@ export interface HistoryEntry {
   position: number;
   duration: number;
   updatedAt: number;
+  /** Set when the item was a file of a release/file-list page. */
+  list?: PlaybackListContext;
+  cardId?: string;
+  kpId?: string;
+  seriesKey?: string;
+  seriesTitle?: string;
+  season?: number;
+  episode?: number;
+  totalEpisodes?: number;
+  watched?: boolean;
+}
+
+export interface SeriesWatchRecord {
+  seriesKey: string;
+  cardId?: string;
+  kpId?: string;
+  title: string;
+  logo?: string;
+  sourceId: string;
+  pageUrl?: string;
+  lastEntryKey?: string;
+  lastItemUrl?: string;
+  lastItemName?: string;
+  lastPosition: number;
+  lastDuration: number;
+  watchedEpisodes: string[];
+  lastSeason?: number;
+  lastEpisode?: number;
+  totalEpisodes?: number;
+  knownLatestNum: number;
+  newEpisodeLabel?: string;
+  updatedAt: number;
 }
 
 export interface ToastMessage {
@@ -189,6 +294,16 @@ export interface ToastMessage {
   text: string;
   tone?: 'info' | 'success' | 'error';
   ttl?: number;
+}
+
+export interface FavoriteEntry {
+  key: string;
+  category: FavoriteCategory;
+  sourceId: string;
+  sourceName: string;
+  item: MediaItem;
+  addedAt: number;
+  list?: PlaybackListContext;
 }
 
 export type DownloadState = 'idle' | 'loading' | 'ready' | 'error' | 'empty';

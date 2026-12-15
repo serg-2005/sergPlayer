@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { expect, type Page } from '@playwright/test';
 import { strToU8, zipSync } from 'fflate';
 import type { MediaItem, Route, SourceType } from '../../src/data/models';
+import { TERMS_VERSION } from '../../src/core/legal';
 
 export interface AppApi {
   [key: string]: unknown;
@@ -51,7 +52,6 @@ export interface AppApi {
   focusDebug: () => { scope: string; text: string } | null;
   navigate: (route: Route) => void;
   openSourceDialog: () => void;
-  addDemoSources: () => number;
   addSource: (config: { name: string; type: SourceType; url: string }) => { id: string };
   playerController: {
     open: (items: MediaItem[], index: number, sourceId: string, sourceName: string) => void;
@@ -146,9 +146,11 @@ export async function installModuleForTest(page: Page, id: string): Promise<void
 
 
 export async function waitForApp(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+  await page.addInitScript((terms) => {
     try {
       localStorage.setItem('asp4.noSeed', '1');
+      // First-run EULA gate: tests would otherwise stop on the terms screen.
+      localStorage.setItem('asp4.terms.accepted', terms);
       if (!localStorage.getItem('asp4.settings.v1')) {
         // Keep E2E offline: the product default points at a shared EPG feed.
         localStorage.setItem(
@@ -159,7 +161,7 @@ export async function waitForApp(page: Page): Promise<void> {
     } catch {
       /* ignore */
     }
-  });
+  }, TERMS_VERSION);
   await page.goto('/');
   await page.waitForFunction(() => !!window.__asp);
   await expect(page.getByText('sergPlayer', { exact: true }).first()).toBeVisible();

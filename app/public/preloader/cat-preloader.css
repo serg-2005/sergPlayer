@@ -1,0 +1,577 @@
+/* Бут-прелоадер sergPlayer: уютный домашний кинотеатр с котом и пультом ДУ.
+   Чистый CSS, без внешних картинок/шрифтов, совместим со старым Chromium на webOS.
+   Всё изолировано под .cat-preloader / .sp-*, чтобы не затрагивать стили приложения. */
+
+.cat-preloader {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(64rem 38rem at 50% 34%, rgba(56, 189, 248, 0.16), transparent 62%),
+    radial-gradient(50rem 32rem at 80% 10%, rgba(139, 92, 246, 0.12), transparent 58%),
+    linear-gradient(180deg, #0b1120 0%, #070b14 100%);
+  transition: opacity 0.5s ease;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+}
+
+.cat-preloader-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* === Сцена кинозала === */
+.sp-cinema-scene {
+  position: relative;
+  width: 440px;
+  height: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  transform: scale(1.22);
+  -webkit-transform: scale(1.22);
+  transform-origin: center center;
+  -webkit-transform-origin: center center;
+}
+
+.sp-tv-glow {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  width: 340px;
+  height: 190px;
+  margin-left: -170px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(56, 189, 248, 0.34) 0%, rgba(251, 191, 36, 0.08) 45%, transparent 72%);
+  animation: sp-tv-glow-pulse 2.8s ease-in-out infinite;
+  -webkit-animation: sp-tv-glow-pulse 2.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.sp-tv-frame {
+  position: relative;
+  width: 288px;
+  height: 162px;
+  padding: 8px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+  border: 2px solid rgba(56, 189, 248, 0.42);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.65), 0 0 28px rgba(56, 189, 248, 0.22);
+  box-sizing: border-box;
+  z-index: 2;
+}
+
+.sp-tv-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 48%, rgba(56, 189, 248, 0.3) 0%, rgba(15, 23, 42, 0.96) 72%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sp-screen-beam {
+  position: absolute;
+  top: -20%;
+  left: -45%;
+  width: 55%;
+  height: 150%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+  transform: skewX(-22deg);
+  -webkit-transform: skewX(-22deg);
+  animation: sp-beam-sweep 3.2s ease-in-out infinite;
+  -webkit-animation: sp-beam-sweep 3.2s ease-in-out infinite;
+}
+
+.sp-filmstrip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 12px;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.24) 0px,
+    rgba(255, 255, 255, 0.24) 10px,
+    transparent 10px,
+    transparent 20px
+  );
+  background-size: 40px 100%;
+  animation: sp-film-scroll 1.6s linear infinite;
+  -webkit-animation: sp-film-scroll 1.6s linear infinite;
+  opacity: 0.7;
+}
+
+.sp-filmstrip.top {
+  top: 6px;
+}
+
+.sp-filmstrip.bottom {
+  bottom: 6px;
+  animation-direction: reverse;
+  -webkit-animation-direction: reverse;
+}
+
+.sp-play-badge {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #38bdf8 0%, #2563eb 100%);
+  box-shadow: 0 0 22px rgba(56, 189, 248, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: sp-play-pulse 2s ease-in-out infinite;
+  -webkit-animation: sp-play-pulse 2s ease-in-out infinite;
+}
+
+.sp-play-tri {
+  width: 0;
+  height: 0;
+  margin-left: 5px;
+  border-top: 12px solid transparent;
+  border-bottom: 12px solid transparent;
+  border-left: 20px solid #ffffff;
+}
+
+.sp-tv-led {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  width: 14px;
+  height: 3px;
+  margin-left: -7px;
+  border-radius: 2px;
+  background: #38bdf8;
+  box-shadow: 0 0 8px #38bdf8;
+}
+
+.sp-tv-stand {
+  width: 84px;
+  height: 10px;
+  margin-top: 2px;
+  border-radius: 0 0 8px 8px;
+  background: linear-gradient(180deg, #334155 0%, #1e293b 100%);
+  position: relative;
+  z-index: 1;
+}
+
+.sp-tv-stand::after {
+  content: '';
+  position: absolute;
+  bottom: -4px;
+  left: -26px;
+  right: -26px;
+  height: 4px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.25);
+}
+
+/* === Кот с пультом и попкорном перед экраном === */
+.sp-couch-row {
+  position: relative;
+  width: 320px;
+  height: 102px;
+  margin-top: -12px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  z-index: 4;
+}
+
+/* Попкорн */
+.sp-popcorn {
+  position: relative;
+  width: 44px;
+  height: 58px;
+  margin-right: 26px;
+  margin-bottom: 4px;
+}
+
+.sp-popcorn-puffs {
+  position: relative;
+  width: 44px;
+  height: 22px;
+}
+
+.sp-popcorn-puffs span {
+  position: absolute;
+  border-radius: 50%;
+  background: #fef3c7;
+  border: 1.5px solid #fbbf24;
+}
+
+.sp-popcorn-puffs .p1 { width: 14px; height: 14px; left: 2px; top: 8px; }
+.sp-popcorn-puffs .p2 { width: 16px; height: 16px; left: 12px; top: 2px; background: #fde68a; }
+.sp-popcorn-puffs .p3 { width: 15px; height: 15px; left: 24px; top: 5px; }
+.sp-popcorn-puffs .p4 { width: 12px; height: 12px; left: 17px; top: 10px; }
+
+.sp-popcorn-cup {
+  width: 38px;
+  height: 38px;
+  margin: -4px auto 0;
+  border-radius: 4px 4px 8px 8px;
+  background: repeating-linear-gradient(
+    90deg,
+    #ef4444 0px,
+    #ef4444 7px,
+    #f8fafc 7px,
+    #f8fafc 14px
+  );
+  border-top: 3px solid #fbbf24;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+/* Кот */
+.sp-cat-wrap {
+  position: relative;
+  width: 118px;
+  height: 98px;
+}
+
+.sp-cat-tail {
+  position: absolute;
+  right: 2px;
+  bottom: 8px;
+  width: 46px;
+  height: 12px;
+  border-radius: 12px;
+  background: #64748b;
+  transform-origin: left center;
+  -webkit-transform-origin: left center;
+  animation: sp-tail-wag 2.2s ease-in-out infinite;
+  -webkit-animation: sp-tail-wag 2.2s ease-in-out infinite;
+}
+
+.sp-cat-body {
+  position: absolute;
+  left: 20px;
+  bottom: 0;
+  width: 68px;
+  height: 52px;
+  border-radius: 34px 34px 16px 16px;
+  background: linear-gradient(180deg, #475569 0%, #334155 100%);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+}
+
+.sp-cat-chest {
+  position: absolute;
+  left: 19px;
+  bottom: 6px;
+  width: 30px;
+  height: 28px;
+  border-radius: 50%;
+  background: #94a3b8;
+  opacity: 0.45;
+}
+
+.sp-cat-head {
+  position: absolute;
+  left: 24px;
+  top: 8px;
+  width: 60px;
+  height: 48px;
+  border-radius: 28px 28px 24px 24px;
+  background: linear-gradient(180deg, #64748b 0%, #475569 100%);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.sp-cat-ear {
+  position: absolute;
+  top: -12px;
+  width: 0;
+  height: 0;
+  border-left: 11px solid transparent;
+  border-right: 11px solid transparent;
+  border-bottom: 18px solid #64748b;
+}
+
+.sp-cat-ear::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  left: -6px;
+  width: 0;
+  height: 0;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-bottom: 10px solid #fda4af;
+}
+
+.sp-cat-ear.left {
+  left: 4px;
+  transform: rotate(-12deg);
+  -webkit-transform: rotate(-12deg);
+  animation: sp-ear-twitch 4.2s ease-in-out infinite;
+  -webkit-animation: sp-ear-twitch 4.2s ease-in-out infinite;
+}
+
+.sp-cat-ear.right {
+  right: 4px;
+  transform: rotate(12deg);
+  -webkit-transform: rotate(12deg);
+}
+
+.sp-cat-eye {
+  position: absolute;
+  top: 17px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fef08a;
+  box-shadow: 0 0 8px rgba(254, 240, 138, 0.55);
+  overflow: hidden;
+  animation: sp-cat-blink 4.5s step-end infinite;
+  -webkit-animation: sp-cat-blink 4.5s step-end infinite;
+}
+
+.sp-cat-eye.left { left: 12px; }
+.sp-cat-eye.right { right: 12px; }
+
+.sp-cat-pupil {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  width: 5px;
+  height: 8px;
+  border-radius: 50%;
+  background: #0f172a;
+  animation: sp-eye-look 3.6s ease-in-out infinite;
+  -webkit-animation: sp-eye-look 3.6s ease-in-out infinite;
+}
+
+.sp-cat-nose {
+  position: absolute;
+  top: 29px;
+  left: 50%;
+  margin-left: -4px;
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid #fda4af;
+}
+
+.sp-cat-whiskers {
+  position: absolute;
+  top: 30px;
+  width: 16px;
+  height: 2px;
+  background: rgba(226, 232, 240, 0.55);
+  box-shadow: 0 4px 0 rgba(226, 232, 240, 0.45);
+}
+
+.sp-cat-whiskers.left { left: -8px; transform: rotate(6deg); -webkit-transform: rotate(6deg); }
+.sp-cat-whiskers.right { right: -8px; transform: rotate(-6deg); -webkit-transform: rotate(-6deg); }
+
+/* Лапка с пультом ДУ */
+.sp-cat-paw {
+  position: absolute;
+  left: 8px;
+  bottom: 12px;
+  width: 24px;
+  height: 18px;
+  border-radius: 12px;
+  background: #64748b;
+  z-index: 5;
+}
+
+.sp-remote {
+  position: absolute;
+  left: -10px;
+  top: -18px;
+  width: 16px;
+  height: 32px;
+  border-radius: 5px;
+  background: #0f172a;
+  border: 1.5px solid #475569;
+  transform: rotate(-28deg);
+  -webkit-transform: rotate(-28deg);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.5);
+}
+
+.sp-remote-ir {
+  position: absolute;
+  top: -4px;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background: #38bdf8;
+  box-shadow: 0 0 10px #38bdf8;
+  animation: sp-ir-blink 1.8s ease-in-out infinite;
+  -webkit-animation: sp-ir-blink 1.8s ease-in-out infinite;
+}
+
+.sp-remote-btn {
+  position: absolute;
+  left: 4px;
+  width: 6px;
+  height: 4px;
+  border-radius: 2px;
+  background: #94a3b8;
+}
+
+.sp-remote-btn.r1 { top: 6px; background: #ef4444; }
+.sp-remote-btn.r2 { top: 13px; background: #38bdf8; }
+.sp-remote-btn.r3 { top: 20px; }
+
+/* === Логотип, статус и полоска прогресса === */
+.sp-boot-brand {
+  margin-top: 38px;
+  font-size: 36px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+.sp-brand-serg {
+  color: #f8fafc;
+}
+
+.sp-brand-player {
+  color: #38bdf8;
+}
+
+.sp-boot-status {
+  margin-top: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(226, 232, 240, 0.78);
+}
+
+.cat-preloader-bar {
+  width: 320px;
+  height: 6px;
+  border-radius: 999px;
+  margin-top: 16px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.cat-preloader-fill {
+  width: 0;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8 0%, #fbbf24 100%);
+  animation: cat-preloader-indeterminate 1.35s ease-in-out infinite;
+  -webkit-animation: cat-preloader-indeterminate 1.35s ease-in-out infinite;
+}
+
+.cat-preloader-fill.known {
+  animation: none;
+  -webkit-animation: none;
+  transition: width 0.25s ease;
+}
+
+@keyframes cat-preloader-indeterminate {
+  0%   { margin-left: 0; width: 0; }
+  50%  { margin-left: 0; width: 62%; }
+  100% { margin-left: 100%; width: 0; }
+}
+@-webkit-keyframes cat-preloader-indeterminate {
+  0%   { margin-left: 0; width: 0; }
+  50%  { margin-left: 0; width: 62%; }
+  100% { margin-left: 100%; width: 0; }
+}
+
+@keyframes sp-tv-glow-pulse {
+  0%, 100% { opacity: 0.75; }
+  50%      { opacity: 1; }
+}
+@-webkit-keyframes sp-tv-glow-pulse {
+  0%, 100% { opacity: 0.75; }
+  50%      { opacity: 1; }
+}
+
+@keyframes sp-beam-sweep {
+  0%   { left: -55%; }
+  60%  { left: 115%; }
+  100% { left: 115%; }
+}
+@-webkit-keyframes sp-beam-sweep {
+  0%   { left: -55%; }
+  60%  { left: 115%; }
+  100% { left: 115%; }
+}
+
+@keyframes sp-film-scroll {
+  from { background-position: 0 0; }
+  to   { background-position: 40px 0; }
+}
+@-webkit-keyframes sp-film-scroll {
+  from { background-position: 0 0; }
+  to   { background-position: 40px 0; }
+}
+
+@keyframes sp-play-pulse {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.07); }
+}
+@-webkit-keyframes sp-play-pulse {
+  0%, 100% { -webkit-transform: scale(1); transform: scale(1); }
+  50%      { -webkit-transform: scale(1.07); transform: scale(1.07); }
+}
+
+@keyframes sp-tail-wag {
+  0%, 100% { transform: rotate(-14deg); }
+  50%      { transform: rotate(16deg); }
+}
+@-webkit-keyframes sp-tail-wag {
+  0%, 100% { -webkit-transform: rotate(-14deg); transform: rotate(-14deg); }
+  50%      { -webkit-transform: rotate(16deg); transform: rotate(16deg); }
+}
+
+@keyframes sp-ear-twitch {
+  0%, 84%, 100% { transform: rotate(-12deg); }
+  88%           { transform: rotate(-22deg); }
+  92%           { transform: rotate(-8deg); }
+}
+@-webkit-keyframes sp-ear-twitch {
+  0%, 84%, 100% { -webkit-transform: rotate(-12deg); transform: rotate(-12deg); }
+  88%           { -webkit-transform: rotate(-22deg); transform: rotate(-22deg); }
+  92%           { -webkit-transform: rotate(-8deg); transform: rotate(-8deg); }
+}
+
+@keyframes sp-cat-blink {
+  0%, 9%, 12%, 88%, 91%, 100% { transform: scaleY(1); }
+  10%, 11%, 89%, 90%          { transform: scaleY(0.1); }
+}
+@-webkit-keyframes sp-cat-blink {
+  0%, 9%, 12%, 88%, 91%, 100% { -webkit-transform: scaleY(1); transform: scaleY(1); }
+  10%, 11%, 89%, 90%          { -webkit-transform: scaleY(0.1); transform: scaleY(0.1); }
+}
+
+@keyframes sp-eye-look {
+  0%, 100% { transform: translate(0, 0); }
+  35%      { transform: translate(-2px, -1px); }
+  70%      { transform: translate(2px, -1px); }
+}
+@-webkit-keyframes sp-eye-look {
+  0%, 100% { -webkit-transform: translate(0, 0); transform: translate(0, 0); }
+  35%      { -webkit-transform: translate(-2px, -1px); transform: translate(-2px, -1px); }
+  70%      { -webkit-transform: translate(2px, -1px); transform: translate(2px, -1px); }
+}
+
+@keyframes sp-ir-blink {
+  0%, 70%, 100% { opacity: 0.25; transform: scale(0.8); }
+  80%, 90%      { opacity: 1; transform: scale(1.25); }
+}
+@-webkit-keyframes sp-ir-blink {
+  0%, 70%, 100% { opacity: 0.25; -webkit-transform: scale(0.8); transform: scale(0.8); }
+  80%, 90%      { opacity: 1; -webkit-transform: scale(1.25); transform: scale(1.25); }
+}
