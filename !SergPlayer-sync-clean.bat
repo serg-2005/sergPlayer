@@ -90,7 +90,7 @@ goto apply_ver
 
 :apply_ver
 echo [INFO] Обновляю версию: %CUR_VER% -^> %NEW_VER%
-powershell -NoProfile -Command "$v='%NEW_VER%'; foreach($f in @('app\package.json','app\public\appinfo.json')){ $t=[System.IO.File]::ReadAllText($f,[System.Text.UTF8Encoding]::new($false)); $t=[regex]::Replace($t,'(""version""\s*:\s*"")[^""]+("")','${1}'+$v+'${2}',1); [System.IO.File]::WriteAllText($f,$t,[System.Text.UTF8Encoding]::new($false)) }"
+powershell -NoProfile -Command "$v='%NEW_VER%'; $q=[char]34; foreach($f in @('app\package.json','app\public\appinfo.json')){ $t=[System.IO.File]::ReadAllText($f,[System.Text.UTF8Encoding]::new($false)); $p='('+$q+'version'+$q+'\s*:\s*'+$q+')[^'+$q+']+('+$q+')'; $t=[regex]::Replace($t,$p,'${1}'+$v+'${2}',1); [System.IO.File]::WriteAllText($f,$t,[System.Text.UTF8Encoding]::new($false)) }"
 if errorlevel 1 (
   echo [ERROR] Не удалось обновить версию в package.json / appinfo.json.
   set "EXIT_CODE=1"
