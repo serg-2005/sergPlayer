@@ -50,46 +50,6 @@ A player for Smart TV (webOS, Android TV planned): IPTV playlists, FXML/JSON cat
 4. **Install** — in Dev Manager open the TV's app list and install `com.serg4.player.ipk`; `sergPlayer` will appear in the TV's app list.
 5. **Modules** — on first launch the package automatically installs its built-in engines, parsers, torrent engine and plugins, dependencies first. Later you can add or update modules via **Modules → From phone** (QR code) or **Install by URL**; install engines first. The `.ipk` itself cannot be installed from the phone page: it only accepts playlists, modules and backups.
 
-<<<<<<< HEAD
-Модуль — zip с `manifest.json` и `main.js` (движки, парсеры, плагины) или
-декларативными данными (скины). Устанавливается в приложении: «Модули» →
-«Установить по URL» — или со страницы телефона. ipk содержит все модули,
-собранные в `modules/dist/`, и ставит их при первом запуске; их можно
-отключить, удалить или переустановить. Парсеры с `autoSource`
-создают источник при установке, повторном включении или восстановлении
-(Filmix, Seasonvar, плейлисты Dimonovich, Lift); у rutor его нет —
-добавьте `https://rutor.info` вручную.
-
-Комплект для телефона `sergplayer-parsers-kit-2026-12-06.zip` идёт в порядке
-движки → парсеры → торренты → плагины (`README.txt` внутри повторяет список);
-движки ставьте первыми. Настройки → «Интерфейс» → «Клавиатура ввода»
-переключают клавиатуру webOS (по умолчанию) и встроенную.
-
-### Отладка
-
-На ТВ (`file://`) поверхность `window.__asp` по умолчанию выключена. Она
-включается только через `localStorage['asp4.debug'] = '1'` (см.
-`app/src/main.tsx`); в dev-сборке и на `localhost` доступна всегда.
-
-### Плагины
-
-Плагин — zip с `manifest.json` и `main.js`, устанавливается в приложении:
-«Модули» → «Установить по URL». Полное API — [PLUGIN_API.md](PLUGIN_API.md),
-инструкция для ИИ (только на английском) — [AI_PROMPT.md](AI_PROMPT.md).
-
-Плагины предназначены только для источников, доступ к которым у пользователя
-законный: свой сервер, свой IPTV-провайдер, открытые каталоги и архивы.
-Обход DRM, платных стен, капч и защит (включая Cloudflare) не поддерживается.
-
-### Демо
-
-В приложении: «Главная» → «Демо с GitHub» (пустой запуск). Плейлист
-`demo/demo.m3u` ссылается на официальные архивы Blender Foundation и Internet
-Archive; файлы в репозиторий не входят.
-
-
-
-
 =======
 👉 **[Download IPK](https://github.com/serg-2005/sergPlayer/releases/)**
->>>>>>> c2d1282 (chore: sync clean)
+
