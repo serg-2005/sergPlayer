@@ -493,43 +493,6 @@ describe('phone service endpoints: legacy routes still work', () => {
   });
 });
 
-describe('phone service endpoints: ads feed', () => {
-  const FEED = {
-    schema: 1,
-    updatedAt: 123,
-    defaults: { everyN: 4, label: { ru: 'Реклама', en: 'Ad' } },
-    ads: [{ id: 'a1', title: 'Промо', url: 'https://example.test/landing' }],
-  };
-
-  it('accepts a feed, serves it pending, and clears on ack', async () => {
-    expect((await api('GET', roomPath('/api/pending-ads'))).json.feed).toBeNull();
-
-    const put = await api('POST', roomPath('/api/ads-feed'), FEED);
-    expect(put.status).toBe(200);
-    expect(put.json).toEqual({ ok: true });
-
-    const pending = await api('GET', roomPath('/api/pending-ads'));
-    expect(pending.status).toBe(200);
-    expect(pending.json.feed).toMatchObject({ schema: 1, ads: [{ id: 'a1', title: 'Промо' }] });
-
-    const ack = await api('POST', roomPath('/api/ack-ads'), {});
-    expect(ack.status).toBe(200);
-    expect((await api('GET', roomPath('/api/pending-ads'))).json.feed).toBeNull();
-  });
-
-  it('rejects a malformed feed and requires the room token', async () => {
-    const bad = await api('POST', roomPath('/api/ads-feed'), { schema: 2, ads: [] });
-    expect(bad.status).toBe(400);
-    expect(bad.json.ok).toBe(false);
-
-    const noRoom = await api('POST', '/api/ads-feed', FEED);
-    expect(noRoom.status).toBe(403);
-
-    const wrongMethod = await api('GET', roomPath('/api/ads-feed'));
-    expect(wrongMethod.status).toBe(405);
-  });
-});
-
 describe('phone service endpoints: generic node engine host', () => {
   const code = (body: string) => Buffer.from(body, 'utf8').toString('base64');
 

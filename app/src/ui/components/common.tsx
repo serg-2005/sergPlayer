@@ -156,7 +156,6 @@ export const Tile = memo(function Tile({
   progress,
   autofocus,
   poster,
-  ad,
   mark,
   favorite,
   longPressOk,
@@ -174,8 +173,6 @@ export const Tile = memo(function Tile({
   autofocus?: boolean;
   /** Draw the artwork at its natural aspect ratio: the tile grows in height. */
   poster?: boolean;
-  /** Promotional tile: highlighted outline and a mandatory «Реклама»/«Ad» badge. */
-  ad?: boolean;
   /** Quality mark at the bottom of the artwork («Экранка»). */
   mark?: string;
   favorite?: boolean;
@@ -187,13 +184,13 @@ export const Tile = memo(function Tile({
   const nameHtml = item.nameHtml ? sanitizeNameHtml(item.nameHtml) : '';
   return (
     <button
-      class={`tile ${ad ? 'ad-tile' : ''} ${favorite ? 'has-fav-star' : ''} ${badge ? 'has-badge' : ''}`}
+      class={`tile ${favorite ? 'has-fav-star' : ''} ${badge ? 'has-badge' : ''}`}
       data-focusable
       data-autofocus={autofocus ? '' : undefined}
       data-longpress-ok={longPressOk ? '' : undefined}
       data-item-id={dataItemId}
       onClick={onClick}
-      aria-label={`${item.name}${posterMeta ? `, ${posterMeta}` : ''}${subtitle ? `, ${subtitle}` : ''}${ad ? `, ${t('ads.label')}` : ''}`}
+      aria-label={`${item.name}${posterMeta ? `, ${posterMeta}` : ''}${subtitle ? `, ${subtitle}` : ''}`}
     >
       <div class={`tile-art ${poster ? 'poster' : ''}`}>
         {artwork(item, { skipImage, thumb: true, eager })}

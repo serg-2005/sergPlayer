@@ -43,9 +43,6 @@ export interface AppApi {
       descriptionFontScale: number;
       descriptionFontControls: boolean;
       defaultSourceId: string;
-      adsEnabled: boolean;
-      adsEveryN: number;
-      adsFeedUrl: string;
     };
   };
   sources: { value: { id: string; name: string }[] };
@@ -85,8 +82,6 @@ export interface AppApi {
     favorites: boolean;
     history: boolean;
   }>;
-  /** Ads hook: validate a raw feed and publish it (see main.tsx). */
-  setAdsFeedForTest: (feed: unknown) => Promise<unknown>;
 }
 
 declare global {

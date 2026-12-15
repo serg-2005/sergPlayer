@@ -11,12 +11,8 @@ import { favoriteItemIdSet, favoriteKey, favoriteNameKey, favoriteNameSet, favor
 import { cleanHistoryTitle, history, seriesProgress } from '../../store/history';
 import { normalizeSeriesKey, parseEpisodeInfo } from '../../core/episode-parse';
 import { getSource } from '../../store/sources';
-import { adsFeed } from '../../store/ads';
-import { activeAds, adVideoItem, insertAds, type AdDef } from '../../data/ads';
 import { hasDialog, openDialog, toast } from '../../store/ui';
 import { beginBusy, endBusy } from '../../store/busy';
-import { playerController } from '../../media/player';
-import { openExternalUrl } from '../../core/external';
 import { channelEpgId, ensureEpg, ensurePlaylist, epgChannelMap, epgProgrammeIndex, epgRuntimes, runtimes } from '../../store/data';
 import { goBack, goToRoute, navigate, routeStack } from '../../core/router';
 import { focusElement, focusFirst, focusedElement, registerCustomNav, setActiveScope } from '../../core/focus';
@@ -1045,19 +1041,7 @@ export function PortalScreen({
   }, [page?.url, groupKey, filter]);
 
   const renderedItems = useMemo(() => visible.slice(0, renderLimit), [visible, renderLimit]);
-
-  // Ads are interleaved ONLY into the grid array; the list view stays ad-free.
-  // Signal values are read during render so the catalog subscribes to them.
-  const feed = adsFeed.value;
-  const adsEnabled = settings.value.adsEnabled;
-  const adsEveryN = settings.value.adsEveryN;
-  const displayGrid = useMemo(() => {
-    const ads = gridView && adsEnabled && feed ? activeAds(feed, Date.now()) : [];
-    return insertAds(renderedItems, ads, adsEveryN);
-  }, [renderedItems, gridView, adsEnabled, feed, adsEveryN]);
-  // Navigation/loadMore arithmetic uses the array actually on screen (with ads
-  // in grid mode), not the ad-free `visible` list.
-  const displayItems = gridView ? displayGrid.items : renderedItems;
+  const displayItems = renderedItems;
   const displayLength = useRef(displayItems.length);
   displayLength.current = displayItems.length;
 
@@ -1478,26 +1462,7 @@ export function PortalScreen({
     }
   };
 
-  // An ad tile never enters the playback queue: a video opens as a standalone
-  // one-item queue, a link opens externally, and an empty target just toasts.
-  const clickAd = (ad: AdDef): void => {
-    if (ad.video) {
-      playerController.open([adVideoItem(ad)], 0, 'ads', 'Ads');
-      return;
-    }
-    if (ad.url) {
-      if (!openExternalUrl(ad.url)) toast(t('ads.openFailed'), 'error');
-      return;
-    }
-    toast(t('ads.noTarget'), 'info');
-  };
-
   const play = (item: MediaItem): void => {
-    const ad = displayGrid.adMap.get(item.id);
-    if (ad) {
-      clickAd(ad);
-      return;
-    }
     if (item.kind === 'page' && item.searchOn) {
       openDialog({
         kind: 'input',
@@ -1554,7 +1519,7 @@ export function PortalScreen({
     // no auto-advance through the rest of the catalog page.
     const queue = item.standalone
       ? [item]
-      : filtered.filter((entry) => entry.kind !== 'page' && !displayGrid.adMap.has(entry.id));
+      : filtered.filter((entry) => entry.kind !== 'page');
     const index = queue.findIndex((entry) => entry.id === item.id);
     // A file picked from a release page keeps that page in history: reopening
     // the entry returns to the file list (the list is not a playback queue).
@@ -1754,9 +1719,7 @@ export function PortalScreen({
 
   const focusItem = (item: MediaItem, index: number): void => {
     focusIndexRef.current = index;
-    // Ad pseudo items have no catalog detail; in grid view there is no detail
-    // panel at all, so avoid re-rendering the entire grid on every tile move.
-    if (hasDetailPanel && !displayGrid.adMap.has(item.id)) setDetailId(item.id);
+    if (hasDetailPanel) setDetailId(item.id);
     if (index >= displayLength.current - 3) loadMore();
   };
 
@@ -2438,39 +2401,33 @@ export function PortalScreen({
                   ) : null
                 ) : (
                   <div class="grid cols-4" data-view="grid">
-                    {(displayGrid.items as MediaItem[]).map((item, index) => {
-                      const ad = displayGrid.adMap.get(item.id);
+                    {renderedItems.map((item, index) => {
                       const isFav =
-                        !ad &&
-                        (favSet.has(favoriteKey(sourceId, item.id)) ||
-                          (item.kind !== 'live' &&
-                            (favIdSet.has(item.id) ||
-                              favNameSet.has(favoriteNameKey(item.name)) ||
-                              favNameSet.has(favoriteNameKey(item.origTitle)))));
-                      const tileProgress = !ad ? computeWatchProgress(item) : 0;
+                        favSet.has(favoriteKey(sourceId, item.id)) ||
+                        (item.kind !== 'live' &&
+                          (favIdSet.has(item.id) ||
+                            favNameSet.has(favoriteNameKey(item.name)) ||
+                            favNameSet.has(favoriteNameKey(item.origTitle))));
+                      const tileProgress = computeWatchProgress(item);
                       return (
-                        <div key={item.id} data-item-id={ad ? undefined : item.id} onFocus={() => focusItem(item, index)}>
+                        <div key={item.id} data-item-id={item.id} onFocus={() => focusItem(item, index)}>
                           <Tile
                             item={item}
-                            ad={!!ad}
                             favorite={isFav}
                             progress={tileProgress > 0.01 ? tileProgress : undefined}
-                            longPressOk={!ad && !item.searchOn}
-                            dataItemId={ad ? undefined : item.id}
-                            subtitle={ad ? t('ads.label') : undefined}
+                            longPressOk={!item.searchOn}
+                            dataItemId={item.id}
                             poster={item.kind !== 'live'}
                             mark={item.quality}
                             badge={
-                              ad
-                                ? t('ads.label')
-                                : item.rating
-                                  ? item.rating
-                                  : item.searchOn
-                                    ? t('portal.search')
-                                    : swarmBadge(item)
+                              item.rating
+                                ? item.rating
+                                : item.searchOn
+                                  ? t('portal.search')
+                                  : swarmBadge(item)
                             }
                             autofocus={index === 0}
-                            onClick={() => (ad ? clickAd(ad) : play(item))}
+                            onClick={() => play(item)}
                           />
                         </div>
                       );

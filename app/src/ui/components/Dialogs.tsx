@@ -30,14 +30,12 @@ import { installModuleZip, setModuleEnabled, uninstallModule } from '../../modul
 import { engines, findEngine, moduleRecords } from '../../modules/registry';
 import {
   ackPhoneActions,
-  ackPhoneAds,
   ackPhoneModuleActions,
   ackPhoneModules,
   ackPhonePending,
   fetchPhoneActions,
   takePhoneSearch,
   fetchPhoneModuleActions,
-  pendingPhoneAds,
   pendingPhoneModules,
   pendingPhonePlaylists,
   phoneServiceSupported,
@@ -46,8 +44,6 @@ import {
   syncPhoneModules,
   syncPhoneSources,
 } from '../../core/phone-service';
-import { validateAdsFeed } from '../../data/ads';
-import { setLocalAds } from '../../store/ads';
 import { QrCode } from './QrCode';
 import { Spinner } from './common';
 import { VirtualKeyboard } from './VirtualKeyboard';
@@ -759,21 +755,6 @@ function PhoneImportDialogView({ search = false }: { search?: boolean }): JSX.El
       }
       if (moduleActionIds.length) await ackPhoneModuleActions(serverInfo, token, moduleActionIds).catch(() => undefined);
       if (modulesChanged) void syncPhoneModules(serverInfo, token, moduleInfos()).catch(() => undefined);
-
-      // Ads feed pushed from the dashboard: validate, store locally, ack. The
-      // ack runs even on invalid input so a bad push is not retried every tick.
-      const adsRaw = await pendingPhoneAds(serverInfo, token).catch(() => null);
-      if (cancelled) return;
-      if (adsRaw != null) {
-        const validated = validateAdsFeed(adsRaw);
-        if (validated.ok) {
-          await setLocalAds(validated.feed);
-          toast(t('ads.updated'), 'success');
-        } else {
-          toast(`${t('ads.checkFail')}: ${validated.error}`, 'error', 4500);
-        }
-        await ackPhoneAds(serverInfo, token).catch(() => undefined);
-      }
 
       timer = window.setTimeout(() => void poll(), 800);
     };

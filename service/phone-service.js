@@ -300,9 +300,6 @@ function getLiveBackup() {
 }
 /** Search query typed on the phone page, taken once by the TV. */
 var pendingSearch = null;
-/* Ads feed pushed from the standalone dashboard (or phone page). Single slot,
- * RAM-only, exactly like the backup import; the TV app polls and acks it. */
-var adsFeed = null;
 var starting = false;
 var startWaiters = [];
 /* Hosts the /api/fetch proxy is allowed to reach (subdomains included).
@@ -914,24 +911,6 @@ function stopNodeEngine() {
   var had = !!activeNodeEngine;
   stopActiveNodeEngine();
   return { ok: true, stopped: had };
-}
-
-/* Loose ads-feed validation: the app re-validates strictly on receipt, so the
- * service only checks the envelope (schema===1, ads array) and caps the size. */
-function cleanAdsFeed(payload) {
-  if (!payload || typeof payload !== 'object') return null;
-  if (payload.schema !== 1 || !Array.isArray(payload.ads)) return null;
-  var defaults = payload.defaults && typeof payload.defaults === 'object' ? payload.defaults : {};
-  var everyN = Number(defaults.everyN);
-  if (!isFinite(everyN) || everyN < 2 || everyN > 50) everyN = 8;
-  var label = defaults.label && typeof defaults.label === 'object' ? defaults.label : undefined;
-  var updatedAt = Number(payload.updatedAt);
-  return {
-    schema: 1,
-    updatedAt: isFinite(updatedAt) ? updatedAt : Date.now(),
-    defaults: { everyN: Math.round(everyN), label: label },
-    ads: payload.ads.slice(0, 200)
-  };
 }
 
 /* The TV app cannot read catalog sites directly when they send no CORS
@@ -2073,56 +2052,6 @@ function handle(request, response) {
     return;
   }
 
-  /* ── ads feed (dashboard) ─────────────────────────────────────────────── */
-
-  if (pathname === '/api/ads-feed') {
-    if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: errNeedPost });
-      return;
-    }
-    if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: errExpired });
-      return;
-    }
-    readBody(request, 200 * 1024, function (error, payload) {
-      if (error) {
-        sendJson(response, 413, { ok: false, error: error });
-        return;
-      }
-      var feed = cleanAdsFeed(payload);
-      if (!feed) {
-        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Некорректная лента рекламы', 'Invalid ads feed') });
-        return;
-      }
-      adsFeed = feed;
-      sendJson(response, 200, { ok: true });
-    });
-    return;
-  }
-
-  if (pathname === '/api/pending-ads') {
-    if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: errExpired });
-      return;
-    }
-    sendJson(response, 200, { ok: true, feed: adsFeed });
-    return;
-  }
-
-  if (pathname === '/api/ack-ads') {
-    if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, error: errNeedPost });
-      return;
-    }
-    if (!token || room !== token) {
-      sendJson(response, 403, { ok: false, error: errExpired });
-      return;
-    }
-    adsFeed = null;
-    sendJson(response, 200, { ok: true });
-    return;
-  }
-
   /* ── generic node engine host ──────────────────────────────────────────── */
 
   if (pathname === '/api/node-module') {
@@ -2267,7 +2196,6 @@ function startServer(callback, portOverride) {
       backup = null;
       pendingImport = null;
       playlistFiles = {};
-      adsFeed = null;
       stopActiveNodeEngine();
       nodeModules = {};
       nodeStorage = {};
@@ -2288,7 +2216,6 @@ function stopServer(callback) {
   backup = null;
   pendingImport = null;
   playlistFiles = {};
-  adsFeed = null;
   stopActiveNodeEngine();
   nodeModules = {};
   nodeStorage = {};
@@ -2508,40 +2435,6 @@ if (service) {
     message.respond({ returnValue: true });
   });
 
-  service.register('putAds', function (message) {
-    var params = message.payload || {};
-    if (!token || params.token !== token) {
-      message.respond({ returnValue: false, errorText: 'Ссылка устарела' });
-      return;
-    }
-    var feed = cleanAdsFeed(params.feed);
-    if (!feed) {
-      message.respond({ returnValue: false, errorText: 'Некорректная лента рекламы' });
-      return;
-    }
-    adsFeed = feed;
-    message.respond({ returnValue: true });
-  });
-
-  service.register('pendingAds', function (message) {
-    var params = message.payload || {};
-    if (!token || params.token !== token) {
-      message.respond({ returnValue: false, errorText: 'Ссылка устарела' });
-      return;
-    }
-    message.respond({ returnValue: true, feed: adsFeed });
-  });
-
-  service.register('ackAds', function (message) {
-    var params = message.payload || {};
-    if (!token || params.token !== token) {
-      message.respond({ returnValue: false, errorText: 'Ссылка устарела' });
-      return;
-    }
-    adsFeed = null;
-    message.respond({ returnValue: true });
-  });
-
   /* Luna mirrors of the node engine host (HTTP is the primary transport). */
   service.register('putNodeModule', function (message) {
     var params = message.payload || {};
@@ -2595,7 +2488,6 @@ module.exports = {
   cleanModules: cleanModules,
   cleanModuleInfo: cleanModuleInfo,
   cleanModuleAction: cleanModuleAction,
-  cleanAdsFeed: cleanAdsFeed,
   decodeBase64: decodeBase64,
   isAllowedTarget: isAllowedTarget,
   allowedHosts: allowedHosts,

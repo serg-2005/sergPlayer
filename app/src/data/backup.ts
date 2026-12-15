@@ -122,7 +122,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
   {
     id: 'data',
     labelKey: 'backup.settingsGroup.data',
-    keys: ['epgUrl', 'refreshHours', 'timezoneOffset', 'debugLog', 'diagLog', 'adsEnabled', 'adsFeedUrl', 'adsEveryN'],
+    keys: ['epgUrl', 'refreshHours', 'timezoneOffset', 'debugLog', 'diagLog'],
   },
 ];
 

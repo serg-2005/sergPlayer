@@ -534,59 +534,6 @@ export async function ackPhoneImport(info: PhoneServerInfo, token: string): Prom
   }
 }
 
-/* ── ads feed (dashboard → phone service → TV) ──────────────────────────── */
-
-async function pendingAdsViaHttp(info: PhoneServerInfo, token: string): Promise<unknown | null> {
-  const body = await httpJson(info, token, '/api/pending-ads');
-  return body.feed ?? null;
-}
-
-async function pendingAdsViaLuna(token: string): Promise<unknown | null> {
-  const reply = await request('pendingAds', { token });
-  if (!reply.ok) throw new Error(reply.error || t('phone.err.serverDown'));
-  const data = reply.data || {};
-  if (data.returnValue === false) throw new Error(errorText(data));
-  return data.feed ?? null;
-}
-
-/**
- * Returns the raw ads feed pushed from the dashboard, or null. Validation is
- * left to the caller (validateAdsFeed). HTTP is preferred; a non-null result
- * from either transport wins, mirroring pendingPhoneImport.
- */
-export async function pendingPhoneAds(info: PhoneServerInfo, token: string): Promise<unknown | null> {
-  const [http, luna] = await Promise.all([
-    pendingAdsViaHttp(info, token).then(
-      (value) => ({ ok: true as const, value }),
-      (error: unknown) => ({ ok: false as const, error }),
-    ),
-    pendingAdsViaLuna(token).then(
-      (value) => ({ ok: true as const, value }),
-      (error: unknown) => ({ ok: false as const, error }),
-    ),
-  ]);
-  if (!http.ok && !luna.ok) {
-    throw http.error instanceof Error ? http.error : new Error(t('phone.err.serverDown'));
-  }
-  for (const result of [http, luna]) {
-    if (result.ok && result.value != null) return result.value;
-  }
-  return null;
-}
-
-/** Confirms the ads feed was consumed so the dashboard push is not repeated. */
-export async function ackPhoneAds(info: PhoneServerInfo, token: string): Promise<void> {
-  try {
-    await httpJson(info, token, '/api/ack-ads', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-  } catch {
-    await request('ackAds', { token });
-  }
-}
-
 /**
  * Pushes the proxy whitelist (union of installed modules' `proxyHosts`) to the
  * phone service. The service only fetches URLs whose host is on this list, so

@@ -26,8 +26,6 @@ import { installModuleZip, uninstallModule } from './modules/installer';
 import { installEmbeddedModules } from './core/embedded-modules';
 import { hydratePosterCache } from './data/poster-cache';
 import { base64ToBytes, buildBackup, bytesToBase64, restoreBackup, type BackupSelection } from './data/backup';
-import { initAds, setLocalAds } from './store/ads';
-import { validateAdsFeed } from './data/ads';
 
 void (async () => {
   try {
@@ -45,9 +43,6 @@ void (async () => {
 
   // Preload cached poster data URIs from IndexedDB before/alongside initial UI render.
   void hydratePosterCache();
-
-  // Ads feed loads in the background; the first render never waits for it.
-  initAds();
 
   if (!STORE_BUILD) ensureDefaultSources();
   const defaultSource =
@@ -122,14 +117,6 @@ void (async () => {
       // restore it back through the production code path.
       buildBackupForTest: async (selection: BackupSelection) => bytesToBase64(await buildBackup(selection)),
       restoreBackupForTest: async (base64: string) => restoreBackup(base64ToBytes(base64)),
-      // E2E ads hook: validate a raw feed and publish it exactly like a phone
-      // push would (setLocalAds writes the KV cache and fires the signal).
-      setAdsFeedForTest: async (feed: unknown) => {
-        const validated = validateAdsFeed(feed);
-        if (!validated.ok) throw new Error(validated.error);
-        await setLocalAds(validated.feed);
-        return validated.feed;
-      },
     };
   }
 

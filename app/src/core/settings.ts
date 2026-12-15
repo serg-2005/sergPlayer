@@ -62,12 +62,6 @@ export interface Settings {
   debugLog: boolean;
   /** Writes memory/load samples to the TV service directory (Settings toggle). */
   diagLog: boolean;
-  /** Show promotional tiles in the catalog grid. */
-  adsEnabled: boolean;
-  /** Remote ads feed JSON URL; empty means local/phone feed only. */
-  adsFeedUrl: string;
-  /** Insert an ad after every N catalog tiles (2..50). */
-  adsEveryN: number;
 }
 
 /**
@@ -111,9 +105,6 @@ export const DEFAULT_SETTINGS: Settings = {
   includeVod: true,
   debugLog: false,
   diagLog: false,
-  adsEnabled: true,
-  adsFeedUrl: '',
-  adsEveryN: 8,
 };
 
 const SETTINGS_KEY = 'asp4.settings.v1';
@@ -172,9 +163,6 @@ function sanitise(input: Partial<Settings> | null | undefined): Settings {
   value.timeoutSec = Math.max(5, Math.min(120, Number(value.timeoutSec) || DEFAULT_SETTINGS.timeoutSec));
   value.refreshHours = Math.max(1, Math.min(168, Number(value.refreshHours) || DEFAULT_SETTINGS.refreshHours));
   value.epgUrl = String(value.epgUrl || '').trim().slice(0, 2000);
-  value.adsEnabled = value.adsEnabled !== false;
-  value.adsFeedUrl = String(value.adsFeedUrl || '').trim().slice(0, 2000);
-  value.adsEveryN = Math.min(50, Math.max(2, Math.round(Number(value.adsEveryN) || 8)));
   // Pre-4.0 / removed identity fields: drop stale legacy keys so old
   // persisted settings never keep them around.
   const raw = value as Partial<Settings> & Record<string, unknown>;
