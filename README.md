@@ -30,6 +30,17 @@
 
 👉 **[Скачать IPK](https://github.com/serg-2005/sergPlayer/releases/)**
 
+#### Установка и обновление через Homebrew Channel
+
+Если на ТВ установлен **Homebrew Channel**, добавьте репозиторий приложения:
+
+1. Откройте **Homebrew Channel** → **Settings** → **Add Repository**.
+2. Введите URL:
+   ```text
+   https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/repo.json
+   ```
+3. Сохраните — `sergPlayer` появится в списке и будет получать новые версии автоматически из [Releases](https://github.com/serg-2005/sergPlayer/releases/).
+
 ---
 
 ## English
@@ -50,6 +61,16 @@ A player for Smart TV (webOS, Android TV planned): IPTV playlists, FXML/JSON cat
 4. **Install** — in Dev Manager open the TV's app list and install `com.serg4.player.ipk`; `sergPlayer` will appear in the TV's app list.
 5. **Modules** — on first launch the package automatically installs its built-in engines, parsers, torrent engine and plugins, dependencies first. Later you can add or update modules via **Modules → From phone** (QR code) or **Install by URL**; install engines first. The `.ipk` itself cannot be installed from the phone page: it only accepts playlists, modules and backups.
 
-=======
 👉 **[Download IPK](https://github.com/serg-2005/sergPlayer/releases/)**
+
+#### Install & update via Homebrew Channel
+
+If **Homebrew Channel** is installed on your TV, add the app repository:
+
+1. Open **Homebrew Channel** → **Settings** → **Add Repository**.
+2. Enter the URL:
+   ```text
+   https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/repo.json
+   ```
+3. Save — `sergPlayer` will appear in the catalog and receive new releases automatically from [Releases](https://github.com/serg-2005/sergPlayer/releases/).
 

@@ -4,6 +4,7 @@ MyTVApp/
 app/dist/
 app/test-results/
 app/playwright-report/
+hbchannel-dist/
 
 # Private parser modules (sources + credentials) stay out of the public repo
 modules/
