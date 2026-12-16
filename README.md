@@ -39,6 +39,10 @@
    ```text
    https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/repo.json
    ```
+   сокращённая ссылка (перед guz цифра ноль, все остальные символы - буквы) 
+    ```text
+   https://goo.su/ONR0guz
+   ```  
 3. Сохраните — `sergPlayer` появится в списке и будет получать новые версии автоматически из [Releases](https://github.com/serg-2005/sergPlayer/releases/).
 
 ---
