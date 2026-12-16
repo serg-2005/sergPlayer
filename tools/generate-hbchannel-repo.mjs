@@ -102,10 +102,8 @@ async function downloadBuffer(url, token) {
 function buildRepoPayload({ repo, appInfo, version, ipkUrl, sha256, ipkSize }) {
   const iconUri = `https://raw.githubusercontent.com/${repo}/main/app/public/app-icon-film-large.png`;
   const sourceUrl = `https://github.com/${repo}`;
-  const fullDescriptionUrl = `https://raw.githubusercontent.com/${repo}/main/README.md`;
   const title = appInfo.title || 'sergPlayer';
-  const description =
-    appInfo.appDescription || 'IPTV playlists, media catalogs and EPG player for TV';
+  const description = 'torrent player, IPTV, mediaportal';
 
   return {
     packages: [
@@ -114,7 +112,6 @@ function buildRepoPayload({ repo, appInfo, version, ipkUrl, sha256, ipkSize }) {
         title,
         iconUri,
         shortDescription: description,
-        fullDescriptionUrl,
         manifest: {
           id: appInfo.id,
           version,
