@@ -114,6 +114,7 @@ function buildRepoPayload({ repo, appInfo, version, ipkUrl, sha256, ipkSize }) {
         iconUri,
         shortDescription: description,
         fullDescriptionUrl,
+        sourceUrl,
         manifest: {
           id: appInfo.id,
           version,
