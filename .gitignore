@@ -24,3 +24,7 @@ service/*.log
 docs/*.pdf
 docs/**/*.pdf
 torrserv.matrix.app_0.3.9_all/
+\!SergPlayer-sync-clean.bat
+clean.bat
+full.bat
+home.bat

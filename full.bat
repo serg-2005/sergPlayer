@@ -1,1 +1,0 @@
-node tools/package-variants.mjs --full
