@@ -37,6 +37,8 @@ import { findParser, parserForUrl } from '../../modules/registry';
 import { dedupeCardItems, getCachedCardItems, runMissingResourceSearch, runSearchMore } from '../../data/card-search-service';
 import { LruMap } from '../../core/lru';
 
+const openerViewByUrl = new Map<string, 'grid' | 'list'>();
+
 interface PortalRowProps {
   item: MediaItem;
   index: number;
@@ -677,10 +679,11 @@ export function PortalScreen({
         // one-row page that would auto-play again.
         const only = finalPage.items.length === 1 ? finalPage.items[0] : null;
         // The read-first page is for the tile catalog, where no description
-        // panel exists. Coming from the list view the panel already showed the
-        // text, so the release plays straight away.
+        // panel exists. Coming from the list view (including forceList cards)
+        // the panel already showed the text, so the release plays straight away.
+        const openerView = openerViewByUrl.get(url) ?? view;
         const keepPage =
-          !!only && only.directPlay === false && (view === 'grid' || only.keepInList === true);
+          !!only && only.directPlay === false && (openerView === 'grid' || only.keepInList === true);
         if (!finalPage.card && only && only.kind === 'movie' && !keepPage) {
           const origin = recallCardOrigin(finalPage.url);
           const autoPoster = origin?.poster || only.logo;
@@ -705,7 +708,13 @@ export function PortalScreen({
       })
       .catch((caught) => {
         if (token !== loadToken.current) return;
-        setError(describeFetchError(caught));
+        const msg = describeFetchError(caught);
+        if (routeStack.value.length > 1 && /логин|парол|login|password|войдите|sign in/i.test(msg)) {
+          toast(msg, 'error', 4500);
+          goBack();
+          return;
+        }
+        setError(msg);
       })
       .finally(() => {
         if (busyTok) endBusy(busyTok);
@@ -1506,6 +1515,7 @@ export function PortalScreen({
         });
       }
       rememberCurrentView(item.id);
+      openerViewByUrl.set(item.url, gridView ? 'grid' : 'list');
       navigate({
         name: 'portal',
         sourceId,
