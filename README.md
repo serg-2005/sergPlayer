@@ -76,5 +76,9 @@ If **Homebrew Channel** is installed on your TV, add the app repository:
    ```text
    https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/repo.json
    ```
+   short link (digit zero before guz, all other characters are letters)
+    ```text
+   https://goo.su/ONR0guz
+   ```  
 3. Save — `sergPlayer` will appear in the catalog and receive new releases automatically from [Releases](https://github.com/serg-2005/sergPlayer/releases/).
 

@@ -49,6 +49,44 @@ export const PLAYBACK_RATES = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1
 const INTENT_TTL = 300_000;
 const GENERIC_TITLE_RE = /^(torrent|торрент|смотреть|watch|file|файл|stream|поток|video|видео)$/i;
 
+const EPISODE_S_E_RE = /(?:^|[^a-zа-яё0-9])s(\d{1,3})\s*[._x-]?\s*e(\d{1,4})(?:[^a-zа-яё0-9]|$)/i;
+const EPISODE_RU_RE = /(\d{1,3})\s*сезон[^\d]{0,12}(\d{1,4})\s*сер/i;
+const EPISODE_NUM_RE =
+  /(?:^|[^a-zа-яё0-9])(?:(?:e|ep|episode)\s*\.?\s*(\d{1,4})|(\d{1,4})\s*(?:серия|сер\.?|ep|episode))(?:[^a-zа-яё0-9]|$)/i;
+
+export function parseEpisodeOrderKey(name: string | undefined): number | null {
+  if (!name) return null;
+  const se = name.match(EPISODE_S_E_RE);
+  if (se) return Number(se[1]) * 10000 + Number(se[2]);
+  const ru = name.match(EPISODE_RU_RE);
+  if (ru) return Number(ru[1]) * 10000 + Number(ru[2]);
+  const ep = name.match(EPISODE_NUM_RE);
+  if (ep) return Number(ep[1] || ep[2]);
+  return null;
+}
+
+/**
+ * Computes the next queue index for VOD auto-advance on `ended`.
+ * Normally advances forward (`currentIndex + 1`). When the queue is ordered
+ * newest-first (e.g. "10 серия, 9 серия, ..., 1 серия"), advances toward the
+ * higher episode number (`currentIndex - 1`) and stops after the latest one.
+ */
+export function resolveNextAutoIndex(queue: readonly MediaItem[], currentIndex: number): number | null {
+  if (!queue.length || currentIndex < 0 || currentIndex >= queue.length) return null;
+  const curKey = parseEpisodeOrderKey(queue[currentIndex]?.name);
+  if (curKey != null) {
+    const prevKey = currentIndex > 0 ? parseEpisodeOrderKey(queue[currentIndex - 1]?.name) : null;
+    const nextKey = currentIndex < queue.length - 1 ? parseEpisodeOrderKey(queue[currentIndex + 1]?.name) : null;
+    const isDescending =
+      (nextKey != null && nextKey < curKey) ||
+      (prevKey != null && prevKey > curKey);
+    if (isDescending) {
+      return currentIndex > 0 ? currentIndex - 1 : null;
+    }
+  }
+  return currentIndex < queue.length - 1 ? currentIndex + 1 : null;
+}
+
 /**
  * What the user actually chose before a module URL handler took over. A
  * TorrServe handler rewrites the catalog item into a stream URL with a new id,
@@ -1955,12 +1993,13 @@ export class PlayerController {
     this.stallTimer = undefined;
     // VOD queues (movies/episodes) continue automatically. Live channels keep
     // their old behaviour: the stream can end without switching the channel.
-    if (!player.value.live && this.index < this.queue.length - 1) {
+    const nextIndex = !player.value.live ? resolveNextAutoIndex(this.queue, this.index) : null;
+    if (nextIndex != null) {
       this.savePosition(true);
       markEntryWatched(this.historyKey);
       this.clearHideTimer();
       logger.info('player', 'Автопереход к следующему ролику');
-      this.zap(1);
+      this.zap(nextIndex - this.index);
       return;
     }
     this.savePosition(true);
