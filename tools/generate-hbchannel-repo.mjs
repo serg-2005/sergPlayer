@@ -102,6 +102,7 @@ async function downloadBuffer(url, token) {
 function buildRepoPayload({ repo, appInfo, version, ipkUrl, sha256, ipkSize }) {
   const iconUri = `https://raw.githubusercontent.com/${repo}/main/app/public/app-icon-film-large.png`;
   const sourceUrl = `https://github.com/${repo}`;
+  const fullDescriptionUrl = `https://raw.githubusercontent.com/${repo}/hbchannel/description.md`;
   const title = appInfo.title || 'sergPlayer';
   const description = 'torrent player, IPTV, mediaportal';
 
@@ -112,6 +113,7 @@ function buildRepoPayload({ repo, appInfo, version, ipkUrl, sha256, ipkSize }) {
         title,
         iconUri,
         shortDescription: description,
+        fullDescriptionUrl,
         manifest: {
           id: appInfo.id,
           version,
@@ -196,6 +198,7 @@ async function main() {
     });
     const outFile = path.join(opts.outDir, 'repo.json');
     fs.writeFileSync(outFile, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(path.join(opts.outDir, 'description.md'), 'torrent player, IPTV, mediaportal\n', 'utf8');
     fs.writeFileSync(path.join(opts.outDir, 'index.html'), buildInfoHtml(opts.repo), 'utf8');
     console.log(`[hbchannel] Generated ${outFile} (local test: ${filename}, v${version}, sha256=${sha256})`);
     return;
@@ -243,6 +246,7 @@ async function main() {
     );
   }
 
+  fs.writeFileSync(path.join(opts.outDir, 'description.md'), 'torrent player, IPTV, mediaportal\n', 'utf8');
   fs.writeFileSync(path.join(opts.outDir, 'index.html'), buildInfoHtml(opts.repo), 'utf8');
 }
 
