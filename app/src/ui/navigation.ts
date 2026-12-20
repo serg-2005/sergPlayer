@@ -1,6 +1,6 @@
 import type { MediaItem, PlaybackListContext } from '../data/models';
 import { isPortalSource } from '../data/source-kind';
-import { handlerForUrl } from '../modules/registry';
+import { handlersForUrl } from '../modules/registry';
 import { navigate } from '../core/router';
 import { playerController } from '../media/player';
 
@@ -47,19 +47,26 @@ export function playItem(
     playerController.setIntent?.(intent);
     playerController.open(queue, index, sourceId, sourceName, startAt);
   };
-  const handler = handlerForUrl(item.url);
-  if (handler) {
-    playerController.setIntent?.(intent);
-    try {
-      void handler.open(item.url, { sourceId, sourceName }).then(
-        (handled) => {
-          if (!handled) fallback();
-        },
-        () => fallback(),
-      );
-    } catch {
-      fallback();
-    }
+  const handlers = handlersForUrl(item.url);
+  if (handlers.length > 0) {
+    const tryNext = (i: number): void => {
+      if (i >= handlers.length) {
+        fallback();
+        return;
+      }
+      playerController.setIntent?.(intent);
+      try {
+        void handlers[i].open(item.url, { sourceId, sourceName }).then(
+          (handled) => {
+            if (!handled) tryNext(i + 1);
+          },
+          () => tryNext(i + 1),
+        );
+      } catch {
+        tryNext(i + 1);
+      }
+    };
+    tryNext(0);
     return;
   }
   fallback();

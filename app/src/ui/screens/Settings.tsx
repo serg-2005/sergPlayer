@@ -27,6 +27,7 @@ import {
 import type { Accent, PlayerEngine, Settings } from '../../core/settings';
 import { resetSettings, settings, updateSettings } from '../../core/settings';
 import { setDiagLog } from '../../core/phone-service';
+import { addTvChannelsToHome, tvChannelsSupported } from '../../core/tv-channels';
 import { SUPPORTED_LANGUAGES, t } from '../../core/i18n';
 import { navigate } from '../../core/router';
 import { clearAllCache, clearPlaylistsCache } from '../../data/cache';
@@ -87,6 +88,7 @@ export function SettingsScreen(): JSX.Element {
   };
 
   const activeSkin = getSkin(current.skin, current.customSkins);
+  const androidTvChannels = tvChannelsSupported();
 
   const importSkin = (): void => {
     openDialog({
@@ -308,6 +310,15 @@ export function SettingsScreen(): JSX.Element {
               }
               chevron
             />
+            {androidTvChannels ? (
+              <ListRow
+                icon={Monitor}
+                title={t('settings.tvChannels')}
+                subtitle={t('settings.tvChannelsDesc')}
+                onClick={() => void addTvChannelsToHome()}
+                chevron
+              />
+            ) : null}
           </div>
         ) : null}
 

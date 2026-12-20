@@ -34,6 +34,9 @@ interface WebOSHost {
     call: (uri: string, params: string) => void;
     onservicecallback: ((response: string) => void) | null;
   };
+  AndroidHost?: {
+    serviceRequest?: (method: string, paramsJson: string) => string;
+  };
 }
 
 interface ServiceReply {
@@ -48,7 +51,7 @@ function host(): WebOSHost {
 
 export function phoneServiceSupported(): boolean {
   const current = host();
-  return !!(current.webOS?.service?.request || current.PalmServiceBridge);
+  return !!(current.webOS?.service?.request || current.PalmServiceBridge || current.AndroidHost?.serviceRequest);
 }
 
 function errorText(error: unknown): string {
@@ -63,6 +66,20 @@ function errorText(error: unknown): string {
 
 function request(method: string, parameters: Record<string, unknown>): Promise<ServiceReply> {
   const current = host();
+  if (typeof current.AndroidHost?.serviceRequest === 'function') {
+    return Promise.resolve().then(() => {
+      try {
+        const raw = current.AndroidHost!.serviceRequest!(method, JSON.stringify(parameters || {}));
+        const parsed = JSON.parse(raw || '{}') as Record<string, unknown>;
+        if (parsed.ok === false || parsed.returnValue === false || parsed.error) {
+          return { ok: false, error: errorText(parsed.error || parsed) };
+        }
+        return { ok: true, data: parsed };
+      } catch (error) {
+        return { ok: false, error: errorText(error) };
+      }
+    });
+  }
   if (current.webOS?.service?.request) {
     return new Promise((resolve) => {
       let settled = false;
@@ -611,6 +628,19 @@ export async function fetchProxiedText(
   signal?: AbortSignal,
 ): Promise<string> {
   if (signal?.aborted) throw new FetchError('aborted', t('common.cancelled'));
+  if (typeof host().AndroidHost?.serviceRequest === 'function') {
+    const reply = await request('fetch', {
+      url,
+      ...(headers && Object.keys(headers).length ? { headers } : {}),
+      ...(post ? { method: 'POST', body: post.body } : {}),
+      ...(withCookies ? { cookies: true } : {}),
+    });
+    if (signal?.aborted) throw new FetchError('aborted', t('common.cancelled'));
+    if (!reply.ok) throw new FetchError('network', reply.error || t('phone.err.proxyNoReply'));
+    const body = typeof reply.data?.body === 'string' ? reply.data.body : '';
+    if (!body) throw new FetchError('network', t('phone.err.proxyEmpty'));
+    return body;
+  }
   const server = info || (await startPhoneServer());
   const hosts = Array.from(new Set(['127.0.0.1', ...server.ips])).slice(0, 5);
   let lastError: unknown = new Error(t('phone.err.proxyNoReply'));

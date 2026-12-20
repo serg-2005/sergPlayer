@@ -1,0 +1,14 @@
+{
+    "id": "com.serg.player",
+    "version": "2.4.9",
+    "vendor": "My Company",
+    "type": "web",
+    "main": "index.html",
+    "title": "aSergPlayer",
+    "appDescription": "ForkPlayer by Serg",
+    "icon": "icon.png",
+    "largeIcon": "largeicon.png",
+    "extraLargeIcon": "extraLargeIcon.png",
+    "supportGIP": true,
+    "uiRevision": 2
+}

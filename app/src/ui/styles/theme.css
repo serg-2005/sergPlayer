@@ -2526,6 +2526,27 @@ svg {
   background: #000;
 }
 
+html.android-native-player,
+html.android-native-player body,
+html.android-native-player #app {
+  background: transparent !important;
+}
+
+html.android-native-player .app-shell,
+html.android-native-player .snowfall {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+html.android-native-player .player-layer,
+html.android-native-player .player-video {
+  background: transparent !important;
+}
+
+html.android-native-player .player-video {
+  opacity: 0 !important;
+}
+
 .player-shade {
   position: absolute;
   top: 0;

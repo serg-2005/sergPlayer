@@ -162,7 +162,28 @@ function scrollIntoView(el: HTMLElement): void {
       left: parseFloat(style.scrollMarginLeft) || 0,
       right: parseFloat(style.scrollMarginRight) || 0,
     };
-    if (!customVScroll && !margins.top && !margins.bottom && !margins.left && !margins.right) return;
+    if (!customVScroll && !margins.top && !margins.bottom && !margins.left && !margins.right) {
+      // Even without scroll-margin, returning to the topmost focusable item of a
+      // `.screen` must reveal its non-focusable `<ScreenHeader>` above it.
+      for (let p = el.parentElement; p; p = p.parentElement) {
+        if (!p.classList.contains('screen') || p.scrollTop <= 0) continue;
+        const cs = getComputedStyle(p);
+        if (!/(auto|scroll)/.test(cs.overflowY)) continue;
+        const er = el.getBoundingClientRect();
+        let hasAbove = false;
+        const all = p.querySelectorAll<HTMLElement>('[data-focusable]');
+        for (let i = 0; i < all.length; i++) {
+          const f = all[i];
+          if (f === el || f.offsetParent === null) continue;
+          if (f.getBoundingClientRect().top < er.top - 4) {
+            hasAbove = true;
+            break;
+          }
+        }
+        if (!hasAbove) p.scrollTop = 0;
+      }
+      return;
+    }
     for (let p = el.parentElement; p; p = p.parentElement) {
       if (p.scrollHeight <= p.clientHeight && p.scrollWidth <= p.clientWidth) continue;
       const cs = getComputedStyle(p);
@@ -170,10 +191,29 @@ function scrollIntoView(el: HTMLElement): void {
       const pr = p.getBoundingClientRect();
       const er = el.getBoundingClientRect();
       if (!customVScroll && p.scrollHeight > p.clientHeight && /(auto|scroll)/.test(cs.overflowY)) {
-        const topGap = er.top - pr.top;
-        const bottomGap = pr.bottom - er.bottom;
-        if (topGap < margins.top) p.scrollTop += topGap - margins.top;
-        else if (bottomGap < margins.bottom) p.scrollTop += margins.bottom - bottomGap;
+        let scrolledToTop = false;
+        if (p.classList.contains('screen') && p.scrollTop > 0) {
+          let hasAbove = false;
+          const all = p.querySelectorAll<HTMLElement>('[data-focusable]');
+          for (let i = 0; i < all.length; i++) {
+            const f = all[i];
+            if (f === el || f.offsetParent === null) continue;
+            if (f.getBoundingClientRect().top < er.top - 4) {
+              hasAbove = true;
+              break;
+            }
+          }
+          if (!hasAbove) {
+            p.scrollTop = 0;
+            scrolledToTop = true;
+          }
+        }
+        if (!scrolledToTop) {
+          const topGap = er.top - pr.top;
+          const bottomGap = pr.bottom - er.bottom;
+          if (topGap < margins.top) p.scrollTop += topGap - margins.top;
+          else if (bottomGap < margins.bottom) p.scrollTop += margins.bottom - bottomGap;
+        }
       }
       if (p.scrollWidth > p.clientWidth && /(auto|scroll)/.test(cs.overflowX)) {
         const leftGap = er.left - pr.left;

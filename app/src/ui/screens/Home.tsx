@@ -903,27 +903,35 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
   const favIdSet = favoriteItemIdSet.value;
 
   const poolPosterMaps = useMemo(() => {
-    const byId = new Map<string, string>();
-    const byKpId = new Map<string, string>();
+    const byId = new Map<string, { poster: string; titleKey: string }>();
+    const byKpId = new Map<string, { poster: string; titleKey: string }>();
     const byTitle = new Map<string, string>();
     for (const item of poolItems) {
       const resolved = resolveCatalogAsset(catalogBase, item.poster);
       if (!resolved) continue;
-      byId.set(item.id, resolved);
-      if (item.kpId) byKpId.set(String(item.kpId), resolved);
-      const norm = normalizeSeriesKey(item.title);
-      if (norm && !byTitle.has(norm)) byTitle.set(norm, resolved);
+      const titleKey = normalizeSeriesKey(item.title);
+      byId.set(item.id, { poster: resolved, titleKey });
+      if (item.kpId) byKpId.set(String(item.kpId), { poster: resolved, titleKey });
+      if (titleKey && !byTitle.has(titleKey)) byTitle.set(titleKey, resolved);
     }
     return { byId, byKpId, byTitle };
   }, [poolItems, catalogBase]);
 
   const watchedCatalogItems = useMemo<CatalogItem[]>(() => {
+    const posterCompatible = (entry?: { poster: string; titleKey: string }, normTitle?: string): string | undefined => {
+      if (!entry) return undefined;
+      if (!normTitle || !entry.titleKey) return entry.poster;
+      if (entry.titleKey === normTitle || entry.titleKey.includes(normTitle) || normTitle.includes(entry.titleKey)) {
+        return entry.poster;
+      }
+      return undefined;
+    };
     return watchedList.map((w) => {
       const normTitle = normalizeSeriesKey(w.title);
       const catalogPoster =
-        (w.cardId ? poolPosterMaps.byId.get(w.cardId) : undefined) ||
-        (w.series?.kpId ? poolPosterMaps.byKpId.get(String(w.series.kpId)) : undefined) ||
-        (w.entry?.kpId ? poolPosterMaps.byKpId.get(String(w.entry.kpId)) : undefined) ||
+        posterCompatible(w.cardId ? poolPosterMaps.byId.get(w.cardId) : undefined, normTitle) ||
+        posterCompatible(w.series?.kpId ? poolPosterMaps.byKpId.get(String(w.series.kpId)) : undefined, normTitle) ||
+        posterCompatible(w.entry?.kpId ? poolPosterMaps.byKpId.get(String(w.entry.kpId)) : undefined, normTitle) ||
         (normTitle ? poolPosterMaps.byTitle.get(normTitle) : undefined);
       const fallbackPoster = catalogPoster || resolveCatalogAsset(catalogBase, w.logo);
       return {
@@ -946,13 +954,12 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     });
   }, [watchedList, poolPosterMaps, openWatchedItem, lang.value]);
 
-  const favoriteCatalogItems = useMemo<CatalogItem[]>(() => {
+  const favoriteCatalogAll = useMemo<CatalogItem[]>(() => {
     const parserFavs = favEntries.filter((f) => f.category === 'parsers');
     const list = parserFavs.length ? parserFavs : favEntries;
     return list
       .slice()
       .sort((a, b) => b.addedAt - a.addedAt)
-      .slice(0, 24)
       .map((fav) => ({
         id: fav.key,
         kind: 'movie' as const,
@@ -1012,8 +1019,8 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
           id: 'local:favorites',
           label: rowLabel('local:favorites'),
           file: '',
-          total: favoriteCatalogItems.length,
-          items: favoriteCatalogItems,
+          total: favoriteCatalogAll.length,
+          items: favoriteCatalogAll.slice(0, 24),
         });
         continue;
       }
@@ -1039,7 +1046,8 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
             const text = [it.title, it.genres].filter(Boolean).join(' ');
             return it.kind !== 'humor' && !DOC_EXCLUDE_RE.test(text) && !HUMOR_RE.test(text);
           });
-          total = Math.min(total, items.length < found.items.length ? items.length : total);
+          const dropped = found.items.length - items.length;
+          total = dropped > 0 ? Math.max(items.length, found.total - dropped) : found.total;
         }
         ordered.push({
           ...found,
@@ -1094,7 +1102,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     customMap,
     poolItems,
     watchedCatalogItems,
-    favoriteCatalogItems,
+    favoriteCatalogAll,
     novinkiSourceId,
     lang.value,
   ]);

@@ -11,6 +11,7 @@ import {
   scopeFocusables,
 } from './focus';
 import { settings } from './settings';
+import { platformInfo } from './platform';
 
 const LONG_PRESS_MS = 550;
 const REPEAT_NAV_THROTTLE_MS = 75;
@@ -262,6 +263,7 @@ function hoverFocusSafe(el: HTMLElement): void {
 }
 
 function onClick(event: MouseEvent): void {
+  if (event.button !== 0) return;
   if (Date.now() - suppressNextClickAt < 400) {
     suppressNextClickAt = 0;
     lastMouseX = -1;
@@ -328,11 +330,18 @@ function onWindowBlur(): void {
   cancelPointerHold();
 }
 
+function onContextMenu(event: MouseEvent): void {
+  if (!platformInfo().isAndroid) return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 export function installInput(): () => void {
   window.addEventListener('keydown', onKeyDown, { capture: true });
   window.addEventListener('keyup', onKeyUp, { capture: true });
   window.addEventListener('mousemove', onMouseMove, { passive: true });
   window.addEventListener('click', onClick, { capture: true });
+  window.addEventListener('contextmenu', onContextMenu, { capture: true });
   window.addEventListener('wheel', onWheel, { passive: true });
   window.addEventListener('pointerdown', onPointerDown, { capture: true });
   window.addEventListener('pointermove', onPointerMove, { passive: true });
@@ -354,6 +363,7 @@ export function installInput(): () => void {
     window.removeEventListener('keyup', onKeyUp, { capture: true });
     window.removeEventListener('mousemove', onMouseMove);
     window.removeEventListener('click', onClick, { capture: true });
+    window.removeEventListener('contextmenu', onContextMenu, { capture: true });
     window.removeEventListener('wheel', onWheel);
     window.removeEventListener('pointerdown', onPointerDown, { capture: true });
     window.removeEventListener('pointermove', onPointerMove);

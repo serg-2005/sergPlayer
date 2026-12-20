@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
+  ExternalLink,
   Gauge,
   Info,
   ListVideo,
@@ -21,6 +22,7 @@ import { playerController } from '../../media/player';
 import { langDisplayName } from '../../media/mkv-subtitles';
 import { patchPlayer, player } from '../../media/player-state';
 import { formatClock, formatTime, isHlsUrl, maskUrl } from '../../core/utils';
+import { platformInfo } from '../../core/platform';
 import { t } from '../../core/i18n';
 import { focusElement, focusFirst, focusedElement, setActiveScope } from '../../core/focus';
 import { pushKeyHandler, pushKeyUpHandler } from '../../core/input';
@@ -520,6 +522,8 @@ export function PlayerLayer(): JSX.Element {
     setActiveScope('content');
   };
 
+  const isAndroid = platformInfo().isAndroid;
+
   const controlsVisible =
     snapshot.controls ||
     snapshot.status === 'paused' ||
@@ -687,6 +691,11 @@ export function PlayerLayer(): JSX.Element {
               <button class="btn primary" data-focusable data-autofocus onClick={() => playerController.retry()}>
                 <RotateCcw size={19} /> {t('player.retry')}
               </button>
+              {isAndroid ? (
+                <button class="btn" data-focusable onClick={() => playerController.openInExternalPlayer()}>
+                  <ExternalLink size={19} /> {t('player.externalPlayer')}
+                </button>
+              ) : null}
               {snapshot.item && isHlsUrl(snapshot.item.url) ? (
                 <button class="btn" data-focusable onClick={() => playerController.retryWithOtherEngine()}>
                   {t('player.nextEngine')}
@@ -940,6 +949,16 @@ export function PlayerLayer(): JSX.Element {
           >
             <Star size={20} fill={snapshot.favorite ? 'currentColor' : 'none'} />
           </button>
+          {isAndroid ? (
+            <button
+              class="pbutton"
+              data-focusable
+              onClick={() => playerController.openInExternalPlayer()}
+              aria-label={t('player.externalPlayer')}
+            >
+              <ExternalLink size={20} />
+            </button>
+          ) : null}
           <span class="spacer" />
           <span class="player-hint">{t('player.keysHint')}</span>
         </div>

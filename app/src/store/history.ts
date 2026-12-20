@@ -36,6 +36,13 @@ export function cleanHistoryTitle(value?: string): string | undefined {
   return s && !isGenericWatchTitle(s) ? s : undefined;
 }
 
+function titlesCompatible(a?: string, b?: string): boolean {
+  const na = normalizeSeriesKey(a || '');
+  const nb = normalizeSeriesKey(b || '');
+  if (!na || !nb) return true;
+  return na === nb || na.includes(nb) || nb.includes(na);
+}
+
 export { normalizeSeriesKey };
 
 function load(): HistoryEntry[] {
@@ -385,7 +392,25 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
   }
 
   let changedSeries = false;
-  const next = seriesProgress.value.map((rec) => {
+  const next = seriesProgress.value.map((origRec) => {
+    let rec = origRec;
+    let repairedMismatch = false;
+    const idMatch =
+      (rec.cardId ? byCardId.get(rec.cardId) : undefined) ||
+      (rec.kpId ? byKpId.get(String(rec.kpId)) : undefined);
+    if (idMatch && !titlesCompatible(rec.title, idMatch.title)) {
+      repairedMismatch = true;
+      changedSeries = true;
+      rec = {
+        ...rec,
+        cardId: undefined,
+        kpId: undefined,
+        logo: undefined,
+        newEpisodeLabel: undefined,
+        knownLatestNum: rec.lastEpisode ? episodeOrdinal({ season: rec.lastSeason, episode: rec.lastEpisode }) : 0,
+      };
+    }
+
     const match =
       (rec.cardId ? byCardId.get(rec.cardId) : undefined) ||
       (rec.kpId ? byKpId.get(String(rec.kpId)) : undefined) ||
@@ -397,7 +422,7 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
     const latestEp = match.lastEpisode ?? parsedBadge?.episode;
     const totalEpisodes =
       Math.max(
-        rec.totalEpisodes || 0,
+        repairedMismatch ? 0 : (rec.totalEpisodes || 0),
         match.totalEpisodes || 0,
         parsedBadge?.totalEpisodes || 0,
         rec.watchedEpisodes.length,
@@ -406,10 +431,32 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
     const nextKpId = rec.kpId || match.kpId;
     const nextLogo = rec.logo || match.poster;
     const metaBackfillNeeded =
-      nextCardId !== rec.cardId || nextKpId !== rec.kpId || nextLogo !== rec.logo || totalEpisodes !== rec.totalEpisodes;
+      repairedMismatch ||
+      nextCardId !== rec.cardId ||
+      nextKpId !== rec.kpId ||
+      nextLogo !== rec.logo ||
+      totalEpisodes !== rec.totalEpisodes;
+
+    // Clear stale/impossible "new episode" badge if catalog has no such episode/season
+    const maxCatalogSeason = latestSeason ?? (match.lastSeason || undefined);
+    const parsedNewBadge = rec.newEpisodeLabel ? parseEpisodeInfo(rec.newEpisodeLabel) : null;
+    let clearedInvalidBadge = false;
+    if (
+      rec.newEpisodeLabel &&
+      parsedNewBadge &&
+      ((maxCatalogSeason != null && parsedNewBadge.season != null && parsedNewBadge.season > maxCatalogSeason) ||
+        (latestEp != null && episodeOrdinal(parsedNewBadge) > episodeOrdinal({ season: latestSeason, episode: latestEp })))
+    ) {
+      clearedInvalidBadge = true;
+      rec = {
+        ...rec,
+        newEpisodeLabel: undefined,
+        knownLatestNum: latestEp ? episodeOrdinal({ season: latestSeason, episode: latestEp }) : rec.knownLatestNum,
+      };
+    }
 
     if (!latestEp) {
-      if (metaBackfillNeeded) {
+      if (metaBackfillNeeded || clearedInvalidBadge) {
         changedSeries = true;
         return {
           ...rec,
@@ -440,7 +487,7 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
       };
     }
 
-    if (metaBackfillNeeded) {
+    if (metaBackfillNeeded || clearedInvalidBadge) {
       changedSeries = true;
       return {
         ...rec,
@@ -454,13 +501,28 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
   });
 
   let changedHistory = false;
-  const nextHistory = history.value.map((entry) => {
+  const nextHistory = history.value.map((origEntry) => {
+    let entry = origEntry;
+    const entryTitle = entry.seriesTitle || entry.list?.seriesTitle || entry.name;
+    const idMatch =
+      (entry.cardId ? allByCardId.get(entry.cardId) : undefined) ||
+      (entry.kpId ? allByKpId.get(String(entry.kpId)) : undefined);
+    if (idMatch && !titlesCompatible(entryTitle, idMatch.title)) {
+      changedHistory = true;
+      entry = {
+        ...entry,
+        cardId: undefined,
+        kpId: undefined,
+        logo: undefined,
+        ...(entry.list ? { list: { ...entry.list, cardId: undefined, kpId: undefined, poster: undefined } } : {}),
+      };
+    }
     if (entry.logo && entry.cardId && entry.kpId) return entry;
     const match =
       (entry.cardId ? allByCardId.get(entry.cardId) : undefined) ||
       (entry.list?.cardId ? allByCardId.get(entry.list.cardId) : undefined) ||
       (entry.kpId ? allByKpId.get(String(entry.kpId)) : undefined) ||
-      allByTitle.get(normalizeSeriesKey(entry.seriesTitle || entry.list?.seriesTitle || entry.name));
+      allByTitle.get(normalizeSeriesKey(entryTitle));
     if (!match) return entry;
     const nextLogo = entry.logo || match.poster;
     const nextCardId = entry.cardId || match.id;
@@ -571,5 +633,18 @@ export const watchedShowcaseEntries = computed<WatchedShowcaseItem[]>(() => {
     return b.updatedAt - a.updatedAt;
   });
 
-  return items.slice(0, 24);
+  const deduped: WatchedShowcaseItem[] = [];
+  const seenCardIds = new Set<string>();
+  const seenTitleKeys = new Set<string>();
+  for (const item of items) {
+    const tKey = normalizeSeriesKey(item.title);
+    if (item.cardId && seenCardIds.has(item.cardId)) continue;
+    if (tKey && !isGenericWatchTitle(tKey) && seenTitleKeys.has(tKey)) continue;
+    if (item.cardId) seenCardIds.add(item.cardId);
+    if (tKey && !isGenericWatchTitle(tKey)) seenTitleKeys.add(tKey);
+    deduped.push(item);
+    if (deduped.length >= 24) break;
+  }
+
+  return deduped;
 });

@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import { FULL_BUILD } from './build';
 import { compareSemver } from './utils';
+import { platformInfo } from './platform';
 import { startPhoneServer } from './phone-service';
 
 export const GITHUB_RELEASES_API = 'https://api.github.com/repos/serg-2005/sergPlayer/releases/latest';
@@ -96,16 +97,21 @@ export function parseReleasePayload(
   if (!/^\d+\.\d+\.\d+/.test(version)) return null;
 
   const assets = Array.isArray(rel.assets) ? rel.assets : [];
-  const fullAsset = assets.find(
-    (a) => typeof a?.name === 'string' && /_full_all\.ipk$/i.test(a.name) && a.browser_download_url,
-  );
-  const cleanAsset = assets.find(
-    (a) => typeof a?.name === 'string' && /_clean_all\.ipk$/i.test(a.name) && a.browser_download_url,
-  );
-  const anyIpk = assets.find(
-    (a) => typeof a?.name === 'string' && /\.ipk$/i.test(a.name) && a.browser_download_url,
-  );
-  const preferredAsset = preferFull ? (fullAsset || cleanAsset || anyIpk) : (cleanAsset || anyIpk);
+  const isAndroid = platformInfo().isAndroid;
+  const preferredAsset = isAndroid
+    ? (assets.find((a) => typeof a?.name === 'string' && /\.apk$/i.test(a.name) && a.browser_download_url) || null)
+    : (() => {
+        const fullAsset = assets.find(
+          (a) => typeof a?.name === 'string' && /_full_all\.ipk$/i.test(a.name) && a.browser_download_url,
+        );
+        const cleanAsset = assets.find(
+          (a) => typeof a?.name === 'string' && /_clean_all\.ipk$/i.test(a.name) && a.browser_download_url,
+        );
+        const anyIpk = assets.find(
+          (a) => typeof a?.name === 'string' && /\.ipk$/i.test(a.name) && a.browser_download_url,
+        );
+        return preferFull ? (fullAsset || cleanAsset || anyIpk) : (cleanAsset || anyIpk);
+      })();
 
   return {
     version,

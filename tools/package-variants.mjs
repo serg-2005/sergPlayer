@@ -4,7 +4,7 @@
  *
  *   node tools/package-variants.mjs          store ipk (empty shell)
  *   node tools/package-variants.mjs --clean  clean GitHub ipk (only legal core modules, no sp.torrserve, no piracy parsers/searchers)
- *   node tools/package-variants.mjs --full   clean full ipk (all modules except nnmclub, no dev playlist, starter Cloudflare Home catalog)
+ *   node tools/package-variants.mjs --full   clean full ipk (all modules except nnmclub, no dev playlist, starter Cloudflare Home catalog, JacRed = jac.red)
  *   node tools/package-variants.mjs --home   home full ipk (all modules incl. nnmclub + demo playlist)
  *
  * Both modes rebuild the app first with VITE_STORE=1, so the developer test
@@ -47,6 +47,8 @@ import { fileURLToPath } from 'node:url';
 const requireApp = createRequire(new URL('../app/package.json', import.meta.url));
 const { unzipSync, zipSync, strFromU8, strToU8 } = requireApp('fflate');
 const FULL_CATALOG_URL = 'https://sergplayer-catalog.alconet.workers.dev/';
+/** Full/home variant: JacRed searcher starts with this mirror preconfigured. */
+const FULL_JACRED_URL = 'https://jac.red';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const APP_DIR = join(ROOT, 'app');
@@ -60,6 +62,8 @@ const FULL = ARGS.includes('--full');
 const HOME = ARGS.includes('--home');
 /** Clean GitHub release variant: store shell + legal core modules only (no torrserve, no piracy parsers/searchers). */
 const CLEAN = ARGS.includes('--clean');
+const exportIdx = ARGS.indexOf('--export-www');
+const EXPORT_WWW = exportIdx >= 0 && ARGS[exportIdx + 1] ? join(ROOT, ARGS[exportIdx + 1]) : '';
 
 /** `com.serg4.player_4.6.1_all.ipk`; the full variant ends in `_full_all.ipk`. */
 const STORE_IPK_RE = /^com\.serg4\.player_\d+\.\d+\.\d+_all\.ipk$/;
@@ -222,7 +226,38 @@ function patchNovinkiZipForFull(zipBuffer) {
   return Buffer.from(zipSync(files, { level: 6 }));
 }
 
-function packageFull(modules, suffix) {
+/** Full/home variant: preconfigure the embedded JacRed searcher with jac.red.
+ *  The module reads its own hardcoded fallback, so both the manifest default
+ *  (shown in Modules settings) and the entry code constant must be patched. */
+function patchJacredZipForFull(zipBuffer) {
+  const files = unzipSync(new Uint8Array(zipBuffer));
+  if (files['manifest.json']) {
+    const manifest = JSON.parse(strFromU8(files['manifest.json']));
+    if (Array.isArray(manifest.settings)) {
+      for (const s of manifest.settings) {
+        if (s && s.key === 'mirrors') s.default = FULL_JACRED_URL;
+      }
+    }
+    const host = new URL(FULL_JACRED_URL).hostname;
+    const hosts = Array.isArray(manifest.proxyHosts) ? manifest.proxyHosts : [];
+    if (!hosts.includes(host)) hosts.push(host);
+    manifest.proxyHosts = hosts;
+    files['manifest.json'] = strToU8(`${JSON.stringify(manifest, null, 2)}\n`);
+  }
+  if (files['main.js']) {
+    const js = strFromU8(files['main.js']);
+    // modules/build.mjs rebuilds the entry with double quotes, so accept both.
+    const patched = js.replace(
+      /const\s+DEFAULT_MIRRORS\s*=\s*(['"])\1\s*;/,
+      `const DEFAULT_MIRRORS = '${FULL_JACRED_URL}';`,
+    );
+    if (patched === js) throw new Error('в main.js модуля JacRed не найден DEFAULT_MIRRORS');
+    files['main.js'] = strToU8(patched);
+  }
+  return Buffer.from(zipSync(files, { level: 6 }));
+}
+
+function packageFull(modules, suffix, exportDir = '') {
   const tempRoot = mkdtempSync(join(tmpdir(), 'sp4-full-'));
   const appCopy = join(tempRoot, 'app');
   const storeIpk = findStoreIpk();
@@ -245,6 +280,8 @@ function packageFull(modules, suffix) {
       const dstPath = join(embeddedDir, file);
       if (suffix === 'full' && id === 'sp.parser.novinki') {
         writeFileSync(dstPath, patchNovinkiZipForFull(readFileSync(srcPath)));
+      } else if ((suffix === 'full' || suffix === 'home') && id === 'sp.searcher.jacred') {
+        writeFileSync(dstPath, patchJacredZipForFull(readFileSync(srcPath)));
       } else {
         copyFileSync(srcPath, dstPath);
       }
@@ -257,6 +294,12 @@ function packageFull(modules, suffix) {
     const marked = html.replace(/<head>/i, '<head>\n    <meta name="sp-full" content="1" />');
     if (marked === html) throw new Error('в собранном index.html нет <head>');
     writeFileSync(indexPath, marked);
+
+    if (exportDir) {
+      rmSync(exportDir, { recursive: true, force: true });
+      cpSync(appCopy, exportDir, { recursive: true });
+      return { names, fullIpk: '' };
+    }
 
     pack(appCopy, `${suffix} ipk`);
     const created = findStoreIpk();
@@ -272,12 +315,14 @@ function packageFull(modules, suffix) {
   }
 }
 
-// Verify ares-package is available before doing any work.
-const probe = spawnSync('ares-package', ['--help'], { cwd: ROOT, shell: true, stdio: 'ignore' });
-if (probe.error || (probe.status !== 0 && probe.status !== null)) {
-  console.error('ares-package не найден в PATH. Установите webOS CLI (ares-package) и повторите.');
-  console.error('ares-package not found on PATH. Install the webOS CLI tools and retry.');
-  process.exit(1);
+// Verify ares-package is available before doing any work (unless exporting www only).
+if (!EXPORT_WWW) {
+  const probe = spawnSync('ares-package', ['--help'], { cwd: ROOT, shell: true, stdio: 'ignore' });
+  if (probe.error || (probe.status !== 0 && probe.status !== null)) {
+    console.error('ares-package не найден в PATH. Установите webOS CLI (ares-package) и повторите.');
+    console.error('ares-package not found on PATH. Install the webOS CLI tools and retry.');
+    process.exit(1);
+  }
 }
 
 if ([FULL, HOME, CLEAN].filter(Boolean).length > 1) {
@@ -309,11 +354,18 @@ if (!FULL && !HOME && !CLEAN) {
     }
   }
   const suffix = HOME ? 'home' : CLEAN ? 'clean' : 'full';
-  const { names, fullIpk } = packageFull(modules, suffix);
-  const storeIpk = findStoreIpk();
-  console.log('\nГотово / Done:');
-  if (storeIpk) console.log(`  store: ${join(ROOT, storeIpk)}`);
-  console.log(`  ${suffix}:   ${join(ROOT, fullIpk)}`);
-  console.log('  встроенные модули / embedded modules:');
-  for (const name of names) console.log(`    ${name}`);
+  const { names, fullIpk } = packageFull(modules, suffix, EXPORT_WWW);
+  if (EXPORT_WWW) {
+    console.log('\nГотово / Done:');
+    console.log(`  www (${suffix}): ${EXPORT_WWW}`);
+    console.log('  встроенные модули / embedded modules:');
+    for (const name of names) console.log(`    ${name}`);
+  } else {
+    const storeIpk = findStoreIpk();
+    console.log('\nГотово / Done:');
+    if (storeIpk) console.log(`  store: ${join(ROOT, storeIpk)}`);
+    console.log(`  ${suffix}:   ${join(ROOT, fullIpk)}`);
+    console.log('  встроенные модули / embedded modules:');
+    for (const name of names) console.log(`    ${name}`);
+  }
 }

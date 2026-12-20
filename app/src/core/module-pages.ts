@@ -67,18 +67,24 @@ export function openModuleItems(
   const intent = peekPendingPlaybackIntent();
   const rawTitle = String(title || '').trim();
   const intentTitle = intent?.list?.seriesTitle || intent?.list?.pageTitle || intent?.name;
-  const resolvedTitle =
-    (!rawTitle || GENERIC_MODULE_PAGE_TITLE_RE.test(rawTitle)) && intentTitle && !GENERIC_MODULE_PAGE_TITLE_RE.test(intentTitle.trim())
-      ? intentTitle.trim()
-      : (rawTitle || intentTitle || moduleId);
-  const poster = intent?.list?.poster || intent?.logo;
-  if (poster || intent?.list?.cardId || resolvedTitle) {
+  const rawClean = rawTitle && !GENERIC_MODULE_PAGE_TITLE_RE.test(rawTitle) ? rawTitle : '';
+  const intentClean = intentTitle && !GENERIC_MODULE_PAGE_TITLE_RE.test(intentTitle.trim()) ? intentTitle.trim() : '';
+  const normKey = (s: string): string =>
+    s.replace(/\[[^\]]*\]/g, ' ').replace(/\([^)]*\)/g, ' ').toLowerCase().replace(/[^a-zа-яё0-9]+/gi, '');
+  const rawNorm = normKey(rawClean);
+  const intentNorm = normKey(intentClean);
+  const intentMatchesTitle =
+    !rawNorm || !intentNorm || rawNorm === intentNorm || rawNorm.includes(intentNorm) || intentNorm.includes(rawNorm);
+  const resolvedTitle = rawClean || intentClean || moduleId;
+  const safeIntent = intentMatchesTitle ? intent : null;
+  const poster = safeIntent?.list?.poster || safeIntent?.logo;
+  if (poster || safeIntent?.list?.cardId || resolvedTitle) {
     rememberCardOrigin(url, {
-      cardId: intent?.list?.cardId,
-      kpId: intent?.list?.kpId,
+      cardId: safeIntent?.list?.cardId,
+      kpId: safeIntent?.list?.kpId,
       seriesTitle: resolvedTitle,
       poster,
-      totalEpisodes: Math.max(items.length, intent?.list?.totalEpisodes || 0) || undefined,
+      totalEpisodes: Math.max(items.length, safeIntent?.list?.totalEpisodes || 0) || undefined,
     });
   }
   const list: MediaItem[] = items.map((entry, index) => ({

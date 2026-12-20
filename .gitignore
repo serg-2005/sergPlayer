@@ -5,6 +5,12 @@ app/dist/
 app/test-results/
 app/playwright-report/
 hbchannel-dist/
+android/.gradle/
+android/local.properties
+android/app/build/
+android/app/src/main/assets/www/
+android/app/src/main/assets/service/
+android/app/src/main/jniLibs/
 
 # Private parser modules (sources + credentials) stay out of the public repo
 modules/

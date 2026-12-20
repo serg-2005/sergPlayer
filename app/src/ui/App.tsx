@@ -3,7 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import { Lock } from 'lucide-preact';
 import { closeDialog, hasDialog, toast } from '../store/ui';
-import { exitApp } from '../core/platform';
+import { activateAppWindow, exitApp } from '../core/platform';
 import { focusedElement, focusFirst, setActiveScope } from '../core/focus';
 import { installInput, pushKeyHandler, setActionHandler } from '../core/input';
 import { setDiagLog } from '../core/phone-service';
@@ -185,6 +185,9 @@ export function App(): JSX.Element {
     // relaunch/foreground; the visibilitychange handler is the browser/dev
     // fallback covering the same scenario.
     const onRelaunch = (): void => {
+      // appinfo.json declares handlesRelaunch: true, so webOS expects the app to
+      // explicitly activate its window when launched again from the menu.
+      activateAppWindow();
       void runGates();
     };
     document.addEventListener('webOSRelaunch', onRelaunch);

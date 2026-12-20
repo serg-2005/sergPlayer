@@ -28,6 +28,9 @@ interface ExternalHost {
     call: (uri: string, params: string) => void;
     onservicecallback: ((response: string) => void) | null;
   };
+  AndroidHost?: {
+    openExternalUrl?: (url: string) => boolean;
+  };
 }
 
 function host(): ExternalHost {
@@ -85,6 +88,15 @@ export function openExternalUrl(url: string): boolean {
   }
 
   if (platformInfo().isWebOS && launchViaLuna(target)) return true;
+
+  const androidHost = host().AndroidHost;
+  if (typeof androidHost?.openExternalUrl === 'function') {
+    try {
+      if (androidHost.openExternalUrl(target)) return true;
+    } catch (error) {
+      logger.warn('external', 'Ошибка AndroidHost.openExternalUrl', error);
+    }
+  }
 
   try {
     // noopener severs the opener reference; a successful call returns null in

@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">sergPlayer</string>
+    <string name="tv_channel_favorites">Избранное</string>
+    <string name="tv_channel_favorites_desc">Избранные каналы и каталоги</string>
+    <string name="tv_channel_recent">Недавние</string>
+    <string name="tv_channel_recent_desc">Недавно просмотренное</string>
+</resources>

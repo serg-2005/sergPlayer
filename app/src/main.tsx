@@ -26,6 +26,7 @@ import { installModuleZip, uninstallModule } from './modules/installer';
 import { installEmbeddedModules } from './core/embedded-modules';
 import { hydratePosterCache } from './data/poster-cache';
 import { base64ToBytes, buildBackup, bytesToBase64, restoreBackup, type BackupSelection } from './data/backup';
+import { startTvChannelsBridge } from './core/tv-channels';
 
 void (async () => {
   try {
@@ -55,6 +56,9 @@ void (async () => {
 
   const root = document.getElementById('app');
   if (root) render(<App />, root);
+
+  // Android TV: expose the bridge callbacks and publish channel snapshots.
+  startTvChannelsBridge();
 
   // Бут-прелоадер (котик) отработал своё: плавно убираем оверлей.
   const bootEl = document.getElementById('serg-boot');

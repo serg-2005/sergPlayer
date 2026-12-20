@@ -132,6 +132,7 @@ export function setPreparingCancel(handler: (() => void) | null): void {
 export function cancelPreparing(): boolean {
   const handler = preparingCancelHandler;
   preparingCancelHandler = null;
+  pendingIntentSnapshot = null;
   patchPlayer({ preparing: undefined });
   if (handler) {
     try {

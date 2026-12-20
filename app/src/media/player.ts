@@ -135,6 +135,72 @@ function mediaCapabilitiesHonest(): Promise<boolean> {
   return mediaCapsProbe;
 }
 
+interface AndroidPlayerHost {
+  nativePlayerPlay?: (
+    url: string,
+    startAtSec: number,
+    headersJson: string,
+    subtitlesJson: string,
+    startPaused: boolean,
+  ) => void;
+  nativePlayerPause?: () => void;
+  nativePlayerResume?: () => void;
+  nativePlayerSeek?: (sec: number) => void;
+  nativePlayerSetRate?: (rate: number) => void;
+  nativePlayerSelectAudio?: (index: number) => void;
+  nativePlayerSelectSubtitle?: (index: number) => void;
+  nativePlayerSelectQuality?: (index: number) => void;
+  nativePlayerStop?: () => void;
+  openExternalPlayer?: (url: string, title: string) => boolean;
+}
+
+interface AndroidPlayerTrackPayload {
+  id: number;
+  name: string;
+  lang?: string;
+  detail?: string;
+}
+
+interface AndroidPlayerLevelPayload {
+  index: number;
+  label: string;
+  bitrate?: number;
+}
+
+interface AndroidPlayerEvent {
+  type: 'state' | 'time' | 'tracks' | 'error';
+  state?: 'buffering' | 'playing' | 'paused' | 'ended';
+  currentTime?: number;
+  duration?: number;
+  buffered?: number;
+  live?: boolean;
+  audioTracks?: AndroidPlayerTrackPayload[];
+  audioIndex?: number;
+  subtitleTracks?: AndroidPlayerTrackPayload[];
+  subtitleIndex?: number;
+  levels?: AndroidPlayerLevelPayload[];
+  levelIndex?: number;
+  videoWidth?: number;
+  videoHeight?: number;
+  videoCodec?: string;
+  audioCodec?: string;
+  decoderMode?: 'hw' | 'sw' | 'unknown';
+  code?: string;
+  message?: string;
+}
+
+interface SubtitleEntry {
+  kind: 'hls' | 'native' | 'external' | 'mkv' | 'android';
+  nativeIdx?: number;
+  external?: ExternalSubtitle;
+  mkvTrack?: MkvSubtitleTrackInfo;
+}
+
+function getAndroidHost(): AndroidPlayerHost | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { AndroidHost?: AndroidPlayerHost }).AndroidHost;
+}
+
 export class PlayerController {
   private video: HTMLVideoElement | null = null;
   private hls: Hls | null = null;
@@ -188,15 +254,15 @@ export class PlayerController {
   private codecProbeController: AbortController | null = null;
   private mkvInfo: MkvContainerInfo | null = null;
   private mkvSubReader: MkvSubtitleReader | null = null;
-  private subtitleEntries: Array<{
-    kind: 'hls' | 'native' | 'external' | 'mkv';
-    nativeIdx?: number;
-    external?: ExternalSubtitle;
-    mkvTrack?: MkvSubtitleTrackInfo;
-  }> = [];
+  private subtitleEntries: SubtitleEntry[] = [];
   private externalCues: SubtitleCue[] = [];
   private subtitleAbort: AbortController | null = null;
   private lastSubtitleText = '';
+  private androidActive = false;
+  private androidPaused = false;
+  private androidCurrentTime = 0;
+  private androidDuration = 0;
+  private androidBuffered = 0;
 
   private onTrackListChanged = (): void => {
     this.syncAllTracks();
@@ -504,6 +570,23 @@ export class PlayerController {
   }
 
   togglePlay(): void {
+    if (this.androidActive) {
+      const host = getAndroidHost();
+      if (!host) return;
+      if (this.pendingSeek != null) this.commitSeek();
+      if (this.androidPaused || player.value.status === 'paused') {
+        this.androidPaused = false;
+        host.nativePlayerResume?.();
+        patchPlayer({ controls: true });
+        this.scheduleHide();
+      } else {
+        this.androidPaused = true;
+        host.nativePlayerPause?.();
+        patchPlayer({ status: 'paused', controls: true });
+        this.clearHideTimer();
+      }
+      return;
+    }
     const video = this.video;
     if (!video) return;
     if (this.pendingSeek != null) this.commitSeek();
@@ -527,6 +610,18 @@ export class PlayerController {
     this.promptingResume = false;
     this.resumeAt = 0;
     patchPlayer({ resumeOffer: undefined, controls: true, currentTime: target });
+    if (this.androidActive) {
+      const host = getAndroidHost();
+      if (target > 0) {
+        this.lastSeekTarget = target;
+        this.seekAppliedAt = Date.now();
+        host?.nativePlayerSeek?.(target);
+      }
+      this.androidPaused = false;
+      host?.nativePlayerResume?.();
+      this.scheduleHide();
+      return;
+    }
     const video = this.video;
     if (!video) {
       if (target > 0) this.resumeAt = target;
@@ -545,10 +640,11 @@ export class PlayerController {
   }
 
   seekBy(seconds: number): void {
-    const video = this.video;
-    if (!video || player.value.live || !Number.isFinite(video.duration)) return;
-    const base = this.pendingSeek ?? video.currentTime;
-    const target = Math.max(0, Math.min(video.duration - 0.5, base + seconds));
+    const dur = this.androidActive ? this.androidDuration : this.video?.duration ?? 0;
+    const cur = this.androidActive ? this.androidCurrentTime : this.video?.currentTime ?? 0;
+    if ((!this.androidActive && !this.video) || player.value.live || !Number.isFinite(dur) || dur <= 0) return;
+    const base = this.pendingSeek ?? cur;
+    const target = Math.max(0, Math.min(dur - 0.5, base + seconds));
     this.pendingSeek = target;
     this.lastSeekTarget = target;
     patchPlayer({ currentTime: target, controls: true });
@@ -561,7 +657,7 @@ export class PlayerController {
     // releases (the old 800 ms caused a seek+download at every pause in the
     // auto-repeat, buffering at positions the user was still seeking past).
     if (this.seekTimer) clearTimeout(this.seekTimer);
-    this.seekTimer = setTimeout(() => this.commitSeek(), 6000);
+    this.seekTimer = setTimeout(() => this.commitSeek(), this.androidActive ? 900 : 6000);
   }
 
   /** Commit a held seek immediately (called on key-up of the seek button). */
@@ -570,13 +666,20 @@ export class PlayerController {
   }
 
   seekToRatio(ratio: number): void {
-    const video = this.video;
-    if (!video || player.value.live || !Number.isFinite(video.duration)) return;
+    const dur = this.androidActive ? this.androidDuration : this.video?.duration ?? 0;
+    if ((!this.androidActive && !this.video) || player.value.live || !Number.isFinite(dur) || dur <= 0) return;
     this.cancelPendingSeek();
-    const target = Math.max(0, Math.min(video.duration - 0.5, video.duration * ratio));
+    const target = Math.max(0, Math.min(dur - 0.5, dur * ratio));
     this.lastSeekTarget = target;
     this.seekAppliedAt = Date.now();
-    video.currentTime = target;
+    if (this.androidActive) {
+      this.androidCurrentTime = target;
+      patchPlayer({ currentTime: target });
+      getAndroidHost()?.nativePlayerSeek?.(target);
+      this.showControls();
+      return;
+    }
+    if (this.video) this.video.currentTime = target;
     this.showControls();
   }
 
@@ -589,11 +692,21 @@ export class PlayerController {
   private commitSeek(): void {
     const target = this.pendingSeek;
     this.cancelPendingSeek();
-    const video = this.video;
-    if (target == null || !video || player.value.live || !Number.isFinite(video.duration)) return;
-    const bounded = Math.max(0, Math.min(video.duration - 0.5, target));
+    const dur = this.androidActive ? this.androidDuration : this.video?.duration ?? 0;
+    if (target == null || (!this.androidActive && !this.video) || player.value.live || !Number.isFinite(dur) || dur <= 0) {
+      return;
+    }
+    const bounded = Math.max(0, Math.min(dur - 0.5, target));
     this.lastSeekTarget = bounded;
     this.seekAppliedAt = Date.now();
+    if (this.androidActive) {
+      this.androidCurrentTime = bounded;
+      patchPlayer({ currentTime: bounded });
+      getAndroidHost()?.nativePlayerSeek?.(bounded);
+      return;
+    }
+    const video = this.video;
+    if (!video) return;
     try {
       video.currentTime = bounded;
       patchPlayer({ currentTime: bounded });
@@ -717,7 +830,32 @@ export class PlayerController {
     this.retry();
   }
 
+  openInExternalPlayer(): void {
+    const url = this.currentStreamUrl || this.item?.url;
+    if (!url) return;
+    const host = getAndroidHost();
+    if (typeof host?.openExternalPlayer !== 'function') return;
+    if (this.androidActive) {
+      this.androidPaused = true;
+      host.nativePlayerPause?.();
+      patchPlayer({ status: 'paused', controls: true });
+      this.clearHideTimer();
+    } else if (this.video && !this.video.paused) {
+      this.video.pause();
+    }
+    const launched = host.openExternalPlayer(url, this.item?.name || 'sergPlayer');
+    if (!launched) {
+      toast(t('player.error'), 'error', 2200);
+    }
+  }
+
   setLevel(index: number): void {
+    if (this.androidActive) {
+      getAndroidHost()?.nativePlayerSelectQuality?.(index);
+      patchPlayer({ levelIndex: index, controls: true });
+      this.scheduleHide();
+      return;
+    }
     if (!this.hls) return;
     this.hls.currentLevel = index;
     patchPlayer({ levelIndex: index, controls: true });
@@ -725,6 +863,12 @@ export class PlayerController {
   }
 
   setAudio(index: number): void {
+    if (this.androidActive) {
+      getAndroidHost()?.nativePlayerSelectAudio?.(index);
+      patchPlayer({ audioIndex: index, controls: true });
+      this.scheduleHide();
+      return;
+    }
     if (this.hls) {
       this.hls.audioTrack = index;
     } else {
@@ -768,9 +912,13 @@ export class PlayerController {
   }
 
   private applyPlaybackRate(rate = player.value.playbackRate || 1): void {
+    const effective = player.value.live ? 1 : Number(rate.toFixed(1));
+    if (this.androidActive) {
+      getAndroidHost()?.nativePlayerSetRate?.(effective);
+      return;
+    }
     const video = this.video;
     if (!video) return;
-    const effective = player.value.live ? 1 : Number(rate.toFixed(1));
     try {
       const v = video as HTMLVideoElement & {
         preservesPitch?: boolean;
@@ -824,6 +972,7 @@ export class PlayerController {
       this.clearExternalSubtitles();
     }
     if (!targetEntry) {
+      if (this.androidActive) getAndroidHost()?.nativePlayerSelectSubtitle?.(-1);
       if (this.hls) this.hls.subtitleTrack = -1;
       if (this.video) {
         const tracks = this.video.textTracks;
@@ -835,7 +984,10 @@ export class PlayerController {
     }
 
     const entry = targetEntry;
-    if (entry.kind === 'hls' && this.hls && entry.nativeIdx != null) {
+    if (entry.kind === 'android' && entry.nativeIdx != null) {
+      getAndroidHost()?.nativePlayerSelectSubtitle?.(entry.nativeIdx);
+      patchPlayer({ subtitleIndex: index, subtitleText: '', controls: true });
+    } else if (entry.kind === 'hls' && this.hls && entry.nativeIdx != null) {
       this.hls.subtitleTrack = entry.nativeIdx;
       patchPlayer({ subtitleIndex: index, subtitleText: '', controls: true });
     } else if (entry.kind === 'native' && this.video && entry.nativeIdx != null) {
@@ -845,6 +997,7 @@ export class PlayerController {
       }
       patchPlayer({ subtitleIndex: index, subtitleText: '', controls: true });
     } else if (entry.kind === 'external' && entry.external) {
+      if (this.androidActive) getAndroidHost()?.nativePlayerSelectSubtitle?.(-1);
       if (this.hls) this.hls.subtitleTrack = -1;
       if (this.video) {
         const tracks = this.video.textTracks;
@@ -861,7 +1014,7 @@ export class PlayerController {
           if (gen !== this.generation || ctrl?.signal.aborted || player.value.subtitleIndex !== index) return;
           const decoded = decodeSubtitleBytes(buf);
           this.externalCues = parseSubtitles(decoded, ext.format);
-          const nowT = this.video?.currentTime || player.value.currentTime || 0;
+          const nowT = (this.androidActive ? this.androidCurrentTime : this.video?.currentTime) || player.value.currentTime || 0;
           const text = findActiveSubtitleText(this.externalCues, nowT);
           this.lastSubtitleText = text;
           patchPlayer({ subtitleText: text });
@@ -927,7 +1080,8 @@ export class PlayerController {
 
   hideControls(): void {
     if (this.controlsPinned) return;
-    if (player.value.status === 'playing' && !player.value.channelList && !player.value.info && !this.video?.paused) {
+    const isPaused = this.androidActive ? this.androidPaused : Boolean(this.video?.paused);
+    if (player.value.status === 'playing' && !player.value.channelList && !player.value.info && !isPaused) {
       patchPlayer({ controls: false });
     }
   }
@@ -1195,6 +1349,24 @@ export class PlayerController {
     this.clearExternalSubtitles();
     this.subtitleEntries = [];
     this.mkvInfo = null;
+    if (this.androidActive) {
+      this.androidActive = false;
+      this.androidPaused = false;
+      this.androidCurrentTime = 0;
+      this.androidDuration = 0;
+      this.androidBuffered = 0;
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.remove('android-native-player');
+      }
+      if (typeof window !== 'undefined') {
+        (window as unknown as { __onAndroidPlayerEvent?: unknown }).__onAndroidPlayerEvent = undefined;
+      }
+      try {
+        getAndroidHost()?.nativePlayerStop?.();
+      } catch {
+        /* ignore */
+      }
+    }
     if (this.codecProbeController) {
       this.codecProbeController.abort();
       this.codecProbeController = null;
@@ -1314,6 +1486,40 @@ export class PlayerController {
     this.currentStreamUrl = url;
     this.codecProbed = false;
     this.mkvInfo = null;
+
+    const androidHost = getAndroidHost();
+    if (typeof androidHost?.nativePlayerPlay === 'function') {
+      const startSec = this.promptingResume ? 0 : Math.max(0, this.resumeAt || 0);
+      const startPaused = this.promptingResume;
+      if (!startPaused) this.resumeAt = 0;
+      this.androidActive = true;
+      this.androidPaused = startPaused;
+      this.androidCurrentTime = startSec;
+      this.androidDuration = 0;
+      this.androidBuffered = 0;
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.add('android-native-player');
+      }
+      (window as unknown as { __onAndroidPlayerEvent?: (ev: AndroidPlayerEvent) => void }).__onAndroidPlayerEvent = (
+        ev: AndroidPlayerEvent,
+      ) => {
+        this.handleAndroidEvent(ev, generation);
+      };
+      patchPlayer({ engine: 'native' });
+      this.startWatchdog(generation, 'native');
+      if (!this.saveTimer) {
+        this.saveTimer = setInterval(() => this.savePosition(), 30_000);
+      }
+      androidHost.nativePlayerPlay(
+        url,
+        startSec,
+        JSON.stringify(item.headers || {}),
+        JSON.stringify(item.subtitles || []),
+        startPaused,
+      );
+      return;
+    }
+
     const engine = this.chooseEngine(url);
     patchPlayer({ engine });
 
@@ -1544,12 +1750,7 @@ export class PlayerController {
   }
 
   private buildCombinedSubtitleTracks(): PlayerTrack[] {
-    const entries: Array<{
-      kind: 'hls' | 'native' | 'external' | 'mkv';
-      nativeIdx?: number;
-      external?: ExternalSubtitle;
-      mkvTrack?: MkvSubtitleTrackInfo;
-    }> = [];
+    const entries: SubtitleEntry[] = [];
     const tracks: PlayerTrack[] = [];
     let nativeTextCount = 0;
     if (this.hls) {
@@ -1707,14 +1908,212 @@ export class PlayerController {
     logger.error('player', `Ошибка воспроизведения: ${message}`, { url: this.item?.url });
   }
 
+  private handleAndroidEvent(ev: AndroidPlayerEvent, generation: number): void {
+    if (generation !== this.generation || !player.value.open || !this.androidActive) return;
+
+    if (ev.type === 'state') {
+      if (typeof ev.currentTime === 'number' && Number.isFinite(ev.currentTime)) {
+        this.androidCurrentTime = Math.max(0, ev.currentTime);
+      }
+      if (typeof ev.duration === 'number' && Number.isFinite(ev.duration)) {
+        this.androidDuration = Math.max(0, ev.duration);
+      }
+      if (typeof ev.buffered === 'number' && Number.isFinite(ev.buffered)) {
+        this.androidBuffered = Math.max(0, ev.buffered);
+      }
+
+      const st = ev.state;
+      if (st === 'buffering') {
+        if (this.promptingResume || player.value.status === 'error') return;
+        patchPlayer({ status: 'buffering' });
+        if (!this.streamInfoTimer && this.item) this.startStreamInfo(this.item.url, generation);
+        if (this.stallTimer) clearTimeout(this.stallTimer);
+        this.stallTimer = setTimeout(() => {
+          if (!player.value.open || player.value.status !== 'buffering') return;
+          logger.warn('player', 'Буферизация превысила таймаут');
+          this.handleFailure(t('player.stalled'));
+        }, this.deadlineMs());
+      } else if (st === 'playing') {
+        if (this.promptingResume) {
+          if (this.watchdog) clearTimeout(this.watchdog);
+          this.watchdog = undefined;
+          this.androidPaused = true;
+          getAndroidHost()?.nativePlayerPause?.();
+          patchPlayer({ status: 'paused', controls: true });
+          return;
+        }
+        if (this.stallTimer) clearTimeout(this.stallTimer);
+        this.stallTimer = undefined;
+        if (this.watchdog) clearTimeout(this.watchdog);
+        this.watchdog = undefined;
+        this.attempts = 0;
+        this.androidPaused = false;
+        const live = Boolean(ev.live) || (player.value.item?.kind === 'live' && !(this.androidDuration > 0));
+        if (!live && (player.value.playbackRate || 1) !== 1) {
+          this.applyPlaybackRate(player.value.playbackRate || 1);
+        } else if (live && (player.value.playbackRate || 1) !== 1) {
+          this.applyPlaybackRate(1);
+        }
+        patchPlayer({
+          status: 'playing',
+          error: undefined,
+          live,
+          ...(live ? { playbackRate: 1 } : {}),
+        });
+        this.stopStreamInfo();
+        this.scheduleHide();
+      } else if (st === 'paused') {
+        if (this.stallTimer) clearTimeout(this.stallTimer);
+        this.stallTimer = undefined;
+        this.androidPaused = true;
+        this.savePosition(true);
+        patchPlayer({ status: 'paused', controls: true });
+        this.clearHideTimer();
+      } else if (st === 'ended') {
+        if (this.stallTimer) clearTimeout(this.stallTimer);
+        this.stallTimer = undefined;
+        const nextIndex = !player.value.live ? resolveNextAutoIndex(this.queue, this.index) : null;
+        if (nextIndex != null) {
+          this.savePosition(true);
+          markEntryWatched(this.historyKey);
+          this.clearHideTimer();
+          logger.info('player', 'Автопереход к следующему ролику');
+          this.zap(nextIndex - this.index);
+          return;
+        }
+        this.savePosition(true);
+        markEntryWatched(this.historyKey);
+        this.androidPaused = true;
+        patchPlayer({ status: 'paused', controls: true, currentTime: this.androidDuration || 0 });
+        this.clearHideTimer();
+      }
+      return;
+    }
+
+    if (ev.type === 'time') {
+      const rawCurrent = typeof ev.currentTime === 'number' && Number.isFinite(ev.currentTime) ? Math.max(0, ev.currentTime) : this.androidCurrentTime;
+      const rawDuration = typeof ev.duration === 'number' && Number.isFinite(ev.duration) ? Math.max(0, ev.duration) : this.androidDuration;
+      const prevBuffered = this.androidBuffered;
+      const rawBuffered = typeof ev.buffered === 'number' && Number.isFinite(ev.buffered) ? Math.max(0, ev.buffered) : 0;
+      this.androidCurrentTime = rawCurrent;
+      this.androidDuration = rawDuration;
+      this.androidBuffered = rawBuffered;
+
+      if (rawBuffered > prevBuffered + 0.25) {
+        if (this.watchdog) this.startWatchdog(this.generation, this.watchdogEngine);
+        if (this.stallTimer && player.value.status === 'buffering') {
+          clearTimeout(this.stallTimer);
+          this.stallTimer = setTimeout(() => {
+            if (!player.value.open || player.value.status !== 'buffering') return;
+            logger.warn('player', 'Буферизация превысила таймаут');
+            this.handleFailure(t('player.stalled'));
+          }, this.deadlineMs());
+        }
+      }
+      if (player.value.status === 'playing' && this.stallTimer) {
+        clearTimeout(this.stallTimer);
+        this.stallTimer = undefined;
+      }
+
+      if (
+        this.lastSeekTarget != null &&
+        (Math.abs(rawCurrent - this.lastSeekTarget) < 1.5 ||
+          (this.seekAppliedAt > 0 && Date.now() - this.seekAppliedAt > 2500))
+      ) {
+        this.lastSeekTarget = null;
+        this.seekAppliedAt = 0;
+      }
+      const seekInFlight = this.lastSeekTarget != null;
+      const currentT = this.pendingSeek ?? (seekInFlight ? this.lastSeekTarget ?? 0 : rawCurrent);
+
+      let subPatch: { subtitleText?: string } | undefined;
+      if (this.externalCues.length) {
+        const nextSub = findActiveSubtitleText(this.externalCues, currentT);
+        if (nextSub !== this.lastSubtitleText) {
+          this.lastSubtitleText = nextSub;
+          subPatch = { subtitleText: nextSub };
+        }
+      }
+      const live = Boolean(ev.live) || (player.value.item?.kind === 'live' && !(rawDuration > 0));
+      patchPlayer({
+        currentTime: currentT,
+        duration: rawDuration,
+        buffered: rawBuffered,
+        live,
+        ...(subPatch || {}),
+      });
+      this.savePosition();
+      return;
+    }
+
+    if (ev.type === 'tracks') {
+      const audioTracks: PlayerTrack[] = (ev.audioTracks || []).map((tr, i) => ({
+        id: tr.id ?? i,
+        name: `${i + 1}. ${humanizeTrackName(tr.name, tr.lang, t('player.unknownTrack', { n: i + 1 }))}`,
+        ...(tr.lang ? { lang: tr.lang } : {}),
+        ...(tr.detail ? { detail: tr.detail } : {}),
+      }));
+
+      const entries: SubtitleEntry[] = [];
+      const subtitleTracks: PlayerTrack[] = [];
+      for (const [i, tr] of (ev.subtitleTracks || []).entries()) {
+        entries.push({ kind: 'android', nativeIdx: i });
+        subtitleTracks.push({
+          id: subtitleTracks.length,
+          name: humanizeTrackName(tr.name, tr.lang, t('player.unknownTrack', { n: subtitleTracks.length + 1 })),
+          ...(tr.lang ? { lang: tr.lang } : {}),
+          ...(tr.detail ? { detail: tr.detail } : {}),
+        });
+      }
+      for (const ext of this.item?.subtitles || []) {
+        if (!ext?.url) continue;
+        entries.push({ kind: 'external', external: ext });
+        subtitleTracks.push({
+          id: subtitleTracks.length,
+          name: humanizeTrackName(ext.label, ext.lang, t('player.unknownTrack', { n: subtitleTracks.length + 1 })),
+          ...(ext.lang ? { lang: ext.lang } : {}),
+        });
+      }
+      this.subtitleEntries = entries;
+
+      const curSub = player.value.subtitleIndex;
+      const isExternalActive = curSub >= 0 && entries[curSub]?.kind === 'external';
+      const levels: PlayerLevel[] = (ev.levels || []).map((lvl) => ({
+        index: lvl.index,
+        label: lvl.label,
+        ...(lvl.bitrate ? { bitrate: lvl.bitrate } : {}),
+      }));
+
+      patchPlayer({
+        audioTracks,
+        audioIndex: typeof ev.audioIndex === 'number' ? ev.audioIndex : 0,
+        subtitleTracks,
+        ...(isExternalActive ? {} : { subtitleIndex: typeof ev.subtitleIndex === 'number' ? ev.subtitleIndex : -1 }),
+        levels,
+        levelIndex: typeof ev.levelIndex === 'number' ? ev.levelIndex : -1,
+        width: ev.videoWidth || player.value.width,
+        height: ev.videoHeight || player.value.height,
+        ...(ev.videoCodec ? { videoCodec: ev.videoCodec } : {}),
+        ...(ev.audioCodec ? { audioCodec: ev.audioCodec } : {}),
+        ...(ev.decoderMode ? { decode: { mode: ev.decoderMode } } : {}),
+      });
+      return;
+    }
+
+    if (ev.type === 'error') {
+      this.handleFailure(ev.message || t('player.nativeError'));
+    }
+  }
+
   private savePosition(force = false, positionOverride?: number): void {
-    const video = this.video;
-    if (!video || !this.historyKey) return;
+    const cur = this.androidActive ? this.androidCurrentTime : this.video?.currentTime ?? 0;
+    const dur = this.androidActive ? this.androidDuration : this.video?.duration ?? 0;
+    if ((!this.androidActive && !this.video) || !this.historyKey) return;
     if (this.promptingResume || player.value.resumeOffer) return;
-    if (player.value.live || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    if (player.value.live || !Number.isFinite(dur) || dur <= 0) return;
     if (!force && Date.now() - this.lastSaved < 30_000) return;
     this.lastSaved = Date.now();
-    updatePosition(this.historyKey, positionOverride ?? video.currentTime, video.duration, force);
+    updatePosition(this.historyKey, positionOverride ?? cur, dur, force);
   }
 
   private onVisibilityChange = (): void => {

@@ -446,7 +446,7 @@ export function PortalScreen({
   const [loadingNext, setLoadingNext] = useState(false);
   const [nextError, setNextError] = useState('');
   const [clock, setClock] = useState(Date.now());
-  const [renderLimit, setRenderLimit] = useState(300);
+  const [renderLimit, setRenderLimit] = useState(1000);
   const [bgStatus, setBgStatus] = useState('');
   const [searchingMore, setSearchingMore] = useState(false);
   const [moreStatus, setMoreStatus] = useState('');
@@ -1035,7 +1035,7 @@ export function PortalScreen({
     const isDetailList = Boolean(
       page?.forceList ||
         page?.card ||
-        page?.items.some((item) => item.kind === 'live' || Boolean(item.description || item.descriptionHtml)),
+        page?.items.some((item) => item.kind === 'live'),
     );
     if (!isDetailList || filteredRaw.length <= 1) return filteredRaw;
     const sorted = [...filteredRaw];
@@ -1046,7 +1046,7 @@ export function PortalScreen({
   const visible = folderRoot ? [] : filtered;
 
   useEffect(() => {
-    setRenderLimit(300);
+    setRenderLimit(1000);
   }, [page?.url, groupKey, filter]);
 
   const renderedItems = useMemo(() => visible.slice(0, renderLimit), [visible, renderLimit]);
@@ -1772,20 +1772,16 @@ export function PortalScreen({
     focusItemRef.current(item, index);
   }, []);
 
-  const similarKind: 'humor' | 'tvshow' | 'series' | null = useMemo(() => {
+  const similarKind: 'humor' | null = useMemo(() => {
     if (!page?.card?.query) return null;
-    const ck = page.card.query.catalogKind;
-    if (ck === 'humor' || ck === 'tvshow' || ck === 'series') return ck;
+    if (page.card.query.catalogKind === 'humor') return 'humor';
     const m = /^novinki:\/\/item\/([^/]+)\//i.exec(page.url || '');
     const feed = m ? decodeURIComponent(m[1]).toLowerCase() : '';
     if (feed === 'humor') return 'humor';
-    if (feed === 'tvshows') return 'tvshow';
-    if (feed === 'series' || feed === 'series_ru' || feed === 'series_int') return 'series';
-    if (page.card.query.kind === 'series') return 'series';
     return null;
   }, [page?.card?.query, page?.url]);
 
-  const similarFeedId = similarKind === 'humor' ? 'humor' : similarKind === 'tvshow' ? 'tvshows' : 'series';
+  const similarFeedId = 'humor';
 
   const handleLoadSimilar = useCallback((): void => {
     if (!page?.card?.query || !similarKind || !catalogBase || similarLoadingYear != null) return;

@@ -17,12 +17,21 @@ var fs = require('fs');
 var zlib = require('zlib');
 var dns = require('dns');
 var net = require('net');
+var tls = require('tls');
 
 var ISRG_ROOT = '';
 try {
   ISRG_ROOT = fs.readFileSync(__dirname + '/isrg-root-x1.pem', 'utf8');
 } catch (ignore) {
   /* older service packages had no bundled root; the TLS fallback still works */
+}
+var TLS_CA = null;
+if (ISRG_ROOT) {
+  if (tls && Array.isArray(tls.rootCertificates) && tls.rootCertificates.length) {
+    TLS_CA = tls.rootCertificates.concat([ISRG_ROOT]);
+  } else {
+    TLS_CA = ISRG_ROOT;
+  }
 }
 
 var Service = null;
@@ -1017,7 +1026,7 @@ function fetchProxiedText(target, callback, redirects, insecure, extraHeaders, m
     }
     if (parsed.protocol === 'https:') {
       requestOptions.rejectUnauthorized = !insecure;
-      if (!insecure && ISRG_ROOT) requestOptions.ca = ISRG_ROOT;
+      if (!insecure && TLS_CA) requestOptions.ca = TLS_CA;
     }
     upstreamRequest = transport.request(requestOptions, function (upstream) {
       var status = upstream.statusCode || 502;
@@ -1235,8 +1244,21 @@ function pickReachable(hostname, port, done) {
 function reachableLookup(port, timeoutMs) {
   var limit = timeoutMs > 0 ? timeoutMs : DNS_TIMEOUT;
   return function (hostname, options, callback) {
+    if (typeof options === 'function') {
+      callback = options;
+      options = {};
+    }
+    var wantAll = !!(options && options.all);
+    function respondAddress(addr, fam) {
+      var f = fam || net.isIP(addr) || 4;
+      if (wantAll) {
+        callback(null, [{ address: addr, family: f }]);
+      } else {
+        callback(null, addr, f);
+      }
+    }
     if (net.isIP(hostname)) {
-      callback(null, hostname, net.isIP(hostname));
+      respondAddress(hostname, net.isIP(hostname));
       return;
     }
     var settled = false;
@@ -1249,7 +1271,15 @@ function reachableLookup(port, timeoutMs) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      callback(error, address, family);
+      if (error) {
+        callback(error);
+        return;
+      }
+      if (Array.isArray(address)) {
+        callback(null, address);
+        return;
+      }
+      respondAddress(address, family);
     }
     pickReachable(hostname, port, function (address) {
       if (settled) return;
@@ -1456,7 +1486,7 @@ function handle(request, response) {
         'Accept': 'application/vnd.github+json'
       }
     };
-    if (ISRG_ROOT) ghOpts.ca = ISRG_ROOT;
+    if (TLS_CA) ghOpts.ca = TLS_CA;
     var ghReq = https.request(ghOpts, function (upRes) {
       var bodyChunks = [];
       upRes.on('data', function (c) { bodyChunks.push(c); });
@@ -2130,6 +2160,30 @@ function handle(request, response) {
     return;
   }
 
+  if (pathname === '/api/proxy-hosts') {
+    if (request.method !== 'POST') {
+      sendJson(response, 405, { ok: false, error: errNeedPost });
+      return;
+    }
+    if (!isLocalRequest(request)) {
+      sendJson(response, 403, { ok: false, error: errLocalOnly });
+      return;
+    }
+    if (!token || room !== token) {
+      sendJson(response, 403, { ok: false, error: errExpired });
+      return;
+    }
+    readBody(request, function (error, payload) {
+      if (error) {
+        sendJson(response, 400, { ok: false, error: error });
+        return;
+      }
+      proxyHosts = cleanHosts(payload && payload.hosts);
+      sendJson(response, 200, { ok: true });
+    });
+    return;
+  }
+
   /* The active engine answers raw HTTP under the mount it registered. Only
    * the TV itself may reach it, exactly like the /api endpoints above. */
   if (activeNodeEngine && activeNodeEngine.mount && pathname.indexOf(activeNodeEngine.mount) === 0) {
@@ -2170,6 +2224,13 @@ function startServer(callback, portOverride) {
 
   function listen(port) {
     var candidate = http.createServer(handle);
+    try {
+      candidate.timeout = 0;
+      candidate.requestTimeout = 0;
+      candidate.keepAliveTimeout = 65000;
+    } catch (ignore) {
+      /* older node */
+    }
     candidate.once('error', function (error) {
       try {
         candidate.close();
