@@ -484,10 +484,10 @@ svg {
   align-items: center;
   justify-content: center;
   gap: 0.6rem;
-  padding: 0.8rem 1.35rem;
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  border: 1px solid var(--stroke);
+  padding: 0.72rem 1.25rem;
+  border-radius: 0.65rem;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.2);
   color: var(--text);
   font-size: 1.02rem;
   font-weight: 600;
@@ -497,7 +497,8 @@ svg {
 }
 
 .btn:hover {
-  background: var(--surface-3);
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.32);
 }
 
 .btn.focused {
@@ -510,18 +511,20 @@ svg {
 }
 
 .btn.primary {
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  border-color: transparent;
-  box-shadow: 0 0.8rem 2rem var(--accent-soft);
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.55);
+  box-shadow: none;
 }
 
 .btn.primary.focused {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  border-color: transparent;
   box-shadow: var(--ring), 0 0.8rem 2.4rem var(--accent-soft);
   transform: translateY(-0.14rem) scale(1.02);
 }
 
 .btn.ghost {
-  background: transparent;
+  background: rgba(255, 255, 255, 0.02);
 }
 
 .btn.danger {
@@ -553,9 +556,9 @@ svg {
   gap: 0.45rem;
   padding: 0.42rem 0.8rem;
   border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--stroke);
-  color: var(--text-2);
+  background: rgba(37, 99, 235, 0.34);
+  border: 1px solid rgba(59, 130, 246, 0.48);
+  color: #eff6ff;
   font-size: 0.86rem;
   white-space: nowrap;
 }
@@ -624,10 +627,10 @@ svg {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.62rem 1.05rem;
-  border-radius: 999px;
-  border: 1px solid var(--stroke);
-  background: var(--surface);
+  padding: 0.58rem 1.05rem;
+  border-radius: 0.65rem;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.04);
   color: var(--text-2);
   font-size: 0.96rem;
   font-weight: 600;
@@ -635,20 +638,21 @@ svg {
 }
 
 .tab:hover {
-  background: var(--surface-2);
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.32);
   color: var(--text);
 }
 
 .tab.focused {
-  background: rgba(var(--accent-rgb), 0.2);
+  background: rgba(var(--accent-rgb), 0.24);
   border-color: var(--accent);
   color: #fff;
   box-shadow: 0 0 0 0.18rem rgba(var(--accent-rgb), 0.55);
 }
 
 .tab.active {
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  border-color: transparent;
+  background: rgba(var(--accent-rgb), 0.22);
+  border-color: var(--accent);
   color: #fff;
 }
 
@@ -1816,9 +1820,9 @@ svg {
   min-width: 2.2rem;
   height: 2.2rem;
   padding: 0 0.45rem;
-  border-radius: 0.55rem;
-  border: 1px solid var(--stroke);
-  background: var(--surface-2);
+  border-radius: 0.65rem;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.04);
   color: var(--text);
   font-size: 1rem;
   font-weight: 700;
@@ -1828,7 +1832,7 @@ svg {
 .detail-font-btn.focused {
   border-color: var(--accent);
   box-shadow: var(--ring);
-  background: var(--surface-3);
+  background: rgba(var(--accent-rgb), 0.24);
 }
 
 .detail-font-btn:focus {
@@ -3650,10 +3654,10 @@ html.android-native-player .player-video {
   justify-content: center;
   gap: 0.35rem;
   padding: 0.35rem 0.65rem;
-  border-radius: 0.6rem;
-  border: 1px solid var(--stroke);
+  border-radius: 0.65rem;
+  border: 1px solid rgba(255, 255, 255, 0.2);
   background: rgba(255, 255, 255, 0.04);
-  color: var(--text-2);
+  color: var(--text);
   font-size: 0.78rem;
   font-weight: 650;
 }
@@ -4595,9 +4599,9 @@ html.android-native-player .player-video {
   border-radius: 99px;
   font-size: 0.8rem;
   font-weight: 600;
-  color: var(--text-2);
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #eff6ff;
+  background: rgba(37, 99, 235, 0.34);
+  border: 1px solid rgba(59, 130, 246, 0.48);
 }
 
 .home-row-stage {
@@ -4889,9 +4893,9 @@ html.android-native-player .player-video {
   border-radius: 0.42rem;
   font-size: 0.7em;
   font-weight: 700;
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--text-1, #e8eef8);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(37, 99, 235, 0.34);
+  color: #eff6ff;
+  border: 1px solid rgba(59, 130, 246, 0.48);
 }
 
 .portal-detail-orig {
@@ -4981,33 +4985,22 @@ html.android-native-player .player-video {
   align-items: center;
   gap: 0.35rem;
   margin-bottom: 0.65rem;
-  padding: 0.45rem 0.6rem;
-  border-radius: 0.65rem;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 0;
+  background: transparent;
+  border: none;
 }
 
 .desc-release-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.14rem 0.5rem;
-  border-radius: 0.4rem;
+  padding: 0.16rem 0.55rem;
+  border-radius: 0.45rem;
   font-size: 0.68em;
   font-weight: 700;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-1, #e8eef8);
-}
-
-.desc-release-chip.count {
-  background: rgba(var(--accent-rgb), 0.22);
-  color: #dbeafe;
-  border: 1px solid rgba(var(--accent-rgb), 0.42);
-}
-
-.desc-release-chip.source {
-  background: rgba(148, 163, 184, 0.18);
-  color: var(--text-1, #f1f5f9);
+  background: rgba(37, 99, 235, 0.36);
+  border: 1px solid rgba(59, 130, 246, 0.5);
+  color: #eff6ff;
 }
 
 .desc-release-chip.quality {
@@ -5540,9 +5533,9 @@ html.android-native-player .player-video {
 .btn.portal-footer-btn,
 .home-toolbar-group .btn,
 .portal-folder-bar .btn {
-  border-radius: 0.55rem;
-  border: 1px solid var(--stroke);
-  background: var(--surface-2);
+  border-radius: 0.65rem;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.04);
   color: var(--text);
   font-weight: 700;
   box-shadow: none;
@@ -5556,7 +5549,7 @@ html.android-native-player .player-video {
 .portal-folder-bar .btn.focused {
   border-color: var(--accent);
   box-shadow: var(--ring);
-  background: var(--surface-3);
+  background: rgba(var(--accent-rgb), 0.24);
 }
 
 /* Watch progress indicator on catalog/release list rows. */
@@ -5627,4 +5620,90 @@ html.android-native-player .player-video {
   line-height: 1.32;
   white-space: pre-line;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.95);
+}
+
+.sub-settings-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 3.5rem 3.5rem 0;
+  background: transparent;
+}
+
+.sub-settings-panel {
+  width: min(36rem, 92vw);
+  padding: 1.25rem 1.35rem;
+  border-radius: 1rem;
+  background: rgba(11, 16, 32, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(16px);
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.55);
+}
+
+.sub-settings-title {
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: #fff;
+  margin-bottom: 0.15rem;
+}
+
+.sub-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.sub-settings-label {
+  font-size: 0.96rem;
+  color: var(--text-2);
+}
+
+.sub-settings-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.sub-settings-value {
+  min-width: 4.5rem;
+  text-align: center;
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+
+.sub-settings-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.sub-settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-top: 0.35rem;
+}
+
+@keyframes sp-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.is-spinning svg,
+svg.is-spinning {
+  animation: sp-spin 0.9s linear infinite;
 }

@@ -251,6 +251,7 @@ export class PlayerController {
   private sysServer: { port: number; token: string; ips: string[] } | null = null;
   private currentStreamUrl = '';
   private codecProbed = false;
+  private codecProbeAttempts = 0;
   private codecProbeController: AbortController | null = null;
   private mkvInfo: MkvContainerInfo | null = null;
   private mkvSubReader: MkvSubtitleReader | null = null;
@@ -552,6 +553,7 @@ export class PlayerController {
     this.controlsPinned = false;
     this.currentStreamUrl = '';
     this.codecProbed = false;
+    this.codecProbeAttempts = 0;
     this.queue = [];
     this.index = -1;
     this.item = null;
@@ -1485,6 +1487,7 @@ export class PlayerController {
     const url = this.altIndex > 0 && item.altUrls?.[this.altIndex - 1] ? item.altUrls[this.altIndex - 1] : item.url;
     this.currentStreamUrl = url;
     this.codecProbed = false;
+    this.codecProbeAttempts = 0;
     this.mkvInfo = null;
 
     const androidHost = getAndroidHost();
@@ -2176,6 +2179,7 @@ export class PlayerController {
     generation: number,
     headers?: Record<string, string>,
   ): Promise<void> {
+    this.codecProbeAttempts++;
     this.codecProbeController?.abort();
     const controller = new AbortController();
     this.codecProbeController = controller;
@@ -2192,9 +2196,14 @@ export class PlayerController {
       if (probed.mkv) {
         this.mkvInfo = probed.mkv;
         this.syncAllTracks();
+      } else if (!probed.codecs && this.codecProbeAttempts < 2) {
+        // Retry once on `onPlaying` if the initial Range probe timed out or
+        // returned empty while the torrent engine was still warming up.
+        this.codecProbed = false;
       }
     } catch {
       if (this.codecProbeController === controller) this.codecProbeController = null;
+      if (this.codecProbeAttempts < 2) this.codecProbed = false;
     }
   }
 
@@ -2306,10 +2315,11 @@ export class PlayerController {
     // not flicker to the start and back.
     const seekInFlight = this.lastSeekTarget != null;
     const currentT = this.pendingSeek ?? (seekInFlight ? this.lastSeekTarget ?? 0 : video.currentTime || 0);
-    if (this.mkvSubReader) this.mkvSubReader.update(currentT);
+    const subT = Math.max(0, currentT - (settings.value.subtitleDelaySec || 0));
+    if (this.mkvSubReader) this.mkvSubReader.update(subT);
     let subPatch: { subtitleText?: string } | undefined;
     if (this.externalCues.length) {
-      const nextSub = findActiveSubtitleText(this.externalCues, currentT);
+      const nextSub = findActiveSubtitleText(this.externalCues, subT);
       if (nextSub !== this.lastSubtitleText) {
         this.lastSubtitleText = nextSub;
         subPatch = { subtitleText: nextSub };
@@ -2359,6 +2369,20 @@ export class PlayerController {
       void this.probeNativeTorrentCodecs(this.currentStreamUrl, this.generation, this.item?.headers);
     }
   };
+
+  /** Re-evaluates the active subtitle cue after changing subtitleDelaySec. */
+  refreshSubtitleSync(): void {
+    const currentT = this.video ? this.video.currentTime || 0 : player.value.currentTime || 0;
+    const subT = Math.max(0, currentT - (settings.value.subtitleDelaySec || 0));
+    if (this.mkvSubReader) this.mkvSubReader.update(subT);
+    if (this.externalCues.length) {
+      const nextSub = findActiveSubtitleText(this.externalCues, subT);
+      if (nextSub !== this.lastSubtitleText) {
+        this.lastSubtitleText = nextSub;
+        patchPlayer({ subtitleText: nextSub });
+      }
+    }
+  }
 
   private onPause = (): void => {
     if (!player.value.open || player.value.status === 'error') return;

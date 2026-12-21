@@ -5,6 +5,7 @@ import { ChevronRight, Star } from 'lucide-preact';
 import type { MediaItem } from '../../data/models';
 import { t } from '../../core/i18n';
 import { sanitizeNameHtml } from '../../core/html';
+import { tryImageEdgeFallback } from '../../core/edge-gateway';
 import { resolveCachedPoster } from '../../data/poster-cache';
 
 export type IconComponent = LucideIcon;
@@ -134,12 +135,16 @@ export function artwork(item: MediaItem, options?: { skipImage?: boolean; thumb?
       <span class="tile-initial">{initials(item.name)}</span>
       {posterSrc ? (
         <img
+          key={posterSrc}
           src={posterSrc}
           alt=""
           loading={loadingMode}
           decoding="async"
           onError={(event) => {
-            (event.currentTarget as HTMLImageElement).style.display = 'none';
+            const img = event.currentTarget as HTMLImageElement;
+            if (!tryImageEdgeFallback(img, posterSrc)) {
+              img.style.display = 'none';
+            }
           }}
         />
       ) : null}

@@ -57,6 +57,7 @@ const HOME_TILE_SCALE_KEY = 'asp4.homeTileScale';
 const HOME_FONT_SCALE_KEY = 'asp4.homeFontScale';
 const HOME_CACHE_KEY = 'asp4.homeCatalogCache.v1';
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const AUTO_REFRESH_MS = 60 * 60 * 1000;
 const VERTICAL_REPEAT_CADENCE_MS = 220;
 const VERTICAL_REPEAT_INSTANT_MS = 120;
 const VERTICAL_TAP_GUARD_MS = 0;
@@ -684,6 +685,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
   const [homeFontScale, setHomeFontScale] = useState<number>(() => readClampedScale(HOME_FONT_SCALE_KEY, 75, 175, 100));
   const [reorderOpen, setReorderOpen] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   const [topItems, setTopItems] = useState<CatalogItem[] | null>(null);
   const [state, setState] = useState<{
     status: 'loading' | 'ready' | 'error';
@@ -730,6 +732,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
       busyTok = beginBusy();
       setState((prev) => ({ status: 'loading', payload: prev.payload }));
     }
+    setRefreshing(true);
     fetchHomePayload(catalogBase, force)
       .then((payload) => {
         if (!cancelled) {
@@ -744,6 +747,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
         setState((prev) => (prev.payload ? { status: 'ready', payload: prev.payload } : { status: 'error', error: msg }));
       })
       .finally(() => {
+        if (!cancelled) setRefreshing(false);
         if (busyTok) endBusy(busyTok);
       });
     return () => {
@@ -751,6 +755,15 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
       if (busyTok) endBusy(busyTok);
     };
   }, [catalogBase, reloadTick]);
+
+  // Автоматическое ежечасное обновление каталога, пока приложение открыто на Главной.
+  useEffect(() => {
+    if (!catalogBase) return;
+    const timer = setInterval(() => {
+      setReloadTick((n) => n + 1);
+    }, AUTO_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [catalogBase]);
 
   const needsTopPool = useMemo(
     () =>
@@ -1556,7 +1569,11 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
           <button class="btn portal-footer-btn" data-focusable onClick={openSearch}>
             <Search size={18} /> {t('home.search')}
           </button>
-          <button class="btn portal-footer-btn" data-focusable onClick={() => setReloadTick((n) => n + 1)}>
+          <button
+            class={`btn portal-footer-btn ${refreshing || state.status === 'loading' ? 'is-spinning' : ''}`}
+            data-focusable
+            onClick={() => setReloadTick((n) => n + 1)}
+          >
             <RefreshCw size={18} /> {t('home.refresh')}
           </button>
           <button class="btn portal-footer-btn" data-focusable onClick={() => resetRoute({ name: 'sources' })}>
@@ -1576,7 +1593,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
                   disabled={homeTileScale <= 60}
                   onClick={() => stepHomeTiles(-10)}
                 >
-                  −
+                  -
                 </button>
                 <span class="detail-font-value">{homeTileScale}%</span>
                 <button
@@ -1599,7 +1616,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
                 disabled={homeFontScale <= 75}
                 onClick={() => stepHomeFont(-10)}
               >
-                A−
+                A-
               </button>
               <span class="detail-font-value">{homeFontScale}%</span>
               <button
@@ -1642,7 +1659,12 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
           text={t('home.loadErrorText', { url: `${catalogBase}home.json`, error: state.error || t('home.noResponse') })}
         >
           <div class="home-toolbar-group" style={{ justifyContent: 'center' }}>
-            <button class="btn primary" data-focusable data-autofocus onClick={() => setReloadTick((n) => n + 1)}>
+            <button
+              class="btn primary"
+              data-focusable
+              data-autofocus
+              onClick={() => setReloadTick((n) => n + 1)}
+            >
               <RefreshCw size={18} /> {t('home.retry')}
             </button>
             <button class="btn" data-focusable onClick={() => resetRoute({ name: 'modules' })}>

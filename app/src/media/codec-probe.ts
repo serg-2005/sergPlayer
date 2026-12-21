@@ -13,7 +13,8 @@ import { isTorrentStreamUrl } from './mse-torrent';
 import { parseMkvContainerInfo, parseMkvTracksElement, type MkvContainerInfo } from './mkv-subtitles';
 
 const PROBE_BYTES = 256 * 1024;
-const PROBE_TIMEOUT_MS = 6000;
+const PROBE_TIMEOUT_MS = 15000;
+const TRACKS_FETCH_BYTES = 512 * 1024;
 
 export interface ContainerProbeResult {
   videoCodec?: string;
@@ -514,7 +515,7 @@ export async function probeTorrentStream(
         (mkv.fileSize === 0 || mkv.tracksPos < mkv.fileSize),
       );
       if (mkv && needsTracksFetch) {
-        const trackEnd = mkv.fileSize > 0 ? Math.min(mkv.fileSize - 1, mkv.tracksPos + 128 * 1024 - 1) : mkv.tracksPos + 128 * 1024 - 1;
+        const trackEnd = mkv.fileSize > 0 ? Math.min(mkv.fileSize - 1, mkv.tracksPos + TRACKS_FETCH_BYTES - 1) : mkv.tracksPos + TRACKS_FETCH_BYTES - 1;
         const tracksChunk = await fetchRange(url, mkv.tracksPos, trackEnd, controller.signal, options.headers);
         if (tracksChunk && tracksChunk.bytes.length > 0) {
           const parsedTracks = parseMkvTracksElement(tracksChunk.bytes);

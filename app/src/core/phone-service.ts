@@ -10,6 +10,7 @@ import type {
 } from './phone-add';
 import { normalisePhoneItem, phoneBackupUrl } from './phone-add';
 import { collectProxyHosts } from '../modules/registry';
+import { fetchViaEdgeCascade, isEdgeGatewayCandidate } from './edge-gateway';
 import { t } from '../core/i18n';
 
 export { phoneBackupUrl };
@@ -628,6 +629,14 @@ export async function fetchProxiedText(
   signal?: AbortSignal,
 ): Promise<string> {
   if (signal?.aborted) throw new FetchError('aborted', t('common.cancelled'));
+  if (isEdgeGatewayCandidate(url)) {
+    try {
+      return await fetchViaEdgeCascade(url, { headers, post, withCookies, signal });
+    } catch (edgeErr) {
+      if (signal?.aborted || !phoneServiceSupported()) throw edgeErr;
+      // Fall back to the local device proxy when all 4 edge tiers fail.
+    }
+  }
   if (typeof host().AndroidHost?.serviceRequest === 'function') {
     const reply = await request('fetch', {
       url,

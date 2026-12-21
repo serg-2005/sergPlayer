@@ -147,7 +147,7 @@ export function HistoryScreen(): JSX.Element {
                 aria-label={t('portal.catalogFontSmaller')}
                 title={t('portal.catalogFontSmaller')}
               >
-                A−
+                A-
               </button>
               <span class="detail-font-value">{fontScale}%</span>
               <button

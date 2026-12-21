@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Search, SearchX, Smartphone, X } from 'lucide-preact';
+import { Mic, Search, SearchX, Smartphone, X } from 'lucide-preact';
 import type { SearchHit } from '../../data/search-service';
 import { mergeSearchHits, searchLocal, searchProviders } from '../../data/search-service';
 import { openDialog, toast } from '../../store/ui';
@@ -35,6 +35,8 @@ export function SearchScreen({ initialQuery }: { initialQuery?: string } = {}): 
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const voiceRecRef = useRef<{ stop?: () => void } | null>(null);
   const [providerLoading, setProviderLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const requestRef = useRef(0);
@@ -161,7 +163,7 @@ export function SearchScreen({ initialQuery }: { initialQuery?: string } = {}): 
                 aria-label={t('portal.catalogFontSmaller')}
                 title={t('portal.catalogFontSmaller')}
               >
-                A−
+                A-
               </button>
               <span class="detail-font-value">{fontScale}%</span>
               <button
@@ -178,6 +180,73 @@ export function SearchScreen({ initialQuery }: { initialQuery?: string } = {}): 
             </div>
             <button class="btn" data-focusable onClick={openPhoneSearchDialog} aria-label={t('phone.searchTitle')} title={t('phone.searchTitle')}>
               <Smartphone size={19} /> {t('phone.searchTitle')}
+            </button>
+            <button
+              class={`btn ${listening ? 'primary' : ''}`}
+              data-focusable
+              onClick={() => {
+                if (listening && voiceRecRef.current?.stop) {
+                  voiceRecRef.current.stop();
+                  setListening(false);
+                  return;
+                }
+                const w = window as unknown as {
+                  SpeechRecognition?: new () => {
+                    lang: string;
+                    interimResults: boolean;
+                    maxAlternatives: number;
+                    onresult: ((e: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
+                    onerror: (() => void) | null;
+                    onend: (() => void) | null;
+                    start: () => void;
+                    stop: () => void;
+                  };
+                  webkitSpeechRecognition?: new () => {
+                    lang: string;
+                    interimResults: boolean;
+                    maxAlternatives: number;
+                    onresult: ((e: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
+                    onerror: (() => void) | null;
+                    onend: (() => void) | null;
+                    start: () => void;
+                    stop: () => void;
+                  };
+                };
+                const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+                if (!Ctor) {
+                  toast(t('search.voiceUnavailable'), 'info', 2600);
+                  return;
+                }
+                try {
+                  const rec = new Ctor();
+                  rec.lang = lang.value === 'ru' ? 'ru-RU' : 'en-US';
+                  rec.interimResults = false;
+                  rec.maxAlternatives = 1;
+                  voiceRecRef.current = rec;
+                  setListening(true);
+                  toast(t('search.voiceListening'), 'info', 2200);
+                  rec.onresult = (ev) => {
+                    const text = ev.results?.[0]?.[0]?.transcript?.trim() || '';
+                    setListening(false);
+                    if (text) run(text);
+                  };
+                  rec.onerror = () => {
+                    setListening(false);
+                    toast(t('search.voiceFailed'), 'error', 2200);
+                  };
+                  rec.onend = () => {
+                    setListening(false);
+                  };
+                  rec.start();
+                } catch {
+                  setListening(false);
+                  toast(t('search.voiceUnavailable'), 'info', 2600);
+                }
+              }}
+              aria-label={t('search.voice')}
+              title={t('search.voice')}
+            >
+              <Mic size={19} /> {listening ? t('search.voiceListening') : t('search.voice')}
             </button>
             <button class="btn primary" data-focusable data-autofocus onClick={ask}>
               <Search size={20} /> {t('search.placeholder')}

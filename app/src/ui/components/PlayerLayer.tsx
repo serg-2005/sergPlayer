@@ -26,7 +26,7 @@ import { platformInfo } from '../../core/platform';
 import { t } from '../../core/i18n';
 import { focusElement, focusFirst, focusedElement, setActiveScope } from '../../core/focus';
 import { pushKeyHandler, pushKeyUpHandler } from '../../core/input';
-import { settings } from '../../core/settings';
+import { settings, updateSettings, DEFAULT_SETTINGS, type SubtitleColor } from '../../core/settings';
 import { channelEpgId, ensureEpg, epgProgrammeIndex, epgRuntimes, runtimes } from '../../store/data';
 import { getSource } from '../../store/sources';
 import { hasDialog, openDialog } from '../../store/ui';
@@ -41,10 +41,14 @@ export function PlayerLayer(): JSX.Element {
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const bottomControlsRef = useRef<HTMLDivElement | null>(null);
   const resumeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const subSettingsRef = useRef<HTMLDivElement | null>(null);
+  const subSettingsOpenRef = useRef(false);
   const buttonsModeRef = useRef(false);
   const revealedForRef = useRef<string>('');
   const openedAtRef = useRef(Date.now());
   const [buttonsMode, setButtonsMode] = useState(false);
+  const [subSettingsOpen, setSubSettingsOpen] = useState(false);
+  subSettingsOpenRef.current = subSettingsOpen;
   const [clock, setClock] = useState(Date.now());
   const prevStatusRef = useRef(snapshot.status);
   const prevRateRef = useRef(snapshot.playbackRate || 1);
@@ -145,7 +149,7 @@ export function PlayerLayer(): JSX.Element {
     const key = snapshot.item?.id || '';
     if (!now || !key || revealedForRef.current === key) return;
     revealedForRef.current = key;
-    if (Date.now() - openedAtRef.current < EPG_REVEAL_WINDOW && !hasDialog() && !snapshot.error) {
+    if (Date.now() - openedAtRef.current < EPG_REVEAL_WINDOW && !hasDialog() && !subSettingsOpenRef.current && !snapshot.error) {
       playerController.showControls();
     }
   }, [now?.title, now?.start, snapshot.item?.id]);
@@ -241,7 +245,7 @@ export function PlayerLayer(): JSX.Element {
 
   useEffect(() => {
     const remove = pushKeyHandler((command) => {
-      if (hasDialog()) return false;
+      if (hasDialog() || subSettingsOpenRef.current) return false;
       const state = player.value;
 
       if (state.resumeOffer) {
@@ -322,6 +326,14 @@ export function PlayerLayer(): JSX.Element {
       }
 
       playerController.showControls();
+      if (/^digit[1-9]$/.test(command)) {
+        if (!isLiveChannel && (player.value.duration || 0) > 0) {
+          const digit = Number(command.slice(5));
+          playerController.seekToRatio(digit * 0.1);
+          triggerActionPulse('rate', `${digit * 10}%`);
+        }
+        return true;
+      }
       switch (command) {
         case 'up':
           if (state.channelList) playerController.moveChannelSelection(-1);
@@ -396,7 +408,7 @@ export function PlayerLayer(): JSX.Element {
     // Holding a seek button only moves the slider; the actual jump happens
     // once, when the button is released (prevents a storm of range requests).
     const removeUp = pushKeyUpHandler((command) => {
-      if (hasDialog() || player.value.resumeOffer) return false;
+      if (hasDialog() || subSettingsOpenRef.current || player.value.resumeOffer) return false;
       if (command === 'left' || command === 'right' || command === 'rew' || command === 'ff') {
         playerController.flushSeek();
         return true;
@@ -418,12 +430,12 @@ export function PlayerLayer(): JSX.Element {
       snapshot.info ||
       snapshot.resumeOffer ||
       snapshot.status === 'error' ||
-      hasDialog()
+      hasDialog() || subSettingsOpenRef.current
     ) {
       return;
     }
     const raf = requestAnimationFrame(() => {
-      if (player.value.resumeOffer || player.value.status === 'error' || hasDialog() || !buttonsModeRef.current) return;
+      if (player.value.resumeOffer || player.value.status === 'error' || hasDialog() || subSettingsOpenRef.current || !buttonsModeRef.current) return;
       const active = document.activeElement as HTMLElement | null;
       if (!active || !active.closest('.player-controls')) {
         const playBtn = bottomControlsRef.current?.querySelector<HTMLElement>('.pbutton.big');
@@ -474,12 +486,55 @@ export function PlayerLayer(): JSX.Element {
     });
   };
 
+  useEffect(() => {
+    if (!subSettingsOpen) return;
+    patchPlayer({ controls: false });
+    const raf = requestAnimationFrame(() => {
+      const first = getItems()[0];
+      if (first) focusElement(first);
+    });
+    const getItems = (): HTMLElement[] =>
+      subSettingsRef.current
+        ? Array.from(subSettingsRef.current.querySelectorAll<HTMLElement>('[data-focusable]:not([disabled])'))
+        : [];
+    const removeKey = pushKeyHandler((action) => {
+      if (!subSettingsOpenRef.current) return false;
+      if (action === 'back') {
+        setSubSettingsOpen(false);
+        return true;
+      }
+      if (action === 'ok') {
+        const cur = focusedElement();
+        if (cur && subSettingsRef.current?.contains(cur)) {
+          cur.click();
+          return true;
+        }
+        return true;
+      }
+      if (action === 'left' || action === 'right' || action === 'up' || action === 'down') {
+        const items = getItems();
+        if (!items.length) return true;
+        const cur = focusedElement();
+        const idx = cur ? items.indexOf(cur) : -1;
+        if (idx < 0) {
+          focusElement(items[0]);
+          return true;
+        }
+        const delta = action === 'left' || action === 'up' ? -1 : 1;
+        const next = (idx + delta + items.length) % items.length;
+        focusElement(items[next]);
+        return true;
+      }
+      return true;
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      removeKey();
+    };
+  }, [subSettingsOpen]);
+
   const openSubtitles = (): void => {
     const tracks = player.value.subtitleTracks;
-    if (!tracks.length) {
-      openDialog({ kind: 'info', title: t('player.subtitles'), text: t('player.noTracks') });
-      return;
-    }
     openDialog({
       kind: 'select',
       title: t('player.subtitles'),
@@ -490,9 +545,16 @@ export function PlayerLayer(): JSX.Element {
           label: formatTrackOptionLabel(track.name, track.lang),
           ...(track.detail ? { description: track.detail } : {}),
         })),
+        { value: '__sub_settings__', label: `⚙ ${t('player.subSettings')}` },
       ],
       value: String(player.value.subtitleIndex),
-      onSelect: (value) => playerController.setSubtitle(Number(value)),
+      onSelect: (value) => {
+        if (value === '__sub_settings__') {
+          setSubSettingsOpen(true);
+          return;
+        }
+        playerController.setSubtitle(Number(value));
+      },
     });
   };
 
@@ -964,9 +1026,208 @@ export function PlayerLayer(): JSX.Element {
         </div>
       </div>
 
-      {snapshot.subtitleText ? (
-        <div class={`player-subtitles ${snapshot.controls ? 'with-controls' : ''}`} aria-live="polite">
-          <span>{snapshot.subtitleText}</span>
+      {(snapshot.subtitleText || subSettingsOpen) ? (
+        <div
+          class={`player-subtitles ${snapshot.controls && !subSettingsOpen ? 'with-controls' : ''}`}
+          style={{
+            bottom: snapshot.controls && !subSettingsOpen
+              ? `calc(${settings.value.subtitleBottomPct}vh + 6.4rem)`
+              : `${settings.value.subtitleBottomPct}vh`,
+          }}
+          aria-live="polite"
+        >
+          <span
+            style={{
+              fontSize: `${(1.65 * settings.value.subtitleFontScale) / 100}rem`,
+              lineHeight: settings.value.subtitleLineHeight / 100,
+              background: `rgba(0, 0, 0, ${settings.value.subtitleBgOpacity / 100})`,
+              color:
+                settings.value.subtitleColor === 'yellow'
+                  ? '#fde047'
+                  : settings.value.subtitleColor === 'cyan'
+                    ? '#67e8f9'
+                    : settings.value.subtitleColor === 'green'
+                      ? '#86efac'
+                      : '#ffffff',
+            }}
+          >
+            {snapshot.subtitleText || t('player.subPreview')}
+          </span>
+        </div>
+      ) : null}
+
+      {subSettingsOpen ? (
+        <div class="sub-settings-backdrop" onClick={() => setSubSettingsOpen(false)}>
+          <div
+            class="sub-settings-panel"
+            ref={subSettingsRef}
+            data-nav-scope="modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="sub-settings-title">{t('player.subSettings')}</div>
+            <div class="sub-settings-row">
+              <span class="sub-settings-label">{t('player.subFontSize')}</span>
+              <div class="sub-settings-controls">
+                <button
+                  type="button"
+                  class="detail-font-btn"
+                  data-focusable
+                  onClick={() => updateSettings({ subtitleFontScale: Math.max(60, settings.value.subtitleFontScale - 10) })}
+                >
+                  A-
+                </button>
+                <span class="sub-settings-value">{settings.value.subtitleFontScale}%</span>
+                <button
+                  type="button"
+                  class="detail-font-btn"
+                  data-focusable
+                  onClick={() => updateSettings({ subtitleFontScale: Math.min(200, settings.value.subtitleFontScale + 10) })}
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+            <div class="sub-settings-row">
+              <span class="sub-settings-label">{t('player.subLineHeight')}</span>
+              <div class="sub-settings-controls">
+                <button
+                  type="button"
+                  class="detail-font-btn"
+                  data-focusable
+                  onClick={() => updateSettings({ subtitleLineHeight: Math.max(100, settings.value.subtitleLineHeight - 10) })}
+                >
+                  -
+                </button>
+                <span class="sub-settings-value">{settings.value.subtitleLineHeight}%</span>
+                <button
+                  type="button"
+                  class="detail-font-btn"
+                  data-focusable
+                  onClick={() => updateSettings({ subtitleLineHeight: Math.min(220, settings.value.subtitleLineHeight + 10) })}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+            <div class="sub-settings-row">
+              <span class="sub-settings-label">{t('player.subPosition')}</span>
+              <div class="sub-settings-controls">
+                <button
+                  type="button"
+                  class="detail-font-btn"
+                  data-focusable
+                  onClick={() => updateSettings({ subtitleBottomPct: Math.max(2, settings.value.subtitleBottomPct - 2) })}
+                >
+                  -
+                </button>
+                <span class="sub-settings-value">{settings.value.subtitleBottomPct}%</span>
+                <button
+                  type="button"
+                  class="detail-font-btn"
+                  data-focusable
+                  onClick={() => updateSettings({ subtitleBottomPct: Math.min(40, settings.value.subtitleBottomPct + 2) })}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+            <div class="sub-settings-row">
+              <span class="sub-settings-label">{t('player.subDelay')}</span>
+              <div class="sub-settings-controls">
+                <button
+                  type="button"
+                  class="detail-font-btn"
+                  data-focusable
+                  onClick={() => {
+                    updateSettings({ subtitleDelaySec: Math.max(-30, Math.round((settings.value.subtitleDelaySec - 0.5) * 2) / 2) });
+                    playerController.refreshSubtitleSync();
+                  }}
+                >
+                  -
+                </button>
+                <span class="sub-settings-value">
+                  {settings.value.subtitleDelaySec > 0 ? `+${settings.value.subtitleDelaySec}` : settings.value.subtitleDelaySec} {t('player.subSec')}
+                </span>
+                <button
+                  type="button"
+                  class="detail-font-btn"
+                  data-focusable
+                  onClick={() => {
+                    updateSettings({ subtitleDelaySec: Math.min(30, Math.round((settings.value.subtitleDelaySec + 0.5) * 2) / 2) });
+                    playerController.refreshSubtitleSync();
+                  }}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+            <div class="sub-settings-row">
+              <span class="sub-settings-label">{t('player.subBgOpacity')}</span>
+              <div class="sub-settings-controls">
+                <button
+                  type="button"
+                  class="detail-font-btn"
+                  data-focusable
+                  onClick={() => updateSettings({ subtitleBgOpacity: Math.max(0, settings.value.subtitleBgOpacity - 10) })}
+                >
+                  -
+                </button>
+                <span class="sub-settings-value">{settings.value.subtitleBgOpacity}%</span>
+                <button
+                  type="button"
+                  class="detail-font-btn"
+                  data-focusable
+                  onClick={() => updateSettings({ subtitleBgOpacity: Math.min(90, settings.value.subtitleBgOpacity + 10) })}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+            <div class="sub-settings-row">
+              <span class="sub-settings-label">{t('player.subColor')}</span>
+              <div class="sub-settings-colors">
+                {([
+                  ['white', 'player.subColorWhite'],
+                  ['yellow', 'player.subColorYellow'],
+                  ['cyan', 'player.subColorCyan'],
+                  ['green', 'player.subColorGreen'],
+                ] as Array<[SubtitleColor, string]>).map(([color, labelKey]) => (
+                  <button
+                    key={color}
+                    type="button"
+                    class={`detail-font-btn toolbar-action-btn ${settings.value.subtitleColor === color ? 'active' : ''}`}
+                    data-focusable
+                    onClick={() => updateSettings({ subtitleColor: color })}
+                  >
+                    {t(labelKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div class="sub-settings-footer">
+              <button
+                type="button"
+                class="btn"
+                data-focusable
+                onClick={() => {
+                  updateSettings({
+                    subtitleFontScale: DEFAULT_SETTINGS.subtitleFontScale,
+                    subtitleBottomPct: DEFAULT_SETTINGS.subtitleBottomPct,
+                    subtitleDelaySec: DEFAULT_SETTINGS.subtitleDelaySec,
+                    subtitleBgOpacity: DEFAULT_SETTINGS.subtitleBgOpacity,
+                    subtitleColor: DEFAULT_SETTINGS.subtitleColor,
+                    subtitleLineHeight: DEFAULT_SETTINGS.subtitleLineHeight,
+                  });
+                  playerController.refreshSubtitleSync();
+                }}
+              >
+                <RotateCcw size={16} /> {t('player.subReset')}
+              </button>
+              <button type="button" class="btn primary" data-focusable onClick={() => setSubSettingsOpen(false)}>
+                {t('common.close')}
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
 

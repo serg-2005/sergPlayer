@@ -163,7 +163,7 @@ export function SourcesScreen(): JSX.Element {
                 aria-label={t('portal.catalogFontSmaller')}
                 title={t('portal.catalogFontSmaller')}
               >
-                A−
+                A-
               </button>
               <span class="detail-font-value">{fontScale}%</span>
               <button
@@ -190,7 +190,7 @@ export function SourcesScreen(): JSX.Element {
                   aria-label={t('portal.tileSmaller')}
                   title={t('portal.tileSmaller')}
                 >
-                  A−
+                  -
                 </button>
                 <span class="detail-font-value">{tileScale}%</span>
                 <button
@@ -202,7 +202,7 @@ export function SourcesScreen(): JSX.Element {
                   aria-label={t('portal.tileLarger')}
                   title={t('portal.tileLarger')}
                 >
-                  A+
+                  +
                 </button>
               </div>
             ) : null}

@@ -9,6 +9,7 @@ import { slugifyPersonName } from '../../core/person-slug';
 import { navigate } from '../../core/router';
 import { MODULE_ITEMS_SOURCE } from '../../core/module-pages';
 import { formatClock, maskUrl } from '../../core/utils';
+import { tryImageEdgeFallback } from '../../core/edge-gateway';
 import { settings } from '../../core/settings';
 import { findParser, findPersonParser, parserForUrl } from '../../modules/registry';
 import { resolveCachedPoster } from '../../data/poster-cache';
@@ -102,6 +103,7 @@ function ActorCard({ actor }: { actor: ActorCredit }): JSX.Element {
       <span class="desc-actor-photo-wrap">
         {photo ? (
           <img
+            key={photo}
             class="desc-actor-photo"
             src={photo}
             alt=""
@@ -114,7 +116,12 @@ function ActorCard({ actor }: { actor: ActorCredit }): JSX.Element {
                 setPhotoIdx((i) => i + 1);
               }
             }}
-            onError={() => setPhotoIdx((i) => i + 1)}
+            onError={(event) => {
+              const img = event.currentTarget as HTMLImageElement;
+              if (!tryImageEdgeFallback(img, photo)) {
+                setPhotoIdx((i) => i + 1);
+              }
+            }}
           />
         ) : (
           <span class="desc-actor-avatar">{actorInitials(actor.name)}</span>
@@ -317,7 +324,16 @@ export const DescriptionPanel = memo(function DescriptionPanel({
           <>
             {logo && item.kind !== 'live' ? (
               <div class="desc-hero-poster-wrap">
-                <img class="desc-hero-poster" src={logo} alt="" loading="lazy" />
+                <img
+                  key={logo}
+                  class="desc-hero-poster"
+                  src={logo}
+                  alt=""
+                  loading="lazy"
+                  onError={(event) => {
+                    tryImageEdgeFallback(event.currentTarget as HTMLImageElement, logo);
+                  }}
+                />
               </div>
             ) : null}
             {(item.rating || item.ratingImdb || (!releaseInfo && quality) || item.badge || item.year) ? (
@@ -371,7 +387,16 @@ export const DescriptionPanel = memo(function DescriptionPanel({
           // leave display:none on the reused <img>, hiding every later poster
           // (even after returning to cards that rendered fine).
           <div class="portal-detail-poster-box">
-            <img class="portal-detail-poster" src={logo} alt="" loading="lazy" />
+            <img
+              key={logo}
+              class="portal-detail-poster"
+              src={logo}
+              alt=""
+              loading="lazy"
+              onError={(event) => {
+                tryImageEdgeFallback(event.currentTarget as HTMLImageElement, logo);
+              }}
+            />
             {item.rating ? <span class="tile-badge">{item.rating}</span> : null}
             {quality ? <span class="tile-mark">{quality}</span> : null}
           </div>

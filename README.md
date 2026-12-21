@@ -45,6 +45,20 @@
    ```  
 3. Сохраните — `sergPlayer` появится в списке и будет получать новые версии автоматически из [Releases](https://github.com/serg-2005/sergPlayer/releases/).
 
+### Настройка субтитров
+
+Во время воспроизведения откройте меню субтитров (кнопка **«Субтитры»** на панели плеера или **жёлтая кнопка** пульта) и выберите **«Настройки субтитров»**. Доступные параметры (сохраняются автоматически и применяются в реальном времени):
+
+- **Размер шрифта** (`A-` / `A+`): `60% – 200%` (шаг `10%`, по умолчанию `100%`).
+- **Междустрочный интервал** (`-` / `+`): `100% – 220%` (шаг `10%`, по умолчанию `130%`).
+- **Положение (снизу)** (`-` / `+`): `2% – 40%` (шаг `2%`, по умолчанию `6%`).
+- **Задержка** (`-` / `+`): `-30.0 с – +30.0 с` (шаг `0.5 с`, по умолчанию `0 с`) — работает для MKV- и внешних субтитров, в том числе на паузе.
+- **Фон подложки** (`-` / `+`): `0% – 90%` (шаг `10%`, по умолчанию `60%`).
+- **Цвет текста**: белый, жёлтый, голубой, зелёный.
+- **Сбросить по умолчанию**: возвращает все параметры к исходным значениям.
+
+Если в момент настройки нет активной реплики, на экране отображается предпросмотр «Пример субтитров».
+
 ---
 
 ## English
@@ -81,4 +95,18 @@ If **Homebrew Channel** is installed on your TV, add the app repository:
    https://goo.su/ONR0guz
    ```  
 3. Save — `sergPlayer` will appear in the catalog and receive new releases automatically from [Releases](https://github.com/serg-2005/sergPlayer/releases/).
+
+### Subtitle settings
+
+During playback, open the subtitles menu (the **Subtitles** button on the player bar or the **Yellow** remote button) and select **Subtitle settings**. Available options (saved automatically and applied in real time):
+
+- **Font size** (`A-` / `A+`): `60% – 200%` (step `10%`, default `100%`).
+- **Line spacing** (`-` / `+`): `100% – 220%` (step `10%`, default `130%`).
+- **Position (from bottom)** (`-` / `+`): `2% – 40%` (step `2%`, default `6%`).
+- **Delay** (`-` / `+`): `-30.0 s – +30.0 s` (step `0.5 s`, default `0 s`) — works for MKV and external subtitles, including while paused.
+- **Background opacity** (`-` / `+`): `0% – 90%` (step `10%`, default `60%`).
+- **Text color**: white, yellow, cyan, green.
+- **Reset to defaults**: restores all options to their default values.
+
+If no subtitle line is active while adjusting, a "Subtitle preview" line is displayed on screen.
 

@@ -14,6 +14,7 @@ export type Language = 'ru' | 'en';
 export type StartScreen = 'playlist' | 'tv' | 'sources';
 export type PlayerEngine = 'auto' | 'native' | 'hlsjs' | 'mse';
 export type Accent = 'blue' | 'violet' | 'green' | 'amber';
+export type SubtitleColor = 'white' | 'yellow' | 'cyan' | 'green';
 
 export interface Settings {
   settingsVersion: 3;
@@ -62,6 +63,18 @@ export interface Settings {
   debugLog: boolean;
   /** Writes memory/load samples to the TV service directory (Settings toggle). */
   diagLog: boolean;
+  /** Subtitle font scale in percent (60…200). */
+  subtitleFontScale: number;
+  /** Subtitle vertical offset from bottom in percent of viewport height (2…40). */
+  subtitleBottomPct: number;
+  /** Subtitle delay/sync offset in seconds (-30…+30). */
+  subtitleDelaySec: number;
+  /** Subtitle background opacity in percent (0…90). */
+  subtitleBgOpacity: number;
+  /** Subtitle text colour. */
+  subtitleColor: SubtitleColor;
+  /** Subtitle line-height in percent (100…220). */
+  subtitleLineHeight: number;
 }
 
 /**
@@ -105,6 +118,12 @@ export const DEFAULT_SETTINGS: Settings = {
   includeVod: true,
   debugLog: false,
   diagLog: false,
+  subtitleFontScale: 100,
+  subtitleBottomPct: 6,
+  subtitleDelaySec: 0,
+  subtitleBgOpacity: 60,
+  subtitleColor: 'white',
+  subtitleLineHeight: 130,
 };
 
 const SETTINGS_KEY = 'asp4.settings.v1';
@@ -128,6 +147,14 @@ function sanitise(input: Partial<Settings> | null | undefined): Settings {
   value.includeVod = value.includeVod !== false;
   value.debugLog = value.debugLog === true;
   value.diagLog = value.diagLog === true;
+  value.subtitleFontScale = Math.min(200, Math.max(60, Math.round((Number(value.subtitleFontScale) || 100) / 10) * 10));
+  value.subtitleBottomPct = Math.min(40, Math.max(2, Math.round((Number(value.subtitleBottomPct) ?? 6) / 2) * 2));
+  value.subtitleDelaySec = Math.min(30, Math.max(-30, Math.round((Number(value.subtitleDelaySec) || 0) * 2) / 2));
+  value.subtitleBgOpacity = Math.min(90, Math.max(0, Math.round((Number(value.subtitleBgOpacity) ?? 60) / 10) * 10));
+  if (!['white', 'yellow', 'cyan', 'green'].includes(value.subtitleColor)) {
+    value.subtitleColor = DEFAULT_SETTINGS.subtitleColor;
+  }
+  value.subtitleLineHeight = Math.min(220, Math.max(100, Math.round((Number(value.subtitleLineHeight) || 130) / 10) * 10));
   value.descriptionFontScale = Math.min(
     175,
     Math.max(75, Math.round((Number(value.descriptionFontScale) || 100) / 5) * 5),

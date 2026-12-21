@@ -2014,7 +2014,12 @@ export function PortalScreen({
                   {view === 'list' ? <LayoutGrid size={19} /> : <List size={19} />}
                 </button>
               ) : null}
-              <button class="btn icon-only" data-focusable onClick={() => load(true)} aria-label={t('common.refresh')}>
+              <button
+                class={`btn icon-only ${loading ? 'is-spinning' : ''}`}
+                data-focusable
+                onClick={() => load(true)}
+                aria-label={t('common.refresh')}
+              >
                 <RefreshCw size={19} />
               </button>
             </>
@@ -2134,7 +2139,7 @@ export function PortalScreen({
                   aria-label={t('portal.catalogFontSmaller')}
                   title={t('portal.catalogFontSmaller')}
                 >
-                  A−
+                  A-
                 </button>
                 <span class="detail-font-value">{fontScale}%</span>
                 <button
@@ -2177,7 +2182,7 @@ export function PortalScreen({
                     aria-label={t('portal.tileSmaller')}
                     title={t('portal.tileSmaller')}
                   >
-                    A−
+                    -
                   </button>
                   <span class="detail-font-value">{tileScale}%</span>
                   <button
@@ -2189,7 +2194,7 @@ export function PortalScreen({
                     aria-label={t('portal.tileLarger')}
                     title={t('portal.tileLarger')}
                   >
-                    A+
+                    +
                   </button>
                 </div>
               ) : null}
@@ -2206,7 +2211,7 @@ export function PortalScreen({
                       aria-label={t('portal.fontSmaller')}
                       title={t('portal.fontSmaller')}
                     >
-                      A−
+                      A-
                     </button>
                     <span class="detail-font-value">{descScale}%</span>
                     <button
@@ -2232,7 +2237,7 @@ export function PortalScreen({
                       aria-label={t('portal.posterSmaller')}
                       title={t('portal.posterSmaller')}
                     >
-                      −
+                      -
                     </button>
                     <span class="detail-font-value">{descPosterScale}%</span>
                     <button
@@ -2261,7 +2266,7 @@ export function PortalScreen({
                     aria-label={t('portal.epgFontSmaller')}
                     title={t('portal.epgFontSmaller')}
                   >
-                    A−
+                    A-
                   </button>
                   <span class="detail-font-value">{epgScale}%</span>
                   <button
@@ -2281,7 +2286,7 @@ export function PortalScreen({
                 <div class="toolbar-extra-group toolbar-extra-right">
                   <button
                     type="button"
-                    class="detail-font-btn toolbar-refresh-btn"
+                    class={`detail-font-btn toolbar-refresh-btn ${loading ? 'is-spinning' : ''}`}
                     data-focusable
                     onClick={() => load(true)}
                     aria-label={t('common.refresh')}

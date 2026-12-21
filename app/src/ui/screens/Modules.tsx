@@ -185,6 +185,11 @@ export function ModulesScreen(): JSX.Element {
   };
 
   const openSettingEditor = (section: SettingsSectionDef, def: ModuleSettingDef): void => {
+    if (def.readonly) return;
+    if (def.type === 'action') {
+      void Promise.resolve(def.onAction?.()).finally(() => setSettingsTick((tick) => tick + 1));
+      return;
+    }
     const title = localized(def.label, def.key);
     const current = moduleSettingValue(section.moduleId, def);
     if (def.type === 'auth') {
@@ -243,6 +248,7 @@ export function ModulesScreen(): JSX.Element {
   };
 
   const settingValueLabel = (section: SettingsSectionDef, def: ModuleSettingDef): string => {
+    if (def.type === 'action') return '';
     if (def.type === 'auth') {
       // The auth row reports the module's own status ("Авторизован").
       const status = section.settings.find((entry) => entry.key === 'status');

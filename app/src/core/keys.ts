@@ -20,7 +20,16 @@ export type NavCommand =
   | 'red'
   | 'green'
   | 'yellow'
-  | 'blue';
+  | 'blue'
+  | 'digit1'
+  | 'digit2'
+  | 'digit3'
+  | 'digit4'
+  | 'digit5'
+  | 'digit6'
+  | 'digit7'
+  | 'digit8'
+  | 'digit9';
 
 /**
  * Maps browser and webOS/Tizen remote key codes to semantic commands.
@@ -78,6 +87,15 @@ export function eventToCommand(event: KeyboardEvent): NavCommand | null {
       return 'menu';
     default:
       break;
+  }
+  if (code >= 49 && code <= 57) {
+    return `digit${code - 48}` as NavCommand;
+  }
+  if (code >= 97 && code <= 105) {
+    return `digit${code - 96}` as NavCommand;
+  }
+  if (event.key >= '1' && event.key <= '9') {
+    return `digit${event.key}` as NavCommand;
   }
   switch (event.key) {
     case 'ArrowLeft':

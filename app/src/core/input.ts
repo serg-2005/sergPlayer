@@ -129,6 +129,7 @@ function onKeyDown(event: KeyboardEvent): void {
   if (!command) return;
   if (isTextInput(event.target) && (
     command === 'left' || command === 'right' || command === 'ok' ||
+    command.startsWith('digit') ||
     (command === 'back' && (event.key === 'Backspace' || event.keyCode === 8))
   )) {
     // Keep text editing and the platform keyboard's Done/Enter in the field;
