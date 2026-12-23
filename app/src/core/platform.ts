@@ -4,6 +4,7 @@ export interface WebOSDeviceInfo {
   modelName?: string;
   version?: string;
   sdkVersion?: string;
+  firmwareVersion?: string;
   uhd?: boolean;
   hdr10?: boolean;
   dolbyVision?: boolean;
@@ -82,6 +83,7 @@ export function fetchWebOSDeviceInfo(): Promise<WebOSDeviceInfo | null> {
         modelName: typeof res.modelName === 'string' ? res.modelName : undefined,
         version: typeof res.sdkVersion === 'string' ? res.sdkVersion : typeof res.firmwareVersion === 'string' ? res.firmwareVersion : undefined,
         sdkVersion: typeof res.sdkVersion === 'string' ? res.sdkVersion : undefined,
+        firmwareVersion: typeof res.firmwareVersion === 'string' ? res.firmwareVersion : undefined,
         uhd: res.UHD === 'true' || res.UHD === true,
       };
     };
@@ -125,6 +127,19 @@ interface AndroidHostLike {
   exitApp?: () => void;
 }
 
+function formatWebOSVersion(dev: WebOSDeviceInfo | null, uaVersion: string): string {
+  const sdk = dev?.sdkVersion || dev?.version || uaVersion || '';
+  const fw = dev?.firmwareVersion || '';
+  if (!sdk) return fw ? `FW ${fw}` : '';
+  const m = sdk.match(/^(\d+)\.(\d+)/);
+  const major = m ? Number(m[1]) : 0;
+  // LG maps internal SDK 7->22, 8->23, 9->24, 10->25, 11->26...
+  const marketing = major >= 7 && major <= 20 ? String(major + 15) : '';
+  const details = [sdk ? `SDK ${sdk}` : '', fw ? `FW ${fw}` : ''].filter(Boolean).join(', ');
+  if (marketing) return `${marketing} (${details})`;
+  return fw ? `${sdk} (FW ${fw})` : sdk;
+}
+
 export function platformInfo(): PlatformInfo {
   const ua = navigator.userAgent;
   const webosMatch = ua.match(/webOS\/([\d.]+)/i) || ua.match(/web0s/i);
@@ -138,7 +153,7 @@ export function platformInfo(): PlatformInfo {
     isWebOS: /web0s|webos/i.test(ua) || !!win.webOS,
     isTizen: /tizen/i.test(ua),
     isAndroid: /android/i.test(ua) || !!win.AndroidHost,
-    webOSVersion: dev?.sdkVersion || dev?.version || (webosMatch ? (webosMatch[1] ?? '') : ''),
+    webOSVersion: formatWebOSVersion(dev, webosMatch ? (webosMatch[1] ?? '') : ''),
     modelName: dev?.modelName || undefined,
     capabilities: capabilities.length ? capabilities : undefined,
     screen: `${window.innerWidth}×${window.innerHeight}`,

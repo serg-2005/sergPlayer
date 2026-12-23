@@ -222,6 +222,7 @@ export type Route =
   | { name: 'history' }
   | { name: 'settings' }
   | { name: 'diagnostics' }
+  | { name: 'dlna' }
   | { name: 'modules'; moduleId?: string };
 
 /** Release/file-list page an item was played from (a file inside a torrent

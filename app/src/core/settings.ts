@@ -67,6 +67,8 @@ export interface Settings {
   autoReportErrors: boolean;
   /** Automatically check for app updates on startup and open the update dialog. */
   checkUpdatesOnStart: boolean;
+  /** Optional UDP-to-HTTP proxy base URL (udpxy), e.g. http://192.168.1.1:4022. */
+  udpxyUrl: string;
   /** Subtitle font scale in percent (60…200). */
   subtitleFontScale: number;
   /** Subtitle vertical offset from bottom in percent of viewport height (2…40). */
@@ -124,6 +126,7 @@ export const DEFAULT_SETTINGS: Settings = {
   diagLog: false,
   autoReportErrors: false,
   checkUpdatesOnStart: true,
+  udpxyUrl: '',
   subtitleFontScale: 100,
   subtitleBottomPct: 6,
   subtitleDelaySec: 0,
@@ -198,6 +201,7 @@ function sanitise(input: Partial<Settings> | null | undefined): Settings {
   value.timeoutSec = Math.max(5, Math.min(120, Number(value.timeoutSec) || DEFAULT_SETTINGS.timeoutSec));
   value.refreshHours = Math.max(1, Math.min(168, Number(value.refreshHours) || DEFAULT_SETTINGS.refreshHours));
   value.epgUrl = String(value.epgUrl || '').trim().slice(0, 2000);
+  value.udpxyUrl = String(value.udpxyUrl || '').trim().replace(/\/+$/, '').slice(0, 200);
   // Pre-4.0 / removed identity fields: drop stale legacy keys so old
   // persisted settings never keep them around.
   const raw = value as Partial<Settings> & Record<string, unknown>;

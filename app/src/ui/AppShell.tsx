@@ -30,6 +30,7 @@ import { HistoryScreen } from './screens/History';
 import { SettingsScreen } from './screens/Settings';
 import { DiagnosticsScreen } from './screens/Diagnostics';
 import { ModulesScreen } from './screens/Modules';
+import { DlnaScreen } from './screens/Dlna';
 
 interface NavItem {
   id: 'home' | 'sources' | 'search' | 'history' | 'settings' | 'modules';
@@ -46,6 +47,7 @@ function activeId(route: Route): NavItem['id'] {
     case 'sources':
     case 'source':
     case 'portal':
+    case 'dlna':
       return 'sources';
     case 'search':
       return 'search';
@@ -97,6 +99,8 @@ function ScreenForRoute({ route }: { route: Route }): JSX.Element {
       return <SettingsScreen />;
     case 'diagnostics':
       return <DiagnosticsScreen />;
+    case 'dlna':
+      return <DlnaScreen />;
     case 'modules':
       return <ModulesScreen moduleId={route.moduleId} />;
     default:

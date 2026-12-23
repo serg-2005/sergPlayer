@@ -18,6 +18,7 @@ var zlib = require('zlib');
 var dns = require('dns');
 var net = require('net');
 var tls = require('tls');
+var dgram = require('dgram');
 
 var ISRG_ROOT = '';
 try {
@@ -1514,6 +1515,42 @@ function handle(request, response) {
     return;
   }
 
+  if (pathname === '/api/dlna/discover') {
+    if (!isLocalRequest(request)) {
+      sendJson(response, 403, { ok: false, error: 'Forbidden' });
+      return;
+    }
+    if (!token || room !== token) {
+      sendJson(response, 403, { ok: false, error: 'Expired' });
+      return;
+    }
+    discoverDlnaServers(function (servers) {
+      sendJson(response, 200, { ok: true, servers: servers });
+    });
+    return;
+  }
+
+  if (pathname === '/api/dlna/browse') {
+    if (!isLocalRequest(request)) {
+      sendJson(response, 403, { ok: false, error: 'Forbidden' });
+      return;
+    }
+    if (!token || room !== token) {
+      sendJson(response, 403, { ok: false, error: 'Expired' });
+      return;
+    }
+    var ctrlUrl = String((parsed.query && parsed.query.controlUrl) || '');
+    var objId = String((parsed.query && parsed.query.objectId) || '0');
+    browseDlnaContainer(ctrlUrl, objId, function (err, items) {
+      if (err) {
+        sendJson(response, 502, { ok: false, error: String(err) });
+        return;
+      }
+      sendJson(response, 200, { ok: true, items: items });
+    });
+    return;
+  }
+
   if (pathname === '/api/sysinfo') {
     if (!isLocalRequest(request)) {
       sendJson(response, 403, { ok: false, error: errLocalOnly });
@@ -2539,6 +2576,306 @@ if (service) {
       message.respond({ returnValue: true });
     });
   });
+}
+
+function isPrivateLanHost(host) {
+  var h = String(host || '').toLowerCase();
+  if (!h) return false;
+  if (h === 'localhost' || h.slice(-6) === '.local') return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  return false;
+}
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(parseInt(n, 10)); })
+    .replace(/&#x([0-9a-fA-F]+);/g, function (_, n) { return String.fromCharCode(parseInt(n, 16)); })
+    .replace(/&amp;/g, '&');
+}
+
+function escapeXmlAttr(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fetchLanHttp(targetUrl, method, headers, body, timeoutMs, cb) {
+  var parsedUrl;
+  try {
+    parsedUrl = url.parse(targetUrl);
+  } catch (e) {
+    cb('Invalid URL');
+    return;
+  }
+  if (parsedUrl.protocol !== 'http:' || !isPrivateLanHost(parsedUrl.hostname)) {
+    cb('Only LAN HTTP DLNA URLs are allowed');
+    return;
+  }
+  var bodyBuf = body ? Buffer.from(body, 'utf8') : null;
+  var reqHeaders = {};
+  var k;
+  for (k in (headers || {})) {
+    if (Object.prototype.hasOwnProperty.call(headers, k)) reqHeaders[k] = headers[k];
+  }
+  if (bodyBuf) reqHeaders['Content-Length'] = bodyBuf.length;
+  var done = false;
+  function finish(err, text) {
+    if (done) return;
+    done = true;
+    cb(err, text);
+  }
+  var req = http.request({
+    hostname: parsedUrl.hostname,
+    port: parsedUrl.port || 80,
+    path: parsedUrl.path || '/',
+    method: method || 'GET',
+    headers: reqHeaders
+  }, function (res) {
+    var chunks = [];
+    var total = 0;
+    res.on('data', function (c) {
+      total += c.length;
+      if (total <= 4 * 1024 * 1024) chunks.push(c);
+    });
+    res.on('end', function () {
+      var text = Buffer.concat(chunks).toString('utf8');
+      if ((res.statusCode || 0) >= 400) {
+        finish('HTTP ' + res.statusCode);
+        return;
+      }
+      finish(null, text);
+    });
+  });
+  req.setTimeout(timeoutMs || 5000, function () {
+    req.destroy();
+    finish('Timeout');
+  });
+  req.on('error', function (err) {
+    finish(String((err && err.message) || err));
+  });
+  if (bodyBuf) req.write(bodyBuf);
+  req.end();
+}
+
+function xmlTagValue(xml, tag) {
+  var re = new RegExp('<(?:[a-zA-Z0-9_-]+:)?' + tag + '\\b[^>]*>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9_-]+:)?' + tag + '>', 'i');
+  var m = xml.match(re);
+  return m ? decodeXmlEntities(m[1].trim()) : '';
+}
+
+function resolveUpnpUrl(baseUrl, rel) {
+  if (!rel) return '';
+  try {
+    return url.resolve(baseUrl, rel);
+  } catch (e) {
+    return '';
+  }
+}
+
+function parseDlnaDeviceXml(locationUrl, xml) {
+  var services = xml.match(/<service\b[\s\S]*?<\/service>/gi) || [];
+  var controlUrl = '';
+  for (var i = 0; i < services.length; i++) {
+    var svcType = xmlTagValue(services[i], 'serviceType');
+    if (/ContentDirectory/i.test(svcType)) {
+      controlUrl = resolveUpnpUrl(locationUrl, xmlTagValue(services[i], 'controlURL'));
+      break;
+    }
+  }
+  if (!controlUrl) return null;
+  var name = xmlTagValue(xml, 'friendlyName') || xmlTagValue(xml, 'modelName') || url.parse(locationUrl).hostname || 'DLNA Server';
+  var udn = xmlTagValue(xml, 'UDN') || controlUrl;
+  var parsedLoc = url.parse(locationUrl);
+  return {
+    id: udn,
+    name: name,
+    host: parsedLoc.hostname || '',
+    controlUrl: controlUrl
+  };
+}
+
+function discoverDlnaServers(cb) {
+  var locations = {};
+  var sock;
+  var finished = false;
+  function complete() {
+    if (finished) return;
+    finished = true;
+    try { if (sock) sock.close(); } catch (ignore) {}
+    var locList = Object.keys(locations);
+    if (!locList.length) {
+      cb([]);
+      return;
+    }
+    var servers = [];
+    var seen = {};
+    var pending = locList.length;
+    for (var i = 0; i < locList.length; i++) {
+      (function (loc) {
+        fetchLanHttp(loc, 'GET', { 'User-Agent': 'sergPlayer-DLNA/1.0' }, null, 3000, function (err, xml) {
+          if (!err && xml) {
+            var dev = parseDlnaDeviceXml(loc, xml);
+            if (dev && !seen[dev.controlUrl]) {
+              seen[dev.controlUrl] = true;
+              servers.push(dev);
+            }
+          }
+          pending -= 1;
+          if (pending <= 0) {
+            servers.sort(function (a, b) { return a.name.localeCompare(b.name); });
+            cb(servers);
+          }
+        });
+      })(locList[i]);
+    }
+  }
+
+  try {
+    sock = dgram.createSocket('udp4');
+  } catch (e) {
+    cb([]);
+    return;
+  }
+
+  var searchMsg = Buffer.from(
+    'M-SEARCH * HTTP/1.1\r\n' +
+    'HOST: 239.255.255.250:1900\r\n' +
+    'MAN: "ssdp:discover"\r\n' +
+    'MX: 2\r\n' +
+    'ST: urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n',
+    'utf8'
+  );
+
+  sock.on('error', function () {
+    complete();
+  });
+  sock.on('message', function (msg) {
+    var text = msg.toString('utf8');
+    var m = text.match(/^LOCATION:\s*(.+)$/im);
+    if (m && m[1]) {
+      var loc = m[1].trim();
+      if (/^http:\/\//i.test(loc)) locations[loc] = true;
+    }
+  });
+  sock.bind(0, function () {
+    try {
+      sock.send(searchMsg, 0, searchMsg.length, 1900, '239.255.255.250');
+      setTimeout(function () {
+        if (!finished) {
+          try { sock.send(searchMsg, 0, searchMsg.length, 1900, '239.255.255.250'); } catch (ignore) {}
+        }
+      }, 300);
+    } catch (ignore) {
+      complete();
+      return;
+    }
+    setTimeout(complete, 2200);
+  });
+}
+
+function browseDlnaContainer(controlUrl, objectId, cb) {
+  var soapBody =
+    '<?xml version="1.0" encoding="utf-8"?>' +
+    '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">' +
+    '<s:Body>' +
+    '<u:Browse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">' +
+    '<ObjectID>' + escapeXmlAttr(objectId || '0') + '</ObjectID>' +
+    '<BrowseFlag>BrowseDirectChildren</BrowseFlag>' +
+    '<Filter>*</Filter>' +
+    '<StartingIndex>0</StartingIndex>' +
+    '<RequestedCount>250</RequestedCount>' +
+    '<SortCriteria></SortCriteria>' +
+    '</u:Browse>' +
+    '</s:Body>' +
+    '</s:Envelope>';
+
+  fetchLanHttp(
+    controlUrl,
+    'POST',
+    {
+      'Content-Type': 'text/xml; charset="utf-8"',
+      'SOAPACTION': '"urn:schemas-upnp-org:service:ContentDirectory:1#Browse"'
+    },
+    soapBody,
+    6000,
+    function (err, xml) {
+      if (err) {
+        cb(err);
+        return;
+      }
+      var resMatch = xml.match(/<Result\b[^>]*>([\s\S]*?)<\/Result>/i);
+      if (!resMatch) {
+        cb(null, []);
+        return;
+      }
+      var didl = decodeXmlEntities(resMatch[1]);
+      var items = [];
+      var containers = didl.match(/<container\b[\s\S]*?<\/container>/gi) || [];
+      for (var i = 0; i < containers.length; i++) {
+        var c = containers[i];
+        var idM = c.match(/\bid="([^"]+)"/i);
+        var cntM = c.match(/\bchildCount="(\d+)"/i);
+        var title = xmlTagValue(c, 'title');
+        if (idM && title) {
+          items.push({
+            kind: 'folder',
+            id: decodeXmlEntities(idM[1]),
+            title: title,
+            childCount: cntM ? parseInt(cntM[1], 10) : undefined,
+            poster: xmlTagValue(c, 'albumArtURI') || undefined
+          });
+        }
+      }
+      var mediaNodes = didl.match(/<item\b[\s\S]*?<\/item>/gi) || [];
+      for (var j = 0; j < mediaNodes.length; j++) {
+        var node = mediaNodes[j];
+        var itemIdM = node.match(/\bid="([^"]+)"/i);
+        var itemTitle = xmlTagValue(node, 'title');
+        var upnpClass = xmlTagValue(node, 'class');
+        var resNodes = node.match(/<res\b[^>]*>[\s\S]*?<\/res>/gi) || [];
+        var bestUrl = '';
+        var duration = '';
+        var size = 0;
+        for (var r = 0; r < resNodes.length; r++) {
+          var rn = resNodes[r];
+          var urlM = rn.match(/<res\b([^>]*)>([\s\S]*?)<\/res>/i);
+          if (!urlM) continue;
+          var attrs = urlM[1] || '';
+          var u = decodeXmlEntities(urlM[2].trim());
+          if (!/^https?:\/\//i.test(u)) continue;
+          var isImage = /image\//i.test(attrs);
+          if (!bestUrl || (!isImage && /video\/|audio\//i.test(attrs))) {
+            bestUrl = u;
+            var durM = attrs.match(/\bduration="([^"]+)"/i);
+            var szM = attrs.match(/\bsize="(\d+)"/i);
+            if (durM) duration = durM[1];
+            if (szM) size = parseInt(szM[1], 10) || 0;
+            if (/video\//i.test(attrs)) break;
+          }
+        }
+        if (bestUrl && itemTitle && !/imageItem/i.test(upnpClass)) {
+          items.push({
+            kind: 'media',
+            id: itemIdM ? decodeXmlEntities(itemIdM[1]) : bestUrl,
+            title: itemTitle,
+            url: bestUrl,
+            poster: xmlTagValue(node, 'albumArtURI') || undefined,
+            duration: duration || undefined,
+            size: size || undefined,
+            isAudio: /audioItem/i.test(upnpClass)
+          });
+        }
+      }
+      cb(null, items);
+    }
+  );
 }
 
 module.exports = {

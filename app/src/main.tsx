@@ -8,7 +8,6 @@ import { sources } from './store/sources';
 import { player, playerOpen } from './media/player-state';
 import { playerController } from './media/player';
 import { logger } from './core/logger';
-import { LEGACY_FEATURES } from './core/legacy';
 import { focusDebug } from './core/focus';
 import { openSourceDialog, openUpdateDialog } from './ui/components/Dialogs';
 import { checkForUpdates, getSkippedUpdateVersion } from './core/updates';
@@ -96,7 +95,6 @@ void (async () => {
     playerController,
     routeStack,
     logger,
-    legacy: LEGACY_FEATURES,
     focusDebug,
     navigate,
     openSourceDialog,

@@ -356,6 +356,24 @@ export function SettingsScreen(): JSX.Element {
               chevron
             />
             <ListRow
+              icon={SlidersHorizontal}
+              title={t('settings.udpxy')}
+              subtitle={t('settings.udpxyDesc')}
+              value={current.udpxyUrl || t('common.off')}
+              onClick={() =>
+                openDialog({
+                  kind: 'input',
+                  title: t('settings.udpxy'),
+                  label: t('settings.udpxyDesc'),
+                  value: current.udpxyUrl,
+                  language: 'en',
+                  placeholder: 'http://192.168.1.1:4022',
+                  onApply: (value) => set({ udpxyUrl: value.trim().replace(/\/+$/, '') }),
+                })
+              }
+              chevron
+            />
+            <ListRow
               icon={Gauge}
               title={t('settings.quality')}
               subtitle={t('settings.qualityDesc')}

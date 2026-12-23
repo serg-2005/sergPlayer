@@ -10,7 +10,6 @@ import { setDiagLog } from '../core/phone-service';
 import { installGlobalErrorHandlers, logger, setDebugMirror } from '../core/logger';
 import { installTheme, settings } from '../core/settings';
 import { lang, localizeText, t } from '../core/i18n';
-import { logLegacyFeatures } from '../core/legacy';
 import { goBack, route } from '../core/router';
 import { playerController } from '../media/player';
 import { cancelPreparing, player, playerOpen } from '../media/player-state';
@@ -139,7 +138,6 @@ export function App(): JSX.Element {
   useEffect(() => {
     installGlobalErrorHandlers();
     installTheme();
-    logLegacyFeatures();
     const removeInput = installInput();
     setActionHandler((command) => {
       if (command === 'back') {

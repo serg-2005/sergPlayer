@@ -4,6 +4,7 @@ import { t } from './i18n';
 import { logger, type LogEntry } from './logger';
 import { fetchWebOSDeviceInfo, platformInfo } from './platform';
 import { settings } from './settings';
+import { getSkin } from './skins';
 import { estimateStorage } from '../data/cache';
 import { moduleRecords, networkRelays } from '../modules/registry';
 import { sources } from '../store/sources';
@@ -57,12 +58,15 @@ function serializeData(data: unknown): string {
 }
 
 export function formatLogEntries(entries: LogEntry[], limit = 45): string[] {
-  return entries.slice(-limit).map((entry) => {
-    const lvl = entry.level.toUpperCase();
-    const extra = serializeData(entry.data);
-    const line = `${formatLogTime(entry.at)} [${lvl}] ${entry.category}: ${entry.message}${extra ? ` ${extra}` : ''}`;
-    return redactSensitive(line).slice(0, 260);
-  });
+  return entries
+    .filter((entry) => entry.category !== 'legacy')
+    .slice(-limit)
+    .map((entry) => {
+      const lvl = entry.level.toUpperCase();
+      const extra = serializeData(entry.data);
+      const line = `${formatLogTime(entry.at)} [${lvl}] ${entry.category}: ${entry.message}${extra ? ` ${extra}` : ''}`;
+      return redactSensitive(line).slice(0, 260);
+    });
 }
 
 async function probeUrl(url: string, timeoutMs = 3500): Promise<EndpointProbe> {
@@ -140,7 +144,7 @@ export async function sendDiagnosticReport(opts: DiagnosticReportOptions): Promi
       platform: platformInfo(),
       appInfo: {
         language: curSettings.language,
-        skin: curSettings.skin,
+        skin: getSkin(curSettings.skin, curSettings.customSkins).name,
         playerEngine: curSettings.playerEngine,
         sourcesCount: sources.value.length,
         storage: storage ? { usageMb: +(storage.usage / (1024 * 1024)).toFixed(1), quotaMb: +(storage.quota / (1024 * 1024)).toFixed(0) } : undefined,

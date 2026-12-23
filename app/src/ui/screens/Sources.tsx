@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { CircleHelp, LayoutGrid, List, Plus, Smartphone } from 'lucide-preact';
+import { CircleHelp, HardDrive, LayoutGrid, List, Plus, Smartphone } from 'lucide-preact';
 import type { SourceConfig } from '../../data/models';
 import { pushKeyHandler } from '../../core/input';
 import { focusFirst, focusedElement } from '../../core/focus';
@@ -152,6 +152,9 @@ export function SourcesScreen(): JSX.Element {
             <button class="btn" data-focusable onClick={openPhoneImportDialog}>
               <Smartphone size={19} /> {t('sources.fromPhone')}
             </button>
+            <button class="btn" data-focusable onClick={() => navigate({ name: 'dlna' })}>
+              <HardDrive size={19} /> {t('dlna.button')}
+            </button>
             <div class="toolbar-group font-size-group">
               <span class="tile-size-label">{t('portal.catalogFont')}</span>
               <button
@@ -246,6 +249,9 @@ export function SourcesScreen(): JSX.Element {
             </button>
             <button class="btn" data-focusable onClick={openPhoneImportDialog}>
               <Smartphone size={19} /> {t('sources.fromPhone')}
+            </button>
+            <button class="btn" data-focusable onClick={() => navigate({ name: 'dlna' })}>
+              <HardDrive size={19} /> {t('dlna.button')}
             </button>
           </EmptyState>
         </>

@@ -1484,7 +1484,12 @@ export class PlayerController {
       info: false,
     });
 
-    const url = this.altIndex > 0 && item.altUrls?.[this.altIndex - 1] ? item.altUrls[this.altIndex - 1] : item.url;
+    const rawUrl = this.altIndex > 0 && item.altUrls?.[this.altIndex - 1] ? item.altUrls[this.altIndex - 1] : item.url;
+    const udpxy = settings.value.udpxyUrl?.trim();
+    const udpMatch = udpxy ? rawUrl.match(/^(udp|rtp):\/\/@?([^/?#\s]+)(.*)$/i) : null;
+    const url = udpMatch
+      ? `${/^https?:\/\//i.test(udpxy) ? udpxy : `http://${udpxy}`}/${udpMatch[1].toLowerCase()}/${udpMatch[2]}${udpMatch[3] || ''}`
+      : rawUrl;
     this.currentStreamUrl = url;
     this.codecProbed = false;
     this.codecProbeAttempts = 0;
