@@ -23,7 +23,7 @@ export default defineConfig({
     },
   },
   define: {
-    __APP_VERSION__: JSON.stringify(process.env.npm_package_version ?? '3.0.0-beta.1'),
+    __APP_VERSION__: JSON.stringify(process.env.VITE_APP_VERSION || process.env.npm_package_version || '3.0.0-beta.1'),
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
   },
   build: {

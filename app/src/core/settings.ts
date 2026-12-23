@@ -65,6 +65,8 @@ export interface Settings {
   diagLog: boolean;
   /** Sends anonymous technical logs on fatal playback errors (opt-in). */
   autoReportErrors: boolean;
+  /** Automatically check for app updates on startup and open the update dialog. */
+  checkUpdatesOnStart: boolean;
   /** Subtitle font scale in percent (60…200). */
   subtitleFontScale: number;
   /** Subtitle vertical offset from bottom in percent of viewport height (2…40). */
@@ -121,6 +123,7 @@ export const DEFAULT_SETTINGS: Settings = {
   debugLog: false,
   diagLog: false,
   autoReportErrors: false,
+  checkUpdatesOnStart: true,
   subtitleFontScale: 100,
   subtitleBottomPct: 6,
   subtitleDelaySec: 0,
@@ -151,6 +154,7 @@ function sanitise(input: Partial<Settings> | null | undefined): Settings {
   value.debugLog = value.debugLog === true;
   value.diagLog = value.diagLog === true;
   value.autoReportErrors = value.autoReportErrors === true;
+  value.checkUpdatesOnStart = value.checkUpdatesOnStart !== false;
   value.subtitleFontScale = Math.min(200, Math.max(60, Math.round((Number(value.subtitleFontScale) || 100) / 10) * 10));
   value.subtitleBottomPct = Math.min(40, Math.max(2, Math.round((Number(value.subtitleBottomPct) ?? 6) / 2) * 2));
   value.subtitleDelaySec = Math.min(30, Math.max(-30, Math.round((Number(value.subtitleDelaySec) || 0) * 2) / 2));

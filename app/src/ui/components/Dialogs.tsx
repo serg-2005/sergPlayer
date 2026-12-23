@@ -47,7 +47,6 @@ import {
 import { QrCode } from './QrCode';
 import { Spinner } from './common';
 import { VirtualKeyboard } from './VirtualKeyboard';
-import { openExternalUrl } from '../../core/external';
 import { launchHomebrewChannel, skipUpdateVersion, type UpdateInfo } from '../../core/updates';
 
 function DialogShell({
@@ -916,22 +915,24 @@ function UpdateDialogView({ info }: { info: UpdateInfo }): JSX.Element {
             class="btn"
             data-focusable
             onClick={() => {
-              void launchHomebrewChannel().then((ok) => {
+              void launchHomebrewChannel(true).then((ok) => {
                 if (!ok) toast(t('update.homebrewMissing'), 'info');
               });
             }}
           >
-            {t('update.openHomebrew')}
+            {t('update.addRepo')}
           </button>
           <button
             class="btn primary"
             data-focusable
             data-autofocus
             onClick={() => {
-              openExternalUrl(info.htmlUrl);
+              void launchHomebrewChannel(false).then((ok) => {
+                if (!ok) toast(t('update.homebrewMissing'), 'info');
+              });
             }}
           >
-            {t('update.openBrowser')}
+            {t('update.openHomebrew')}
           </button>
         </>
       }
@@ -942,7 +943,7 @@ function UpdateDialogView({ info }: { info: UpdateInfo }): JSX.Element {
           <div class="feedback-title">{t('update.versions', { current: info.currentVersion, next: info.version })}</div>
           <div class="feedback-hint" style={{ marginTop: '0.35rem' }}>{t('update.whatsNew')}</div>
           <div class="update-notes">{info.notes || t('update.noNotes')}</div>
-          <div class="feedback-hint">{t('update.howToInstall')}</div>
+          <div class="feedback-hint" style={{ whiteSpace: 'pre-line' }}>{t('update.howToInstall')}</div>
         </div>
       </div>
     </DialogShell>

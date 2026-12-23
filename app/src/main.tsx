@@ -5,17 +5,17 @@ import { App } from './ui/App';
 import { routeStack, startRoute } from './core/router';
 import { settings } from './core/settings';
 import { sources } from './store/sources';
-import { player } from './media/player-state';
+import { player, playerOpen } from './media/player-state';
 import { playerController } from './media/player';
 import { logger } from './core/logger';
 import { LEGACY_FEATURES } from './core/legacy';
 import { focusDebug } from './core/focus';
-import { openSourceDialog } from './ui/components/Dialogs';
+import { openSourceDialog, openUpdateDialog } from './ui/components/Dialogs';
 import { checkForUpdates, getSkippedUpdateVersion } from './core/updates';
 import { STORE_SHELL } from './core/build';
 import { watchPointerActivity } from './core/pointer-activity';
 import { fetchWebOSDeviceInfo } from './core/platform';
-import { toast } from './store/ui';
+import { hasDialog, toast } from './store/ui';
 import { t } from './core/i18n';
 import { addSource, ensureDefaultSources } from './store/sources';
 import { STORE_BUILD } from './core/build';
@@ -129,14 +129,19 @@ void (async () => {
 
   watchPointerActivity();
   void fetchWebOSDeviceInfo();
-  if (!STORE_SHELL) {
+  if (!STORE_SHELL && settings.value.checkUpdatesOnStart) {
     setTimeout(() => {
+      if (!settings.value.checkUpdatesOnStart) return;
       void checkForUpdates().then((info) => {
         if (info?.hasUpdate && info.version !== getSkippedUpdateVersion()) {
-          toast(t('update.availableToast', { version: info.version }), 'info', 5000);
+          if (!playerOpen.value && !hasDialog()) {
+            openUpdateDialog(info);
+          } else {
+            toast(t('update.availableToast', { version: info.version }), 'info', 5000);
+          }
         }
       });
-    }, 5000);
+    }, 4500);
   }
   } catch (err) {
     console.error('[boot] fatal error', err);

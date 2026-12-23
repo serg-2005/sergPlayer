@@ -7,6 +7,7 @@ import { startPhoneServer } from './phone-service';
 
 export const GITHUB_RELEASES_API = 'https://api.github.com/repos/serg-2005/sergPlayer/releases/latest';
 export const GITHUB_RELEASES_URL = 'https://github.com/serg-2005/sergPlayer/releases/latest';
+export const HBCHANNEL_REPO_URL = 'https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/repo.json';
 const UPDATE_CACHE_KEY = 'asp4.update.cache.v1';
 const UPDATE_SKIPPED_KEY = 'asp4.update.skipped.v1';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -182,18 +183,46 @@ export async function checkForUpdates(options: { force?: boolean } = {}): Promis
   }
 }
 
-export function launchHomebrewChannel(): Promise<boolean> {
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fallback to execCommand below */
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function launchHomebrewChannel(addRepository = false): Promise<boolean> {
   return new Promise((resolve) => {
     const w = window as unknown as {
       webOS?: { service?: { request: (uri: string, opts: Record<string, unknown>) => void } };
       PalmServiceBridge?: new () => { call: (u: string, p: string) => void; onservicecallback: (r: string) => void };
     };
     const appId = 'org.webosbrew.hbchannel';
+    const parameters: Record<string, unknown> = addRepository
+      ? { id: appId, params: { launchMode: 'addRepository', url: HBCHANNEL_REPO_URL } }
+      : { id: appId };
     if (w.webOS?.service?.request) {
       try {
         w.webOS.service.request('luna://com.webos.applicationManager', {
           method: 'launch',
-          parameters: { id: appId },
+          parameters,
           onSuccess: () => resolve(true),
           onFailure: () => resolve(false),
         });
@@ -214,7 +243,7 @@ export function launchHomebrewChannel(): Promise<boolean> {
             resolve(false);
           }
         };
-        bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify({ id: appId }));
+        bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify(parameters));
         return;
       } catch {
         resolve(false);

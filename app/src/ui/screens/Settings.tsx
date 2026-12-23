@@ -596,32 +596,46 @@ export function SettingsScreen(): JSX.Element {
               chevron
             />
             {!STORE_SHELL ? (
-              <ListRow
-                icon={RefreshCw}
-                title={t('settings.checkUpdate')}
-                subtitle={
-                  updateChecking.value
-                    ? t('settings.checkingUpdate')
-                    : availableUpdate.value?.hasUpdate
-                      ? t('update.availableToast', { version: availableUpdate.value.version })
-                      : t('settings.checkUpdateDesc')
-                }
-                value={availableUpdate.value?.hasUpdate ? `→ ${availableUpdate.value.version}` : __APP_VERSION__}
-                onClick={() => {
-                  void checkForUpdates({ force: true }).then((info) => {
-                    if (!info) {
-                      toast(t('settings.updateCheckFailed'), 'error');
-                      return;
-                    }
-                    if (info.hasUpdate) {
-                      openUpdateDialog(info);
-                    } else {
-                      toast(t('settings.upToDate', { version: __APP_VERSION__ }), 'success');
-                    }
-                  });
-                }}
-                chevron
-              />
+              <>
+                <ListRow
+                  icon={RefreshCw}
+                  title={t('settings.checkUpdate')}
+                  subtitle={
+                    updateChecking.value
+                      ? t('settings.checkingUpdate')
+                      : availableUpdate.value?.hasUpdate
+                        ? t('update.availableToast', { version: availableUpdate.value.version })
+                        : t('settings.checkUpdateDesc')
+                  }
+                  value={availableUpdate.value?.hasUpdate ? `→ ${availableUpdate.value.version}` : __APP_VERSION__}
+                  onClick={() => {
+                    void checkForUpdates({ force: true }).then((info) => {
+                      if (!info) {
+                        toast(t('settings.updateCheckFailed'), 'error');
+                        return;
+                      }
+                      if (info.hasUpdate) {
+                        openUpdateDialog(info);
+                      } else {
+                        toast(t('settings.upToDate', { version: __APP_VERSION__ }), 'success');
+                      }
+                    });
+                  }}
+                  chevron
+                />
+                <ListRow
+                  icon={RefreshCw}
+                  title={t('settings.checkUpdateOnStart')}
+                  subtitle={t('settings.checkUpdateOnStartDesc')}
+                  value={current.checkUpdatesOnStart ? t('common.on') : t('common.off')}
+                  onClick={() =>
+                    toggleValue(t('settings.checkUpdateOnStart'), current.checkUpdatesOnStart, (value) => {
+                      set({ checkUpdatesOnStart: value });
+                    })
+                  }
+                  chevron
+                />
+              </>
             ) : null}
             <ListRow icon={Activity} title={t('settings.diagnostics')} subtitle={t('settings.diagnosticsDesc')} onClick={() => navigate({ name: 'diagnostics' })} chevron />
             {!STORE_SHELL ? (
