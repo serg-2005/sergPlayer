@@ -1,4 +1,5 @@
 import { signal } from '@preact/signals';
+import { STORE_SHELL } from './build';
 import { FULL_BUILD } from './build';
 import { compareSemver } from './utils';
 import { platformInfo } from './platform';
@@ -149,6 +150,7 @@ async function fetchLatestReleaseJson(): Promise<unknown> {
 }
 
 export async function checkForUpdates(options: { force?: boolean } = {}): Promise<UpdateInfo | null> {
+  if (STORE_SHELL) return null;
   if (!options.force) {
     const cached = readCachedUpdate();
     if (cached) {

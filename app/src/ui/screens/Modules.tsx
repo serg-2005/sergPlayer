@@ -1,7 +1,8 @@
 import { Fragment, type JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { Blocks, Cpu, Download, ListChecks, Magnet, Palette, Puzzle, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone } from 'lucide-preact';
+import { ArrowLeft, Blocks, Cpu, Download, ListChecks, Magnet, Palette, Puzzle, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone } from 'lucide-preact';
 import { lang, localizeText, t } from '../../core/i18n';
+import { goBack, navigate } from '../../core/router';
 import { describeFetchError } from '../../data/fetch';
 import { createHostDeps } from '../../modules/deps';
 import { hydrateModuleSettings, moduleSettingsVersion, moduleSettingValue, setModuleSetting } from '../../modules/host-api';
@@ -95,7 +96,7 @@ function settingGroups(defs: ModuleSettingDef[]): { title: string; defs: ModuleS
   return groups;
 }
 
-export function ModulesScreen(): JSX.Element {
+export function ModulesScreen({ moduleId }: { moduleId?: string } = {}): JSX.Element {
   const records = moduleRecords.value;
   const sections = settingsSections.value;
   const menus = menuItems.value;
@@ -291,6 +292,89 @@ export function ModulesScreen(): JSX.Element {
     });
   };
 
+  if (moduleId) {
+    const record = records.find((entry) => entry.id === moduleId);
+    const moduleTitle = record ? localized(record.manifest.name, record.id) : moduleId;
+    const mine = sections.filter((section) => section.moduleId === moduleId);
+    const items = menus.filter((item) => item.moduleId === moduleId);
+
+    return (
+      <div class="screen">
+        <ScreenHeader
+          title={moduleTitle}
+          subtitle={record ? `${kindLabel(record.manifest.kind)} · v${record.manifest.version}` : undefined}
+          breadcrumbs={[
+            { label: t('modules.title'), onClick: () => goBack() },
+            { label: moduleTitle },
+          ]}
+          actions={
+            <button
+              class="btn portal-footer-btn"
+              data-focusable
+              data-autofocus={!mine.length && !items.length ? '' : undefined}
+              onClick={() => goBack()}
+              aria-label={t('common.back')}
+            >
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          }
+        />
+
+        {!mine.length && !items.length ? (
+          <EmptyState icon={Settings2} title={moduleTitle} text={t('modules.noModulesText')}>
+            <button class="btn portal-footer-btn" data-focusable data-autofocus onClick={() => goBack()}>
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          </EmptyState>
+        ) : (
+          <section class="section">
+            <div class="list">
+              {mine.map((section) => {
+                const sectionTitle = localized(section.title, section.id);
+                const showSectionTitle = mine.length > 1 || (sectionTitle && sectionTitle !== moduleTitle);
+                return (
+                  <Fragment key={`${section.moduleId}:${section.id}`}>
+                    {showSectionTitle ? <div class="settings-group-title">{sectionTitle}</div> : null}
+                    {settingGroups(section.settings).map((group) => (
+                      <Fragment key={group.title || 'general'}>
+                        {group.title ? <div class="settings-group-title">{group.title}</div> : null}
+                        {group.defs.map((def) => (
+                          <ListRow
+                            key={def.key}
+                            icon={Settings2}
+                            title={localized(def.label, def.key)}
+                            value={settingValueLabel(section, def)}
+                            chevron={!def.readonly}
+                            onClick={def.readonly ? undefined : () => openSettingEditor(section, def)}
+                          />
+                        ))}
+                      </Fragment>
+                    ))}
+                  </Fragment>
+                );
+              })}
+              {items.map((item) => (
+                <ListRow
+                  key={item.id}
+                  icon={(item.icon && MENU_ICONS[item.icon]) || ListChecks}
+                  title={localized(item.title, item.id)}
+                  chevron
+                  onClick={() => {
+                    try {
+                      item.onActivate();
+                    } catch (error) {
+                      console.error('[sp4:modules] menu action failed', error);
+                    }
+                  }}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div class="screen">
       <ScreenHeader title={t('modules.title')} subtitle={t('modules.subtitle')} />
@@ -353,54 +437,25 @@ export function ModulesScreen(): JSX.Element {
           />
           {manageOpen ? (
             <div class="module-panel">
-              {records.map((record) => {
-                const mine = sections.filter((section) => section.moduleId === record.id);
-                const items = menus.filter((item) => item.moduleId === record.id);
-                if (!mine.length && !items.length) return null;
-                return (
-                  <div class="list" key={record.id}>
-                    {mine.length ? (
-                      mine.map((section) => (
-                        <Fragment key={`${section.moduleId}:${section.id}`}>
-                          <div class="settings-group-title">{localized(section.title, section.id)}</div>
-                          {settingGroups(section.settings).map((group) => (
-                            <Fragment key={group.title || 'general'}>
-                              {group.title ? <div class="settings-group-title">{group.title}</div> : null}
-                              {group.defs.map((def) => (
-                                <ListRow
-                                  key={def.key}
-                                  icon={Settings2}
-                                  title={localized(def.label, def.key)}
-                                  value={settingValueLabel(section, def)}
-                                  chevron={!def.readonly}
-                                  onClick={def.readonly ? undefined : () => openSettingEditor(section, def)}
-                                />
-                              ))}
-                            </Fragment>
-                          ))}
-                        </Fragment>
-                      ))
-                    ) : (
-                      <div class="settings-group-title">{localized(record.manifest.name, record.id)}</div>
-                    )}
-                    {items.map((item) => (
-                      <ListRow
-                        key={item.id}
-                        icon={(item.icon && MENU_ICONS[item.icon]) || ListChecks}
-                        title={localized(item.title, item.id)}
-                        chevron
-                        onClick={() => {
-                          try {
-                            item.onActivate();
-                          } catch (error) {
-                            console.error('[sp4:modules] menu action failed', error);
-                          }
-                        }}
-                      />
-                    ))}
-                  </div>
-                );
-              })}
+              <div class="list">
+                {records.map((record) => {
+                  const mine = sections.filter((section) => section.moduleId === record.id);
+                  const items = menus.filter((item) => item.moduleId === record.id);
+                  if (!mine.length && !items.length) return null;
+                  const title = localized(record.manifest.name, record.id);
+                  return (
+                    <ListRow
+                      key={record.id}
+                      icon={KIND_ICONS[record.manifest.kind]}
+                      title={title}
+                      subtitle={`${kindLabel(record.manifest.kind)} · v${record.manifest.version}`}
+                      chevron
+                      dataId={record.id}
+                      onClick={() => navigate({ name: 'modules', moduleId: record.id })}
+                    />
+                  );
+                })}
+              </div>
             </div>
           ) : null}
         </div>

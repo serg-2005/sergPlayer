@@ -4235,15 +4235,15 @@ html.android-native-player .player-video {
 }
 
 [data-skin='classic'] .btn {
-  background: rgba(0, 35, 62, 0.75);
-  border: 1px solid #6e9cba;
-  border-radius: 0.2rem;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 0.65rem;
   box-shadow: none;
 }
 
 [data-skin='classic'] .btn.primary {
-  background: #2e6b96;
-  border-color: #9cc8e6;
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.55);
   color: #fff;
   box-shadow: none;
 }

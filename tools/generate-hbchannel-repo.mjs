@@ -99,39 +99,53 @@ async function downloadBuffer(url, token) {
   return Buffer.from(arr);
 }
 
-function buildRepoPayload({ repo, appInfo, version, ipkUrl, sha256, ipkSize }) {
+function buildManifest({ repo, appInfo, version, ipkUrl, sha256, ipkSize }) {
+  const iconUri = `https://raw.githubusercontent.com/${repo}/main/app/public/app-icon-film-large.png`;
+  const sourceUrl = `https://github.com/${repo}`;
+  const title = appInfo.title || 'sergPlayer';
+  const description = 'torrent player, IPTV, mediaportal';
+  return {
+    id: appInfo.id,
+    version,
+    type: appInfo.type || 'web',
+    title,
+    appDescription: description,
+    iconUri,
+    sourceUrl,
+    rootRequired: false,
+    ipkUrl,
+    ipkHash: {
+      sha256,
+    },
+    ipkSize,
+  };
+}
+
+function buildRepoPayload({ repo, appInfo, version, ipkUrl, sha256, ipkSize, manifestFilename = `${appInfo.id}.manifest.json` }) {
   const iconUri = `https://raw.githubusercontent.com/${repo}/main/app/public/app-icon-film-large.png`;
   const sourceUrl = `https://github.com/${repo}`;
   const fullDescriptionUrl = `https://raw.githubusercontent.com/${repo}/hbchannel/description.md`;
+  const manifestUrl = `https://raw.githubusercontent.com/${repo}/hbchannel/${manifestFilename}`;
   const title = appInfo.title || 'sergPlayer';
   const description = 'torrent player, IPTV, mediaportal';
+  const manifest = buildManifest({ repo, appInfo, version, ipkUrl, sha256, ipkSize });
 
   return {
-    packages: [
-      {
-        id: appInfo.id,
-        title,
-        iconUri,
-        shortDescription: description,
-        fullDescriptionUrl,
-        sourceUrl,
-        manifest: {
+    manifest,
+    repoPayload: {
+      packages: [
+        {
           id: appInfo.id,
-          version,
-          type: appInfo.type || 'web',
           title,
-          appDescription: description,
           iconUri,
+          shortDescription: description,
+          fullDescriptionUrl,
           sourceUrl,
-          rootRequired: false,
-          ipkUrl,
-          ipkHash: {
-            sha256,
-          },
-          ipkSize,
+          manifestUrl,
+          manifest,
         },
-      },
-    ],
+      ],
+    },
   };
 }
 
@@ -200,16 +214,21 @@ async function main() {
     const sha256 = sha256Buffer(buf);
     const tag = opts.tag || `v${version}`;
     const ipkUrl = `https://github.com/${opts.repo}/releases/download/${tag}/${filename}`;
-    const payload = buildRepoPayload({
+    const manifestFilename = `${appInfo.id}.manifest.json`;
+    const { manifest, repoPayload } = buildRepoPayload({
       repo: opts.repo,
       appInfo,
       version,
       ipkUrl,
       sha256,
       ipkSize: buf.length,
+      manifestFilename,
     });
     const outFile = path.join(opts.outDir, 'repo.json');
-    fs.writeFileSync(outFile, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    const jsonText = `${JSON.stringify(repoPayload, null, 2)}\n`;
+    fs.writeFileSync(outFile, jsonText, 'utf8');
+    fs.writeFileSync(path.join(opts.outDir, 'apps.json'), jsonText, 'utf8');
+    fs.writeFileSync(path.join(opts.outDir, manifestFilename), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
     fs.writeFileSync(path.join(opts.outDir, 'description.md'), buildDescriptionMd(opts.repo), 'utf8');
     fs.writeFileSync(path.join(opts.outDir, 'index.html'), buildInfoHtml(opts.repo), 'utf8');
     console.log(`[hbchannel] Generated ${outFile} (local test: ${filename}, v${version}, sha256=${sha256})`);
@@ -229,30 +248,38 @@ async function main() {
 
   const primaryDetails = await resolveAssetDetails(primary, token);
   const primaryVersion = extractVersion(primary.name, release.tag_name, appInfo.version);
-  const primaryPayload = buildRepoPayload({
+  const primaryManifestName = `${appInfo.id}.manifest.json`;
+  const { manifest: primaryManifest, repoPayload: primaryPayload } = buildRepoPayload({
     repo: opts.repo,
     appInfo,
     version: primaryVersion,
+    manifestFilename: primaryManifestName,
     ...primaryDetails,
   });
 
   const repoFile = path.join(opts.outDir, 'repo.json');
-  fs.writeFileSync(repoFile, `${JSON.stringify(primaryPayload, null, 2)}\n`, 'utf8');
+  const primaryJson = `${JSON.stringify(primaryPayload, null, 2)}\n`;
+  fs.writeFileSync(repoFile, primaryJson, 'utf8');
+  fs.writeFileSync(path.join(opts.outDir, 'apps.json'), primaryJson, 'utf8');
+  fs.writeFileSync(path.join(opts.outDir, primaryManifestName), `${JSON.stringify(primaryManifest, null, 2)}\n`, 'utf8');
   console.log(
-    `[hbchannel] Generated repo.json: tag=${release.tag_name}, asset=${primary.name}, v${primaryVersion}, sha256=${primaryDetails.sha256}`,
+    `[hbchannel] Generated repo.json + apps.json + ${primaryManifestName}: tag=${release.tag_name}, asset=${primary.name}, v${primaryVersion}, sha256=${primaryDetails.sha256}`,
   );
 
   if (clean && clean.name !== primary.name) {
     const cleanDetails = await resolveAssetDetails(clean, token);
     const cleanVersion = extractVersion(clean.name, release.tag_name, appInfo.version);
-    const cleanPayload = buildRepoPayload({
+    const cleanManifestName = `${appInfo.id}.clean.manifest.json`;
+    const { manifest: cleanManifest, repoPayload: cleanPayload } = buildRepoPayload({
       repo: opts.repo,
       appInfo,
       version: cleanVersion,
+      manifestFilename: cleanManifestName,
       ...cleanDetails,
     });
     const cleanFile = path.join(opts.outDir, 'repo-clean.json');
     fs.writeFileSync(cleanFile, `${JSON.stringify(cleanPayload, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(path.join(opts.outDir, cleanManifestName), `${JSON.stringify(cleanManifest, null, 2)}\n`, 'utf8');
     console.log(
       `[hbchannel] Generated repo-clean.json: asset=${clean.name}, v${cleanVersion}, sha256=${cleanDetails.sha256}`,
     );

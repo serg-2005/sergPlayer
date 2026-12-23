@@ -36,6 +36,7 @@ export interface CardOriginContext {
   seriesTitle?: string;
   poster?: string;
   totalEpisodes?: number;
+  catalogLatestNum?: number;
 }
 
 const cardOrigins = new LruMap<string, CardOriginContext>(80);

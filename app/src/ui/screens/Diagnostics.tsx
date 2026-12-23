@@ -1,6 +1,9 @@
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { ArrowLeft, Database } from 'lucide-preact';
+import { ArrowLeft, Database, Send, Trash2 } from 'lucide-preact';
+import { STORE_SHELL } from '../../core/build';
+import { formatLogEntries, promptAndSendDiagnosticReport, reportSending } from '../../core/diagnostics-report';
+import { logger, type LogEntry } from '../../core/logger';
 import { platformInfo } from '../../core/platform';
 import { goBack } from '../../core/router';
 import { t } from '../../core/i18n';
@@ -18,10 +21,13 @@ function bytes(value: number): string {
 
 export function DiagnosticsScreen(): JSX.Element {
   const [storage, setStorage] = useState<{ usage: number; quota: number } | null>(null);
+  const [logs, setLogs] = useState<LogEntry[]>(() => logger.snapshot());
   const platform = platformInfo();
+  const sending = reportSending.value;
 
   useEffect(() => {
     void estimateStorage().then(setStorage);
+    return logger.subscribe(setLogs);
   }, []);
 
   const counts = useMemo(() => {
@@ -36,9 +42,33 @@ export function DiagnosticsScreen(): JSX.Element {
       <ScreenHeader
         title={t('diagnostics.title')}
         actions={
-          <button class="btn" data-focusable data-autofocus onClick={() => goBack()} aria-label={t('common.back')}>
-            <ArrowLeft size={19} /> {t('common.back')}
-          </button>
+          <>
+            {!STORE_SHELL ? (
+              <button
+                class="btn portal-footer-btn primary"
+                data-focusable
+                data-autofocus
+                disabled={sending}
+                onClick={() => promptAndSendDiagnosticReport()}
+              >
+                <Send size={18} /> {t('diagnostics.sendReport')}
+              </button>
+            ) : null}
+            {logs.length > 0 ? (
+              <button class="btn portal-footer-btn" data-focusable onClick={() => logger.clear()}>
+                <Trash2 size={18} /> {t('diagnostics.clearLogs')}
+              </button>
+            ) : null}
+            <button
+              class="btn portal-footer-btn"
+              data-focusable
+              data-autofocus={STORE_SHELL ? '' : undefined}
+              onClick={() => goBack()}
+              aria-label={t('common.back')}
+            >
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          </>
         }
       />
 
@@ -105,6 +135,30 @@ export function DiagnosticsScreen(): JSX.Element {
           <span class="hero-step">
             <Database size={15} /> {t('diagnostics.counts', { n: counts.items, m: counts.programmes })}
           </span>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="diag-card">
+          <div class="player-panel-title">{t('diagnostics.logs')} ({logs.length})</div>
+          {logs.length === 0 ? (
+            <div style={{ color: 'var(--text-3)', fontSize: '0.88rem' }}>{t('diagnostics.logEmpty')}</div>
+          ) : (
+            <pre
+              style={{
+                margin: '0.4rem 0 0',
+                maxHeight: '16rem',
+                overflowY: 'auto',
+                fontSize: '0.78rem',
+                lineHeight: 1.4,
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                color: 'var(--text-2)',
+              }}
+            >
+              {formatLogEntries(logs, 35).join('\n')}
+            </pre>
+          )}
         </div>
       </section>
     </div>

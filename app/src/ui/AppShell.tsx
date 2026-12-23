@@ -97,7 +97,7 @@ function ScreenForRoute({ route }: { route: Route }): JSX.Element {
     case 'diagnostics':
       return <DiagnosticsScreen />;
     case 'modules':
-      return <ModulesScreen />;
+      return <ModulesScreen moduleId={route.moduleId} />;
     default:
       return <HomeScreen />;
   }

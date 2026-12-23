@@ -222,7 +222,7 @@ export type Route =
   | { name: 'history' }
   | { name: 'settings' }
   | { name: 'diagnostics' }
-  | { name: 'modules' };
+  | { name: 'modules'; moduleId?: string };
 
 /** Release/file-list page an item was played from (a file inside a torrent
  *  release). Kept in history so reopening the entry can return to the file
@@ -241,6 +241,7 @@ export interface PlaybackListContext {
   seriesTitle?: string;
   totalEpisodes?: number;
   poster?: string;
+  catalogLatestNum?: number;
 }
 
 export interface HistoryEntry {
@@ -286,6 +287,7 @@ export interface SeriesWatchRecord {
   totalEpisodes?: number;
   knownLatestNum: number;
   newEpisodeLabel?: string;
+  syncVer?: number;
   updatedAt: number;
 }
 

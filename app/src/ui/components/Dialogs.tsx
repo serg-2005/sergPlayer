@@ -99,6 +99,26 @@ function ConfirmDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 
   );
 }
 
+function renderSelectOptionLabel(label: string): JSX.Element | string {
+  if (label.startsWith('✓ ')) {
+    return (
+      <>
+        <span style={{ color: '#4ade80', fontWeight: 700 }}>✓</span>
+        {label.slice(1)}
+      </>
+    );
+  }
+  if (label.startsWith('✗ ')) {
+    return (
+      <>
+        <span style={{ color: '#f87171', fontWeight: 700 }}>✗</span>
+        {label.slice(1)}
+      </>
+    );
+  }
+  return label;
+}
+
 function SelectDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'select' }> }): JSX.Element {
   return (
     <DialogShell
@@ -124,7 +144,7 @@ function SelectDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: '
               }}
             >
               <span class="list-main">
-                <span class="list-title">{option.label}</span>
+                <span class="list-title">{renderSelectOptionLabel(option.label)}</span>
                 {option.description ? <span class="list-sub">{option.description}</span> : null}
               </span>
               {selected ? (

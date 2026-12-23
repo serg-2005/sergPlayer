@@ -8,6 +8,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Send,
   SkipBack,
   SkipForward,
   Star,
@@ -30,6 +31,8 @@ import { settings, updateSettings, DEFAULT_SETTINGS, type SubtitleColor } from '
 import { channelEpgId, ensureEpg, epgProgrammeIndex, epgRuntimes, runtimes } from '../../store/data';
 import { getSource } from '../../store/sources';
 import { hasDialog, openDialog } from '../../store/ui';
+import { STORE_SHELL } from '../../core/build';
+import { maybeAutoReportPlayerError, promptAndSendDiagnosticReport } from '../../core/diagnostics-report';
 
 const DRAWER_WINDOW = 60;
 /** How long after opening a channel a late guide may bring the info panel up. */
@@ -191,9 +194,12 @@ export function PlayerLayer(): JSX.Element {
 
   useEffect(() => {
     if (snapshot.status === 'error') {
+      if (snapshot.error) {
+        maybeAutoReportPlayerError(snapshot.error);
+      }
       setActiveScope('overlay', { focus: false });
       const focusErr = (): void => {
-        if (player.value.status !== 'error') return;
+        if (player.value.status !== 'error' || hasDialog()) return;
         const first = document.querySelector<HTMLElement>('.player-error [data-focusable]:not([disabled])');
         if (first) focusElement(first);
         else focusFirst('overlay');
@@ -761,6 +767,11 @@ export function PlayerLayer(): JSX.Element {
               {snapshot.item && isHlsUrl(snapshot.item.url) ? (
                 <button class="btn" data-focusable onClick={() => playerController.retryWithOtherEngine()}>
                   {t('player.nextEngine')}
+                </button>
+              ) : null}
+              {!STORE_SHELL ? (
+                <button class="btn" data-focusable onClick={() => promptAndSendDiagnosticReport(snapshot.error || undefined)}>
+                  <Send size={18} /> {t('player.sendReport')}
                 </button>
               ) : null}
               <button class="btn" data-focusable onClick={closePlayer}>

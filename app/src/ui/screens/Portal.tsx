@@ -9,7 +9,7 @@ import { describeFetchError, fetchText } from '../../data/fetch';
 import { nextProgrammes, nowNext } from '../../data/parsers/xmltv';
 import { favoriteItemIdSet, favoriteKey, favoriteNameKey, favoriteNameSet, favoriteSet, toggleFavorite } from '../../store/favorites';
 import { cleanHistoryTitle, history, seriesProgress } from '../../store/history';
-import { normalizeSeriesKey, parseEpisodeInfo } from '../../core/episode-parse';
+import { episodeOrdinal, normalizeSeriesKey, parseEpisodeInfo } from '../../core/episode-parse';
 import { getSource } from '../../store/sources';
 import { hasDialog, openDialog, toast } from '../../store/ui';
 import { beginBusy, endBusy } from '../../store/busy';
@@ -696,6 +696,7 @@ export function PortalScreen({
                   ...(origin?.kpId ? { kpId: origin.kpId } : {}),
                   ...(autoTitle ? { seriesTitle: autoTitle } : {}),
                   ...(autoPoster ? { poster: autoPoster } : {}),
+                  ...(origin?.catalogLatestNum ? { catalogLatestNum: origin.catalogLatestNum } : {}),
                 }
               : undefined;
           const enrichedOnly = autoPoster && !only.logo ? { ...only, logo: autoPoster } : only;
@@ -1497,11 +1498,14 @@ export function PortalScreen({
       if (page?.url && /^novinki:\/\/item\//i.test(page.url)) {
         const parts = page.url.replace(/^novinki:\/\/item\/[^/]+\//i, '').split('?')[0];
         const cardId = decodeURIComponent(parts || '');
+        const badgeInfo = parseEpisodeInfo(page.card?.meta?.badge || page.title || '');
+        const catalogLatestNum = badgeInfo ? episodeOrdinal(badgeInfo) : undefined;
         if (cardId) {
           rememberCardOrigin(item.url, {
             cardId,
             seriesTitle: page.card?.meta?.name || page.title,
             poster: page.card?.meta?.logo || item.logo,
+            ...(catalogLatestNum ? { catalogLatestNum } : {}),
           });
         }
       } else if (parentOrigin || page?.card?.meta?.logo || item.logo) {
@@ -1512,6 +1516,7 @@ export function PortalScreen({
           seriesTitle: parentOrigin?.seriesTitle || cleanHistoryTitle(metaTitle),
           poster: parentOrigin?.poster || page?.card?.meta?.logo || item.logo,
           totalEpisodes: parentOrigin?.totalEpisodes,
+          ...(parentOrigin?.catalogLatestNum ? { catalogLatestNum: parentOrigin.catalogLatestNum } : {}),
         });
       }
       rememberCurrentView(item.id);
@@ -1549,6 +1554,7 @@ export function PortalScreen({
             ...(origin?.kpId ? { kpId: origin.kpId } : {}),
             ...(resolvedTitle ? { seriesTitle: resolvedTitle } : {}),
             ...(resolvedPoster ? { poster: resolvedPoster } : {}),
+            ...(origin?.catalogLatestNum ? { catalogLatestNum: origin.catalogLatestNum } : {}),
             totalEpisodes: Math.max(playableCount, origin?.totalEpisodes || 0),
           }
         : resolvedPoster || origin?.cardId || resolvedTitle
@@ -1557,6 +1563,7 @@ export function PortalScreen({
               ...(origin?.kpId ? { kpId: origin.kpId } : {}),
               ...(resolvedTitle ? { seriesTitle: resolvedTitle, pageTitle: resolvedTitle } : {}),
               ...(resolvedPoster ? { poster: resolvedPoster } : {}),
+              ...(origin?.catalogLatestNum ? { catalogLatestNum: origin.catalogLatestNum } : {}),
             }
           : undefined;
     const rawQueue = queue.length ? queue : [item];

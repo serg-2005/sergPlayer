@@ -36,5 +36,7 @@ full.bat
 home.bat
 tools/edge-gateways/
 android-full.bat
+release-full.bat
+tools/publish-release.mjs
 MyTVApp_old/
 

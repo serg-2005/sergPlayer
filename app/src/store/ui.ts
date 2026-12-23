@@ -105,6 +105,20 @@ export function openDialog(dialog: DialogRequest): void {
   dialogStack.value = [...dialogStack.value, dialog];
 }
 
+export function updateSelectDialog(target: DialogRequest, options: SelectOption[], text?: string): DialogRequest | null {
+  const idx = dialogStack.value.indexOf(target);
+  if (idx < 0 || target.kind !== 'select') return null;
+  const updated: DialogRequest = {
+    ...target,
+    options: [...options],
+    ...(text !== undefined ? { text } : {}),
+  };
+  const next = [...dialogStack.value];
+  next[idx] = updated;
+  dialogStack.value = next;
+  return updated;
+}
+
 export function closeDialog(): boolean {
   if (!dialogStack.value.length) return false;
   const previous = focusMemory.pop() || null;

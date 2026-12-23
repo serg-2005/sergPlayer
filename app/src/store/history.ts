@@ -9,6 +9,7 @@ import type { HistoryEntry, MediaItem, PlaybackListContext, SeriesWatchRecord } 
 
 const HISTORY_KEY = 'asp4.history.v1';
 const SERIES_PROGRESS_KEY = 'asp4.seriesProgress.v1';
+const CATALOG_SYNC_VERSION = 2;
 const MAX_ENTRIES = 100;
 const MAX_SERIES_RECORDS = 60;
 const PERSIST_DEBOUNCE_MS = 10_000;
@@ -226,7 +227,7 @@ function upsertSeriesRecord(
   if (markWatched) watchedSet.add(epKey);
 
   const curNum = entry.episode != null ? episodeOrdinal({ season: entry.season, episode: entry.episode }) : 0;
-  const knownLatestNum = Math.max(existing?.knownLatestNum || 0, curNum);
+  const knownLatestNum = Math.max(existing?.knownLatestNum || 0, curNum, entry.list?.catalogLatestNum || 0);
   const totalEpisodes =
     Math.max(existing?.totalEpisodes || 0, entry.totalEpisodes || 0, watchedSet.size) || undefined;
 
@@ -255,6 +256,7 @@ function upsertSeriesRecord(
     totalEpisodes,
     knownLatestNum,
     ...(newEpisodeLabel ? { newEpisodeLabel } : {}),
+    syncVer: existing?.syncVer ?? CATALOG_SYNC_VERSION,
     updatedAt: entry.updatedAt,
   };
 
@@ -430,6 +432,24 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
     const nextCardId = rec.cardId || match.id;
     const nextKpId = rec.kpId || match.kpId;
     const nextLogo = rec.logo || match.poster;
+    const catalogNum = latestEp ? episodeOrdinal({ season: latestSeason, episode: latestEp }) : 0;
+
+    // One-time re-baseline for legacy records created before catalogSyncVersion 2:
+    // clears accumulated false "new episode" badges and sets knownLatestNum to current catalog state.
+    if ((rec.syncVer || 0) < CATALOG_SYNC_VERSION) {
+      changedSeries = true;
+      return {
+        ...rec,
+        cardId: nextCardId,
+        kpId: nextKpId,
+        logo: nextLogo,
+        totalEpisodes,
+        knownLatestNum: Math.max(rec.knownLatestNum || 0, catalogNum),
+        newEpisodeLabel: undefined,
+        syncVer: CATALOG_SYNC_VERSION,
+      };
+    }
+
     const metaBackfillNeeded =
       repairedMismatch ||
       nextCardId !== rec.cardId ||
@@ -438,20 +458,32 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
       totalEpisodes !== rec.totalEpisodes;
 
     // Clear stale/impossible "new episode" badge if catalog has no such episode/season
+    // or if the user already watched/opened that episode (including seasonless `eN` keys).
     const maxCatalogSeason = latestSeason ?? (match.lastSeason || undefined);
     const parsedNewBadge = rec.newEpisodeLabel ? parseEpisodeInfo(rec.newEpisodeLabel) : null;
+    const badgeAlreadyCovered = Boolean(
+      parsedNewBadge &&
+        (rec.watchedEpisodes.includes(
+          parsedNewBadge.season != null ? `s${parsedNewBadge.season}e${parsedNewBadge.episode}` : `e${parsedNewBadge.episode}`,
+        ) ||
+          (rec.lastSeason == null && rec.watchedEpisodes.includes(`e${parsedNewBadge.episode}`)) ||
+          (rec.lastEpisode != null &&
+            rec.lastEpisode >= parsedNewBadge.episode &&
+            (rec.lastSeason == null || parsedNewBadge.season == null || rec.lastSeason === parsedNewBadge.season))),
+    );
     let clearedInvalidBadge = false;
     if (
       rec.newEpisodeLabel &&
       parsedNewBadge &&
-      ((maxCatalogSeason != null && parsedNewBadge.season != null && parsedNewBadge.season > maxCatalogSeason) ||
+      (badgeAlreadyCovered ||
+        (maxCatalogSeason != null && parsedNewBadge.season != null && parsedNewBadge.season > maxCatalogSeason) ||
         (latestEp != null && episodeOrdinal(parsedNewBadge) > episodeOrdinal({ season: latestSeason, episode: latestEp })))
     ) {
       clearedInvalidBadge = true;
       rec = {
         ...rec,
         newEpisodeLabel: undefined,
-        knownLatestNum: latestEp ? episodeOrdinal({ season: latestSeason, episode: latestEp }) : rec.knownLatestNum,
+        knownLatestNum: catalogNum ? Math.max(rec.knownLatestNum || 0, catalogNum) : rec.knownLatestNum,
       };
     }
 
@@ -469,11 +501,17 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
       return rec;
     }
 
-    const catalogNum = episodeOrdinal({ season: latestSeason, episode: latestEp });
     const epKey = latestSeason != null ? `s${latestSeason}e${latestEp}` : `e${latestEp}`;
-    const alreadyWatched = rec.watchedEpisodes.includes(epKey);
+    const alreadyWatched =
+      rec.watchedEpisodes.includes(epKey) ||
+      (rec.lastSeason == null && rec.watchedEpisodes.includes(`e${latestEp}`));
+    const sameOrHigherInUserView = Boolean(
+      rec.lastEpisode != null &&
+        rec.lastEpisode >= latestEp &&
+        (rec.lastSeason == null || latestSeason == null || rec.lastSeason === latestSeason),
+    );
 
-    if (catalogNum > rec.knownLatestNum && !alreadyWatched) {
+    if (catalogNum > rec.knownLatestNum && !alreadyWatched && !sameOrHigherInUserView) {
       changedSeries = true;
       const label = formatEpisodeBadge(latestSeason, latestEp) || String(latestEp);
       return {
@@ -487,7 +525,8 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
       };
     }
 
-    if (metaBackfillNeeded || clearedInvalidBadge) {
+    const nextKnownLatest = sameOrHigherInUserView ? Math.max(rec.knownLatestNum, catalogNum) : rec.knownLatestNum;
+    if (metaBackfillNeeded || clearedInvalidBadge || nextKnownLatest !== rec.knownLatestNum) {
       changedSeries = true;
       return {
         ...rec,
@@ -495,6 +534,7 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
         kpId: nextKpId,
         logo: nextLogo,
         totalEpisodes,
+        knownLatestNum: nextKnownLatest,
       };
     }
     return rec;

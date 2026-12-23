@@ -12,6 +12,7 @@ import { LEGACY_FEATURES } from './core/legacy';
 import { focusDebug } from './core/focus';
 import { openSourceDialog } from './ui/components/Dialogs';
 import { checkForUpdates } from './core/updates';
+import { STORE_SHELL } from './core/build';
 import { toast } from './store/ui';
 import { t } from './core/i18n';
 import { addSource, ensureDefaultSources } from './store/sources';
@@ -124,13 +125,15 @@ void (async () => {
     };
   }
 
-  setTimeout(() => {
-    void checkForUpdates().then((info) => {
-      if (info?.hasUpdate) {
-        toast(t('update.availableToast', { version: info.version }), 'info', 5000);
-      }
-    });
-  }, 8000);
+  if (!STORE_SHELL) {
+    setTimeout(() => {
+      void checkForUpdates().then((info) => {
+        if (info?.hasUpdate) {
+          toast(t('update.availableToast', { version: info.version }), 'info', 5000);
+        }
+      });
+    }, 8000);
+  }
   } catch (err) {
     console.error('[boot] fatal error', err);
     const root = document.getElementById('app') || document.body;

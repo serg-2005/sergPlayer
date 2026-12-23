@@ -219,4 +219,45 @@ describe('history store', () => {
     expect(byTitle.get('Клиника')?.logo).toBe('https://example.com/klinika.jpg');
     expect(byTitle.get('Мой папа — медведь 2')?.logo).toBe('https://example.com/bear2.jpg');
   });
+
+  it('does not falsely show new-episode badge when watching ep1 of already-released S01E08 or seasonless file', () => {
+    // 1) Watching ep1 when catalog already has S01E08 (catalogLatestNum = 10008)
+    const ep1: MediaItem = { id: 's1e1', name: 'Серия 01.mkv', url: 'http://cdn/s1e1.mkv', kind: 'movie' };
+    recordPlay('src', ep1, {
+      list: {
+        pageUrl: 'rutor://torrent/200',
+        pageTitle: 'Уже вышедший сериал',
+        cardId: 'series:already:2026',
+        seriesTitle: 'Уже вышедший сериал',
+        totalEpisodes: 8,
+        catalogLatestNum: 10008,
+      },
+    });
+    syncSeriesCatalogUpdates([
+      { id: 'series:already:2026', kind: 'series', title: 'Уже вышедший сериал', badge: 'S01E08/8', lastSeason: 1, lastEpisode: 8 },
+    ]);
+    expect(watchedShowcaseEntries.value[0].newEpisodeLabel).toBeUndefined();
+
+    // Later when S01E09 comes out, badge DOES appear
+    syncSeriesCatalogUpdates([
+      { id: 'series:already:2026', kind: 'series', title: 'Уже вышедший сериал', badge: 'S01E09/10', lastSeason: 1, lastEpisode: 9 },
+    ]);
+    expect(watchedShowcaseEntries.value[0].newEpisodeLabel).toBe('S01E09');
+
+    // 2) Seasonless file (e5) vs catalog S03E05 must NOT trigger false badge
+    const s3e5: MediaItem = { id: 'ep5', name: '05. Тест.mkv', url: 'http://cdn/05.mkv', kind: 'movie' };
+    recordPlay('src', s3e5, {
+      list: {
+        pageUrl: 'rutor://torrent/300',
+        pageTitle: 'Безсезонный сериал',
+        cardId: 'series:noseason:2026',
+        seriesTitle: 'Безсезонный сериал',
+      },
+    });
+    syncSeriesCatalogUpdates([
+      { id: 'series:noseason:2026', kind: 'series', title: 'Безсезонный сериал', badge: 'S03E05', lastSeason: 3, lastEpisode: 5 },
+    ]);
+    const noSeasonCard = watchedShowcaseEntries.value.find((w) => w.title === 'Безсезонный сериал');
+    expect(noSeasonCard?.newEpisodeLabel).toBeUndefined();
+  });
 });

@@ -18,6 +18,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Send,
   SlidersHorizontal,
   Sparkles,
   Timer,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-preact';
 import type { Accent, PlayerEngine, Settings } from '../../core/settings';
 import { resetSettings, settings, updateSettings } from '../../core/settings';
+import { promptAndSendDiagnosticReport } from '../../core/diagnostics-report';
 import { setDiagLog } from '../../core/phone-service';
 import { addTvChannelsToHome, tvChannelsSupported } from '../../core/tv-channels';
 import { SUPPORTED_LANGUAGES, t } from '../../core/i18n';
@@ -40,6 +42,7 @@ import { openDialog, toast } from '../../store/ui';
 import { ListRow, ScreenHeader, type IconComponent } from '../components/common';
 import { openFeedbackDialog, openUpdateDialog } from '../components/Dialogs';
 import { availableUpdate, checkForUpdates, updateChecking } from '../../core/updates';
+import { STORE_SHELL } from '../../core/build';
 import { BackupPanel } from '../components/BackupPanel';
 
 type Category = 'general' | 'playback' | 'interface' | 'data' | 'about';
@@ -592,33 +595,58 @@ export function SettingsScreen(): JSX.Element {
               }
               chevron
             />
-            <ListRow
-              icon={RefreshCw}
-              title={t('settings.checkUpdate')}
-              subtitle={
-                updateChecking.value
-                  ? t('settings.checkingUpdate')
-                  : availableUpdate.value?.hasUpdate
-                    ? t('update.availableToast', { version: availableUpdate.value.version })
-                    : t('settings.checkUpdateDesc')
-              }
-              value={availableUpdate.value?.hasUpdate ? `→ ${availableUpdate.value.version}` : __APP_VERSION__}
-              onClick={() => {
-                void checkForUpdates({ force: true }).then((info) => {
-                  if (!info) {
-                    toast(t('settings.updateCheckFailed'), 'error');
-                    return;
-                  }
-                  if (info.hasUpdate) {
-                    openUpdateDialog(info);
-                  } else {
-                    toast(t('settings.upToDate', { version: __APP_VERSION__ }), 'success');
-                  }
-                });
-              }}
-              chevron
-            />
+            {!STORE_SHELL ? (
+              <ListRow
+                icon={RefreshCw}
+                title={t('settings.checkUpdate')}
+                subtitle={
+                  updateChecking.value
+                    ? t('settings.checkingUpdate')
+                    : availableUpdate.value?.hasUpdate
+                      ? t('update.availableToast', { version: availableUpdate.value.version })
+                      : t('settings.checkUpdateDesc')
+                }
+                value={availableUpdate.value?.hasUpdate ? `→ ${availableUpdate.value.version}` : __APP_VERSION__}
+                onClick={() => {
+                  void checkForUpdates({ force: true }).then((info) => {
+                    if (!info) {
+                      toast(t('settings.updateCheckFailed'), 'error');
+                      return;
+                    }
+                    if (info.hasUpdate) {
+                      openUpdateDialog(info);
+                    } else {
+                      toast(t('settings.upToDate', { version: __APP_VERSION__ }), 'success');
+                    }
+                  });
+                }}
+                chevron
+              />
+            ) : null}
             <ListRow icon={Activity} title={t('settings.diagnostics')} subtitle={t('settings.diagnosticsDesc')} onClick={() => navigate({ name: 'diagnostics' })} chevron />
+            {!STORE_SHELL ? (
+              <>
+                <ListRow
+                  icon={Send}
+                  title={t('diagnostics.sendReport')}
+                  subtitle={t('diagnostics.sendReportDesc')}
+                  onClick={() => promptAndSendDiagnosticReport()}
+                  chevron
+                />
+                <ListRow
+                  icon={Activity}
+                  title={t('diagnostics.autoReport')}
+                  subtitle={t('diagnostics.autoReportDesc')}
+                  value={current.autoReportErrors ? t('common.on') : t('common.off')}
+                  onClick={() =>
+                    toggleValue(t('diagnostics.autoReport'), current.autoReportErrors, (value) => {
+                      set({ autoReportErrors: value });
+                    })
+                  }
+                  chevron
+                />
+              </>
+            ) : null}
             <ListRow
               icon={Activity}
               title={t('settings.diagLog')}
