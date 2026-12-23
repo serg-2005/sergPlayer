@@ -39,4 +39,5 @@ android-full.bat
 release-full.bat
 tools/publish-release.mjs
 MyTVApp_old/
-
+!Github_release-full.bat
+!Github_SergPlayer-sync-clean.bat
