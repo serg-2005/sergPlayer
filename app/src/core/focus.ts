@@ -1,4 +1,5 @@
 import type { NavCommand } from './keys';
+import { isPointerActive } from './pointer-activity';
 import { pinRail, releaseRail } from './rail-state';
 
 export type ScopeId = 'rail' | 'content' | 'overlay';
@@ -126,10 +127,13 @@ function scrollIntoView(el: HTMLElement): void {
   if (customVScroll && el.offsetWidth > 0) {
     const rowScroller = el.closest<HTMLElement>('.row-scroll');
     if (rowScroller) {
-      const margin = 14;
-      const elLeft = el.offsetLeft;
-      const elRight = elLeft + el.offsetWidth;
+      const margin = 18;
       const curLeft = rowScroller.scrollLeft;
+      const elLeft =
+        el.offsetParent === rowScroller
+          ? el.offsetLeft
+          : el.getBoundingClientRect().left - rowScroller.getBoundingClientRect().left + curLeft;
+      const elRight = elLeft + el.offsetWidth;
       const viewRight = curLeft + rowScroller.clientWidth;
       if (elLeft - margin < curLeft) {
         rowScroller.scrollLeft = Math.max(0, elLeft - margin);
@@ -661,6 +665,7 @@ export function moveFocus(direction: NavCommand): boolean {
 
 /** Used by the air mouse: hovering an element gives it TV focus without scrolling/paging. */
 export function hoverFocus(el: HTMLElement): void {
+  if (!isPointerActive()) return;
   const scopeEl = el.closest<HTMLElement>('[data-nav-scope]');
   const scope = (scopeEl?.getAttribute('data-nav-scope') as ScopeId) || 'content';
   if (activeScope === 'overlay') {

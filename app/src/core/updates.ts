@@ -151,16 +151,6 @@ async function fetchLatestReleaseJson(): Promise<unknown> {
 
 export async function checkForUpdates(options: { force?: boolean } = {}): Promise<UpdateInfo | null> {
   if (STORE_SHELL) return null;
-  if (!options.force) {
-    const cached = readCachedUpdate();
-    if (cached) {
-      const skipped = getSkippedUpdateVersion();
-      if (cached.hasUpdate && cached.version !== skipped) {
-        availableUpdate.value = cached;
-      }
-      return cached;
-    }
-  }
 
   updateChecking.value = true;
   try {
@@ -176,6 +166,16 @@ export async function checkForUpdates(options: { force?: boolean } = {}): Promis
     }
     return info;
   } catch {
+    if (!options.force) {
+      const cached = readCachedUpdate();
+      if (cached) {
+        const skipped = getSkippedUpdateVersion();
+        if (cached.hasUpdate && cached.version !== skipped) {
+          availableUpdate.value = cached;
+        }
+        return cached;
+      }
+    }
     return null;
   } finally {
     updateChecking.value = false;

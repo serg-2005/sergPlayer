@@ -4,7 +4,7 @@ import { ArrowLeft, Database, Send, Trash2 } from 'lucide-preact';
 import { STORE_SHELL } from '../../core/build';
 import { formatLogEntries, promptAndSendDiagnosticReport, reportSending } from '../../core/diagnostics-report';
 import { logger, type LogEntry } from '../../core/logger';
-import { platformInfo } from '../../core/platform';
+import { fetchWebOSDeviceInfo, platformInfo, webOSDeviceInfo } from '../../core/platform';
 import { goBack } from '../../core/router';
 import { t } from '../../core/i18n';
 import { estimateStorage } from '../../data/cache';
@@ -22,11 +22,13 @@ function bytes(value: number): string {
 export function DiagnosticsScreen(): JSX.Element {
   const [storage, setStorage] = useState<{ usage: number; quota: number } | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>(() => logger.snapshot());
+  void webOSDeviceInfo.value;
   const platform = platformInfo();
   const sending = reportSending.value;
 
   useEffect(() => {
     void estimateStorage().then(setStorage);
+    void fetchWebOSDeviceInfo();
     return logger.subscribe(setLogs);
   }, []);
 
@@ -91,6 +93,15 @@ export function DiagnosticsScreen(): JSX.Element {
             <span>webOS</span>
             <b>{platform.isWebOS ? platform.webOSVersion || t('diagnostics.yes') : t('diagnostics.browserNo')}</b>
           </div>
+          {platform.modelName ? (
+            <div class="diag-kv">
+              <span>{t('diagnostics.model')}</span>
+              <b>
+                {platform.modelName}
+                {platform.capabilities?.length ? ` (${platform.capabilities.join(', ')})` : ''}
+              </b>
+            </div>
+          ) : null}
           <div class="diag-kv">
             <span>{t('diagnostics.screen')}</span>
             <b>{platform.screen}</b>

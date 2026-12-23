@@ -64,9 +64,11 @@ export function VirtualList<T>({
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
     if (observer && rootRef.current) observer.observe(rootRef.current);
     window.addEventListener('resize', measure);
+    window.addEventListener('sp-content-resize', measure);
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', measure);
+      window.removeEventListener('sp-content-resize', measure);
     };
   }, []);
 

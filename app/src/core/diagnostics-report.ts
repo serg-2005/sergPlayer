@@ -2,9 +2,11 @@ import { signal } from '@preact/signals';
 import { STORE_SHELL } from './build';
 import { t } from './i18n';
 import { logger, type LogEntry } from './logger';
-import { platformInfo } from './platform';
+import { fetchWebOSDeviceInfo, platformInfo } from './platform';
 import { settings } from './settings';
-import { moduleRecords } from '../modules/registry';
+import { estimateStorage } from '../data/cache';
+import { moduleRecords, networkRelays } from '../modules/registry';
+import { sources } from '../store/sources';
 import { openDialog, toast } from '../store/ui';
 
 const REPORT_KEY = 'sp4rep_7c2e9a4f1b8d3065';
@@ -15,11 +17,21 @@ const REPORT_ENDPOINTS = [
   'https://sp-edge-gw-uk.vercel.app/report',
 ];
 
+const CATALOG_PROBE_URL = 'https://sergplayer-catalog.alconet.workers.dev/index.json';
+const MIRROR_PROBE_URL = 'https://raw.githubusercontent.com/serg-2005/sergPlayer/catalog-mirror/index.json';
+
 const AUTO_REPORT_COOLDOWN_MS = 5 * 60 * 1000;
 let lastAutoReportAt = 0;
 let lastAutoReportSignature = '';
 
 export const reportSending = signal(false);
+
+interface EndpointProbe {
+  ok: boolean;
+  ms: number;
+  status?: number;
+  error?: string;
+}
 
 function redactSensitive(raw: string): string {
   return raw
@@ -53,6 +65,44 @@ export function formatLogEntries(entries: LogEntry[], limit = 45): string[] {
   });
 }
 
+async function probeUrl(url: string, timeoutMs = 3500): Promise<EndpointProbe> {
+  const t0 = Date.now();
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: 'GET', cache: 'no-store', signal: ctrl.signal });
+    const ms = Date.now() - t0;
+    if (!res.ok) return { ok: false, ms, status: res.status, error: `HTTP ${res.status}` };
+    return { ok: true, ms, status: res.status };
+  } catch (err) {
+    const ms = Date.now() - t0;
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const msg = isAbort ? 'timeout' : err instanceof Error ? err.message : String(err);
+    return { ok: false, ms, error: msg.slice(0, 60) };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function collectNetworkDiagnostics(): Promise<{
+  catalog: EndpointProbe;
+  mirror: EndpointProbe;
+  gatewaysEnabled?: boolean;
+  gateways?: { name: string; ok: boolean; ms: number; error?: string }[];
+}> {
+  const relayWithProbe = networkRelays.value.find((relay) => typeof relay.probeGateways === 'function');
+  const [catalog, mirror, gwProbe] = await Promise.all([
+    probeUrl(CATALOG_PROBE_URL, 3500),
+    probeUrl(MIRROR_PROBE_URL, 3500),
+    relayWithProbe?.probeGateways ? relayWithProbe.probeGateways(3500).catch(() => null) : Promise.resolve(null),
+  ]);
+  return {
+    catalog,
+    mirror,
+    ...(gwProbe ? { gatewaysEnabled: gwProbe.enabled, gateways: gwProbe.items } : {}),
+  };
+}
+
 export interface DiagnosticReportOptions {
   kind: 'manual' | 'player-error';
   comment?: string;
@@ -69,19 +119,37 @@ export async function sendDiagnosticReport(opts: DiagnosticReportOptions): Promi
   }
 
   try {
+    const [, storage, network] = await Promise.all([
+      fetchWebOSDeviceInfo().catch(() => null),
+      Promise.race([
+        estimateStorage().catch(() => null),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1200)),
+      ]),
+      collectNetworkDiagnostics().catch(() => null),
+    ]);
+
     const activeModules = moduleRecords.value
       .filter((record) => record.enabled)
       .map((record) => `${record.id}@${record.manifest.version}`);
 
+    const curSettings = settings.value;
     const payload = JSON.stringify({
       kind: opts.kind,
       appVersion: __APP_VERSION__,
       buildTime: __BUILD_TIME__,
       platform: platformInfo(),
+      appInfo: {
+        language: curSettings.language,
+        skin: curSettings.skin,
+        playerEngine: curSettings.playerEngine,
+        sourcesCount: sources.value.length,
+        storage: storage ? { usageMb: +(storage.usage / (1024 * 1024)).toFixed(1), quotaMb: +(storage.quota / (1024 * 1024)).toFixed(0) } : undefined,
+      },
+      network: network || undefined,
       comment: opts.comment ? redactSensitive(opts.comment.trim()).slice(0, 500) : undefined,
       error: opts.error ? redactSensitive(opts.error.trim()).slice(0, 400) : undefined,
       activeModules,
-      logs: formatLogEntries(logger.snapshot(), 45),
+      logs: formatLogEntries(logger.snapshot(), 35),
     });
 
     let lastErr = '';

@@ -690,6 +690,7 @@ const ru: Dict = {
   'diagnostics.copyFailed': 'Не удалось скопировать',
   'diagnostics.ua': 'User-Agent',
   'diagnostics.screen': 'Экран',
+  'diagnostics.model': 'Модель ТВ',
   'diagnostics.disabledCount': 'Отключённых функций: {n}',
 
   'kb.space': 'Пробел',
@@ -1585,6 +1586,7 @@ const en: Dict = {
   'diagnostics.copyFailed': 'Copy failed',
   'diagnostics.ua': 'User-Agent',
   'diagnostics.screen': 'Screen',
+  'diagnostics.model': 'TV Model',
   'diagnostics.disabledCount': 'Disabled features: {n}',
   'kb.space': 'Space',
   'kb.backspace': 'Delete',

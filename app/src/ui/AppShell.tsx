@@ -15,6 +15,7 @@ import { resetRoute, routeStack } from '../core/router';
 import { activeScopeId, focusElement, focusedElement, setActiveScope } from '../core/focus';
 import { settings } from '../core/settings';
 import { SHOW_HOME } from '../core/build';
+import { isPointerActive } from '../core/pointer-activity';
 import { t } from '../core/i18n';
 import { formatCalendar, formatClock } from '../core/utils';
 import { cancelRailHide, closeRail, pinRail, railOpen, releaseRail, scheduleRailHide } from '../core/rail-state';
@@ -109,6 +110,7 @@ function RailEdge(): JSX.Element {
       class="rail-edge"
       aria-hidden="true"
       onMouseEnter={() => {
+        if (!isPointerActive()) return;
         pinRail('edge');
         // The ear disappears when the menu opens; by then the rail's own
         // hover pin has taken over, so this temporary pin can be released.
@@ -222,6 +224,14 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
   }, []);
 
   useEffect(() => {
+    // Notify lists/grids that cannot rely on ResizeObserver (webOS 3/4 / Chrome 53).
+    const fire = () => window.dispatchEvent(new Event('sp-content-resize'));
+    fire();
+    const timer = window.setTimeout(fire, 260);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  useEffect(() => {
     // The drawer is closed from the start; when it is opened it gets out of
     // the way again once the remote/mouse is working with the content.
     scheduleRailHide(8000);
@@ -235,6 +245,7 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
       <header
         class="topbar"
         onMouseEnter={() => {
+          if (!isPointerActive()) return;
           if (Date.now() - pickedAt.current < 1000) return;
           pinRail('topbar');
         }}
@@ -255,6 +266,7 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
         data-nav-scope="rail"
         aria-label={t('nav.ariaLabel')}
         onMouseEnter={() => {
+          if (!isPointerActive()) return;
           if (Date.now() - pickedAt.current < 1000) return;
           pinRail('hover');
           armHoverHide();
