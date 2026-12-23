@@ -1,4 +1,5 @@
 import type { JSX } from 'preact';
+import { signal } from '@preact/signals';
 import { memo } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
@@ -389,13 +390,36 @@ export function resolveCatalogBase(): string {
   return url;
 }
 
+const GITHUB_CATALOG_MIRROR = 'https://raw.githubusercontent.com/serg-2005/sergPlayer/catalog-mirror/';
+const MIRROR_STICKY_MS = 30 * 60 * 1000;
+let activeCatalogMirrorUntil = 0;
+const catalogMirrorVersion = signal(0);
+
+function isOfficialWorkersCatalog(base: string): boolean {
+  return /sergplayer-catalog\.alconet\.workers\.dev/i.test(base);
+}
+
+function effectiveCatalogAssetBase(base: string): string {
+  void catalogMirrorVersion.value;
+  if (isOfficialWorkersCatalog(base) && Date.now() < activeCatalogMirrorUntil) {
+    return GITHUB_CATALOG_MIRROR;
+  }
+  return base;
+}
+
 function resolveCatalogAsset(base: string, raw?: string): string | undefined {
   const val = String(raw || '').trim();
   if (!val) return undefined;
-  if (/^(?:https?:|blob:|data:|file:)/i.test(val)) return val;
-  if (!base) return val;
+  const assetBase = effectiveCatalogAssetBase(base);
+  if (/^(?:https?:|blob:|data:|file:)/i.test(val)) {
+    if (assetBase === GITHUB_CATALOG_MIRROR && /^https?:\/\/sergplayer-catalog\.alconet\.workers\.dev\//i.test(val)) {
+      return val.replace(/^https?:\/\/sergplayer-catalog\.alconet\.workers\.dev\//i, GITHUB_CATALOG_MIRROR);
+    }
+    return val;
+  }
+  if (!assetBase) return val;
   try {
-    return new URL(val.replace(/^\/+/, ''), base).href;
+    return new URL(val.replace(/^\/+/, ''), assetBase).href;
   } catch {
     return val;
   }
@@ -405,6 +429,93 @@ function formatRatingChip(item: CatalogItem): string | undefined {
   if (item.ratingKp) return t('home.kp', { score: Number(item.ratingKp).toFixed(1) });
   if (item.ratingImdb) return `IMDb ${Number(item.ratingImdb).toFixed(1)}`;
   return undefined;
+}
+
+const LOW_QUALITY_RE = /(?:\b(?:cam|cam-?rip|hd-?cam(?:-?rip)?|ts|ts-?rip|hd-?ts(?:-?rip)?|super-?ts|s-?ts|tc|tc-?rip|hd-?tc(?:-?rip)?|telesynch?|telecine?|dvd-?scr|bd-?scr|hd-?scr|scr|scr-?rip|screen-?rip|screener|workprint)\b|экранк|камрип|тсрип|звук\s+с\s+(?:тс|ts|cam)|\[тс\]|\(тс\))/i;
+const REF_CODEC_KEY = 'sP4#n0v1nkI!r3fK3y_2026';
+const probedCatalogQuality = new Map<string, string>();
+
+function pickLowQualityTag(text: string): string {
+  if (/\b(?:hd-?ts(?:-?rip)?|ts|ts-?rip|super-?ts|s-?ts|telesynch?)\b|тсрип|\[тс\]|\(тс\)|звук\s+с\s+(?:тс|ts)/i.test(text)) return 'TS';
+  if (/\b(?:hd-?tc(?:-?rip)?|tc|tc-?rip|telecine?)\b/i.test(text)) return 'TC';
+  if (/\b(?:dvd-?scr|bd-?scr|hd-?scr|scr|scr-?rip|screen-?rip|screener|workprint)\b/i.test(text)) return 'SCR';
+  return 'CAM';
+}
+
+function stripLowQualityFromBadge(badge?: string): string | undefined {
+  if (!badge) return undefined;
+  const cleaned = badge
+    .split(/\s*·\s*/)
+    .map((s) => s.trim())
+    .filter((s) => s && !/^(?:cam|ts|tc|scr|экранка)$/i.test(s))
+    .join(' · ');
+  return cleaned || undefined;
+}
+
+function decodeCatalogToken(token?: string): Record<string, unknown> | null {
+  const raw = String(token || '').trim();
+  if (!raw.startsWith('sp1.')) return null;
+  const payload = raw.slice(4);
+  if (!payload) return null;
+  try {
+    let b64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4;
+    if (pad > 0) b64 += '===='.slice(pad);
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    const kLen = REF_CODEC_KEY.length;
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i) ^ REF_CODEC_KEY.charCodeAt(i % kLen) ^ ((i * 31 + 17) & 0xff);
+    }
+    const parsed = JSON.parse(new TextDecoder('utf-8').decode(out));
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function inferLowQualityFromCatalogItem(item: CatalogItem): string {
+  const q = String(item.quality || '');
+  const refs = decodeCatalogToken(item.k);
+  if (!refs) return q && LOW_QUALITY_RE.test(q) ? pickLowQualityTag(q) : '';
+  const rows: { q: string; raw: string }[] = [];
+  const specs: Array<[string, number, number]> = [
+    ['rt', 1, 5],
+    ['nnm', 1, 4],
+    ['rtr', 2, 6],
+    ['jr', 1, 5],
+  ];
+  for (const [code, qIdx, rawIdx] of specs) {
+    const list = refs[code];
+    if (!Array.isArray(list)) continue;
+    for (const r of list) {
+      if (Array.isArray(r)) rows.push({ q: String(r[qIdx] || ''), raw: String(r[rawIdx] || '') });
+      else if (r && typeof r === 'object') {
+        const obj = r as Record<string, unknown>;
+        rows.push({ q: String(obj.quality || ''), raw: String(obj.rawTitle || '') });
+      }
+    }
+  }
+  if (!rows.length) return q && LOW_QUALITY_RE.test(q) ? pickLowQualityTag(q) : '';
+  let label = '';
+  for (const r of rows) {
+    const combined = `${r.q} ${r.raw}`;
+    if (!LOW_QUALITY_RE.test(combined)) return '';
+    if (!label) label = pickLowQualityTag(combined);
+  }
+  return label;
+}
+
+function needsExternalQualityProbe(item: CatalogItem): boolean {
+  if (item.kind !== 'movie' && !(item.kind === 'cartoon' && !/^S\d/i.test(item.badge || ''))) return false;
+  if (item.quality && LOW_QUALITY_RE.test(item.quality)) return false;
+  const refs = decodeCatalogToken(item.k);
+  if (!refs) return false;
+  for (const code of ['rt', 'nnm', 'rtr', 'jr']) {
+    const list = refs[code];
+    if (Array.isArray(list) && list.length > 0) return false;
+  }
+  return Object.keys(refs).length > 0;
 }
 
 export function toMediaItem(feedId: string, item: CatalogItem, catalogBase = ''): MediaItem {
@@ -428,7 +539,7 @@ export function toMediaItem(feedId: string, item: CatalogItem, catalogBase = '')
     logo: poster,
     rating,
     ratingImdb,
-    quality: item.quality || undefined,
+    quality: inferLowQualityFromCatalogItem(item) || item.quality || undefined,
     year: item.year || undefined,
     country: item.country || undefined,
     genres: item.genres || undefined,
@@ -436,10 +547,54 @@ export function toMediaItem(feedId: string, item: CatalogItem, catalogBase = '')
     actors: Array.isArray(item.actors) && item.actors.length ? item.actors : undefined,
     actorProfiles,
     directors: Array.isArray(item.directors) && item.directors.length ? item.directors : undefined,
-    badge: item.badge || undefined,
+    badge: stripLowQualityFromBadge(item.badge),
     translation: item.translation || undefined,
     description: item.description || undefined,
   };
+}
+
+async function fetchCatalogFileText(base: string, file: string): Promise<string> {
+  const hasMirror = isOfficialWorkersCatalog(base);
+  const preferMirror = hasMirror && Date.now() < activeCatalogMirrorUntil;
+  const candidates = hasMirror
+    ? (preferMirror ? [GITHUB_CATALOG_MIRROR, base] : [base, GITHUB_CATALOG_MIRROR])
+    : [base];
+
+  let firstErr: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidateBase = candidates[i];
+    const targetUrl = `${candidateBase}${file}`;
+    const timeoutMs = candidates.length > 1 && i === 0 ? 5_500 : 10_000;
+    try {
+      const text = await fetchText(targetUrl, { timeoutMs, identity: false });
+      if (candidateBase === GITHUB_CATALOG_MIRROR && hasMirror) {
+        const wasActive = Date.now() < activeCatalogMirrorUntil;
+        activeCatalogMirrorUntil = Date.now() + MIRROR_STICKY_MS;
+        if (!wasActive) catalogMirrorVersion.value += 1;
+      } else if (candidateBase === base && activeCatalogMirrorUntil > 0) {
+        activeCatalogMirrorUntil = 0;
+        catalogMirrorVersion.value += 1;
+      }
+      return text;
+    } catch (err) {
+      if (!firstErr) firstErr = err;
+    }
+  }
+
+  for (const candidateBase of candidates) {
+    try {
+      const text = await fetchProxiedText(`${candidateBase}${file}`);
+      if (candidateBase === GITHUB_CATALOG_MIRROR && hasMirror) {
+        activeCatalogMirrorUntil = Date.now() + MIRROR_STICKY_MS;
+        catalogMirrorVersion.value += 1;
+      }
+      return text;
+    } catch {
+      /* try next candidate */
+    }
+  }
+
+  throw firstErr instanceof Error ? firstErr : new Error(t('home.loadFailed'));
 }
 
 async function fetchHomePayload(base: string, force = false): Promise<HomeCatalogPayload> {
@@ -449,16 +604,7 @@ async function fetchHomePayload(base: string, force = false): Promise<HomeCatalo
     return cached.data;
   }
 
-  let raw = '';
-  try {
-    raw = await fetchText(url, { timeoutMs: 15_000, identity: false });
-  } catch (directErr) {
-    try {
-      raw = await fetchProxiedText(url);
-    } catch {
-      throw directErr;
-    }
-  }
+  const raw = await fetchCatalogFileText(base, 'home.json');
 
   const parsed = JSON.parse(raw) as HomeCatalogPayload;
   if (!parsed || !Array.isArray(parsed.rows)) {
@@ -481,16 +627,7 @@ async function fetchTopItems(base: string, force = false): Promise<CatalogItem[]
     return cached.items;
   }
 
-  let raw = '';
-  try {
-    raw = await fetchText(url, { timeoutMs: 15_000, identity: false });
-  } catch (directErr) {
-    try {
-      raw = await fetchProxiedText(url);
-    } catch {
-      throw directErr;
-    }
-  }
+  const raw = await fetchCatalogFileText(base, 'top.json');
 
   const parsed = JSON.parse(raw) as { items?: CatalogItem[] };
   const items = Array.isArray(parsed?.items) ? parsed.items : [];
@@ -647,7 +784,7 @@ const HomeSwimlaneRow = memo(function HomeSwimlaneRow({
                 item={entry.media}
                 poster
                 badge={entry.chip}
-                mark={entry.item.localMark || entry.item.quality}
+                mark={entry.item.localMark || entry.media.quality || entry.item.quality}
                 progress={entry.item.localProgress}
                 favorite={isFav}
                 longPressOk={Boolean(entry.fKey)}
@@ -685,6 +822,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
   const [homeFontScale, setHomeFontScale] = useState<number>(() => readClampedScale(HOME_FONT_SCALE_KEY, 75, 175, 100));
   const [reorderOpen, setReorderOpen] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+  const [probedQualityTick, setProbedQualityTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [topItems, setTopItems] = useState<CatalogItem[] | null>(null);
   const [state, setState] = useState<{
@@ -848,6 +986,29 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     return list;
   }, [topItems, state.payload]);
 
+  useEffect(() => {
+    const candidates = poolItems.filter((it) => !probedCatalogQuality.has(it.id) && needsExternalQualityProbe(it));
+    if (!candidates.length) return;
+    let cancelled = false;
+    for (const it of candidates.slice(0, 6)) {
+      const probeUrl = `novinki://item/top/${encodeURIComponent(it.id)}`;
+      const parser = parserForUrl(probeUrl);
+      if (!parser || typeof parser.loadItemInfo !== 'function') continue;
+      probedCatalogQuality.set(it.id, '');
+      Promise.resolve(parser.loadItemInfo(probeUrl))
+        .then((info) => {
+          const q = String(info?.quality || '').trim();
+          const low = q && LOW_QUALITY_RE.test(q) ? pickLowQualityTag(q) : '';
+          probedCatalogQuality.set(it.id, low);
+          if (low && !cancelled) setProbedQualityTick((n) => n + 1);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [poolItems, moduleRecords.value]);
+
   const customMap = useMemo(
     () => new Map<string, CustomHomeCategory>(categories.custom.map((c) => [c.id, c])),
     [categories.custom],
@@ -1008,12 +1169,21 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     const hiddenSet = new Set(categories.hidden);
     const ordered: (CatalogRowFeed & { customDef?: CustomHomeCategory & { labelKey?: string } })[] = [];
 
+    const resolveBadQuality = (item: CatalogItem): string =>
+      inferLowQualityFromCatalogItem(item) || probedCatalogQuality.get(item.id) || '';
+
     const decorateCatalogRow = (_feedId: string, list: CatalogItem[]): CatalogItem[] =>
-      list.map((item) => ({
-        ...item,
-        favSourceId: item.favSourceId || novinkiSourceId,
-        favItemId: item.favItemId || `novinki:${item.id}`,
-      }));
+      list.map((item) => {
+        const badQ = resolveBadQuality(item);
+        const cleanBadge = stripLowQualityFromBadge(item.badge);
+        return {
+          ...item,
+          badge: cleanBadge,
+          ...(badQ ? { quality: badQ } : {}),
+          favSourceId: item.favSourceId || novinkiSourceId,
+          favItemId: item.favItemId || `novinki:${item.id}`,
+        };
+      });
 
     for (const id of categories.order) {
       if (hiddenSet.has(id)) continue;
@@ -1059,6 +1229,10 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
             const text = [it.title, it.genres].filter(Boolean).join(' ');
             return it.kind !== 'humor' && !DOC_EXCLUDE_RE.test(text) && !HUMOR_RE.test(text);
           });
+          const dropped = found.items.length - items.length;
+          total = dropped > 0 ? Math.max(items.length, found.total - dropped) : found.total;
+        } else if (found.id === 'top_rated' || found.id === 'watching') {
+          items = items.filter((it) => !resolveBadQuality(it));
           const dropped = found.items.length - items.length;
           total = dropped > 0 ? Math.max(items.length, found.total - dropped) : found.total;
         }
@@ -1117,6 +1291,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     watchedCatalogItems,
     favoriteCatalogAll,
     novinkiSourceId,
+    probedQualityTick,
     lang.value,
   ]);
 

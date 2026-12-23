@@ -1054,6 +1054,12 @@ svg {
   background: #fbbf24;
 }
 
+.tile-mark.is-bad {
+  color: #ffffff;
+  background: #dc2626;
+  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.55);
+}
+
 /* Promotional tiles must be unmistakable: a warn-coloured outline, a slightly
    tinted background and a solid «Реклама»/«Ad» badge. */
 .ad-tile {

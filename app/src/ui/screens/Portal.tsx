@@ -1595,7 +1595,7 @@ export function PortalScreen({
     const cachedBatch = new Map<string, { logo?: string; quality?: string }>();
     for (let index = 0; index < page.items.length; index++) {
       const item = page.items[index];
-      if (item.logo) continue;
+      if (item.logo && item.quality !== '') continue;
       const target = item.detailUrl || item.url;
       if (!target || posterAttemptedRef.current.has(target)) continue;
       posterAttemptedRef.current.add(target);
@@ -1695,7 +1695,7 @@ export function PortalScreen({
           .then((info) => {
             if (!info) return;
             const patch = { logo: info.logo, quality: info.quality };
-            if (patch.logo) posterCache.set(target, patch);
+            if (patch.logo || patch.quality) posterCache.set(target, patch);
             if (posterGenRef.current === gen) apply(target, patch);
           })
           .catch(() => undefined)

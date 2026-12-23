@@ -41,18 +41,30 @@ export async function fetchViaEdgeCascade(
   return relay.fetchText(targetUrl, relayOpts);
 }
 
+const CATALOG_PRIMARY_ORIGIN = 'https://sergplayer-catalog.alconet.workers.dev/';
+const CATALOG_GITHUB_MIRROR = 'https://raw.githubusercontent.com/serg-2005/sergPlayer/catalog-mirror/';
+
 /**
- * `<img onError>` helper: delegates retry to an installed network-relay plugin
- * when a direct poster/photo load fails.
+ * `<img onError>` helper:
+ * 1) Automatically fails over catalog `/img/*` thumbnails from `alconet.workers.dev`
+ *    to the GitHub `catalog-mirror` branch (works even with `sp.net.edge` disabled).
+ * 2) Delegates further retries to an installed network-relay plugin (`sp.net.edge`).
  */
 export function tryImageEdgeFallback(img: HTMLImageElement, originalUrl?: string): boolean {
   if (!img) return false;
   const raw = (originalUrl || img.dataset.origSrc || '').trim();
   if (!raw) return false;
+  if (!img.dataset.origSrc) img.dataset.origSrc = raw;
+
+  if (raw.startsWith(CATALOG_PRIMARY_ORIGIN) && img.dataset.mirrorTried !== '1') {
+    img.dataset.mirrorTried = '1';
+    img.src = CATALOG_GITHUB_MIRROR + raw.slice(CATALOG_PRIMARY_ORIGIN.length);
+    return true;
+  }
+
   const relay = findNetworkRelay(raw);
   if (!relay?.imageUrl) return false;
 
-  if (!img.dataset.origSrc) img.dataset.origSrc = raw;
   const step = Number(img.dataset.gwStep || '0');
   const nextUrl = relay.imageUrl(raw, step);
   if (!nextUrl) return false;

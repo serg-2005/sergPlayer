@@ -205,7 +205,11 @@ export const Tile = memo(function Tile({
           </span>
         ) : null}
         {badge ? <span class="tile-badge">{badge}</span> : null}
-        {mark ? <span class="tile-mark">{mark}</span> : null}
+        {mark ? (
+          <span class={`tile-mark ${/^(?:cam|ts|tc|scr|экранка)$/i.test(mark.trim()) ? 'is-bad' : ''}`}>
+            {mark}
+          </span>
+        ) : null}
         {posterMeta ? <div class="tile-poster-meta">{posterMeta}</div> : null}
       </div>
       <div class="tile-body">

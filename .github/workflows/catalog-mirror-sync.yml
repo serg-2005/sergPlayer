@@ -1,0 +1,52 @@
+name: Sync Catalog Mirror Branch
+
+on:
+  schedule:
+    # Runs every 2 hours shortly after catalog-builder cron (:37 UTC -> :47 UTC)
+    - cron: '47 3-19/2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: catalog-mirror-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync-catalog-mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main tools
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            tools/sync-catalog-mirror.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Restore previous catalog-mirror tree (for image cache reuse)
+        continue-on-error: true
+        run: |
+          git clone --depth 1 --branch catalog-mirror "https://github.com/${{ github.repository }}.git" catalog-mirror-dist
+          rm -rf catalog-mirror-dist/.git
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Sync JSON feeds and new thumbnails
+        run: |
+          node tools/sync-catalog-mirror.mjs --source "https://sergplayer-catalog.alconet.workers.dev/" --dir catalog-mirror-dist
+
+      - name: Publish single-commit orphan branch catalog-mirror
+        run: |
+          cd catalog-mirror-dist
+          rm -rf .git
+          git init -b catalog-mirror
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(catalog-mirror): sync $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push --force origin catalog-mirror
