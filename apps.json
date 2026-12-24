@@ -1,0 +1,28 @@
+{
+  "packages": [
+    {
+      "id": "com.serg4.player",
+      "title": "sergPlayer",
+      "iconUri": "https://raw.githubusercontent.com/serg-2005/sergPlayer/main/app/public/app-icon-film-large.png",
+      "shortDescription": "torrent player, IPTV, mediaportal",
+      "fullDescriptionUrl": "https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/description.md",
+      "sourceUrl": "https://github.com/serg-2005/sergPlayer",
+      "manifestUrl": "https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/com.serg4.player.manifest.json",
+      "manifest": {
+        "id": "com.serg4.player",
+        "version": "4.6.56",
+        "type": "web",
+        "title": "sergPlayer",
+        "appDescription": "torrent player, IPTV, mediaportal",
+        "iconUri": "https://raw.githubusercontent.com/serg-2005/sergPlayer/main/app/public/app-icon-film-large.png",
+        "sourceUrl": "https://github.com/serg-2005/sergPlayer",
+        "rootRequired": false,
+        "ipkUrl": "https://github.com/serg-2005/sergPlayer/releases/download/v4.6.56/com.serg4.player_4.6.56_full_all.ipk",
+        "ipkHash": {
+          "sha256": "c84aac29203ac796fb8ab82d5f3ba7716407fa25ca5ba1ef09674a3037f0231d"
+        },
+        "ipkSize": 3822722
+      }
+    }
+  ]
+}
