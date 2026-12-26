@@ -1,0 +1,83 @@
+{
+  "schema": 3,
+  "generatedAt": "2026-12-26T09:46:16.225Z",
+  "resources": [
+    "rt",
+    "tk",
+    "fx",
+    "sv"
+  ],
+  "home": "home.json",
+  "counts": {
+    "top": 370,
+    "ru": 127,
+    "movies": 30,
+    "series": 186,
+    "series_ru": 65,
+    "series_int": 121,
+    "cartoons": 35,
+    "anime": 65,
+    "tvshows": 33,
+    "humor": 11,
+    "top_rated": 197,
+    "watching": 279,
+    "uhd": 27
+  },
+  "feeds": [
+    {
+      "id": "movies",
+      "label": "Новинки кино",
+      "file": "movies.json"
+    },
+    {
+      "id": "series",
+      "label": "Новинки сериалов",
+      "file": "series.json"
+    },
+    {
+      "id": "series_ru",
+      "label": "Новинки сериалов российских",
+      "file": "series_ru.json"
+    },
+    {
+      "id": "series_int",
+      "label": "Новинки сериалов зарубежных",
+      "file": "series_int.json"
+    },
+    {
+      "id": "cartoons",
+      "label": "Для детей",
+      "file": "cartoons.json"
+    },
+    {
+      "id": "anime",
+      "label": "Аниме",
+      "file": "anime.json"
+    },
+    {
+      "id": "tvshows",
+      "label": "Телешоу",
+      "file": "tvshows.json"
+    },
+    {
+      "id": "humor",
+      "label": "Юмор",
+      "file": "humor.json"
+    },
+    {
+      "id": "top_rated",
+      "label": "Сейчас в топе",
+      "file": "top_rated.json"
+    },
+    {
+      "id": "watching",
+      "label": "Сейчас смотрят",
+      "file": "watching.json"
+    },
+    {
+      "id": "uhd",
+      "label": "Новинки в высоком качестве",
+      "file": "uhd.json"
+    }
+  ]
+}
