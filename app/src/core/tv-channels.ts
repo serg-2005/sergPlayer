@@ -1,10 +1,11 @@
 import { effect } from '@preact/signals';
-import type { FavoriteEntry, HistoryEntry, MediaItem, PlaybackListContext } from '../data/models';
+import type { FavoriteEntry, HistoryEntry, MediaItem, PlaybackListContext, SeriesWatchRecord } from '../data/models';
 import { ensurePlaylist, findItem } from '../store/data';
 import { activeFavoriteEntries } from '../store/favorites';
-import { history } from '../store/history';
+import { cleanHistoryTitle, history, isGenericWatchTitle, seriesProgress } from '../store/history';
 import { sources } from '../store/sources';
 import { toast } from '../store/ui';
+import { formatEpisodeBadge, normalizeSeriesKey, parseEpisodeInfo } from './episode-parse';
 import { t } from './i18n';
 import { logger } from './logger';
 import { navigate } from './router';
@@ -144,15 +145,77 @@ function favoriteProgram(
   };
 }
 
-function recentProgram(entry: HistoryEntry, sourceName: string): TvProgramPayload | null {
+function stripFileEpisode(name: string): string {
+  return String(name || '')
+    .replace(/\.[a-z0-9]{2,4}$/i, '')
+    .replace(/\bS\d{1,2}\s*[.\-_]?\s*E\d{1,3}(?:-\d{1,3})?\b.*$/i, '')
+    .replace(/\b\d{1,2}\s*[xх×]\s*\d{1,3}\b.*$/i, '')
+    .replace(/(?:\s*[-–—|•(]\s*)?(?:сезон|season)\s*\d+.*$/i, '')
+    .replace(/(?:\s*[-–—|•(]\s*)?(?:серия|сер\.?|эпизод|episode|ep\.?)\s*\d+.*$/i, '')
+    .replace(/[._]+/g, ' ')
+    .replace(/\s*[-–—|•([]+\s*$/, '')
+    .trim();
+}
+
+function canonicalRecentTitle(entry: HistoryEntry, rec?: SeriesWatchRecord): string {
+  if (entry.kind === 'live') {
+    return clean(entry.name, 256) || entry.itemId;
+  }
+  return (
+    clean(rec?.title, 256) ||
+    clean(cleanHistoryTitle(entry.seriesTitle), 256) ||
+    clean(cleanHistoryTitle(entry.list?.seriesTitle), 256) ||
+    clean(cleanHistoryTitle(entry.list?.pageTitle), 256) ||
+    clean(cleanHistoryTitle(stripFileEpisode(entry.name)), 256) ||
+    clean(entry.name, 256) ||
+    entry.itemId
+  );
+}
+
+function recentDescription(entry: HistoryEntry, title: string, rec?: SeriesWatchRecord): string | undefined {
+  if (entry.kind === 'live') {
+    return clean(entry.group, 256);
+  }
+  const parts: string[] = [];
+  const parsedEp = parseEpisodeInfo(entry.name);
+  const badge = formatEpisodeBadge(
+    rec?.lastSeason ?? entry.season ?? parsedEp?.season,
+    rec?.lastEpisode ?? entry.episode ?? parsedEp?.episode,
+  );
+  if (badge) parts.push(badge);
+  if (rec?.totalEpisodes && rec.totalEpisodes > 0) {
+    parts.push(`${rec.watchedEpisodes.length}/${rec.totalEpisodes}`);
+  }
+  const cleanName = clean(entry.name, 256);
+  const titleKey = normalizeSeriesKey(title);
+  if (cleanName && normalizeSeriesKey(cleanName) !== titleKey) {
+    parts.push(cleanName);
+  } else {
+    const cleanGroup = clean(entry.group, 256);
+    if (cleanGroup && normalizeSeriesKey(cleanGroup) !== titleKey) parts.push(cleanGroup);
+  }
+  const unique: string[] = [];
+  for (const part of parts) {
+    if (part && !unique.includes(part)) unique.push(part);
+  }
+  if (unique.length) return unique.join(' · ').slice(0, 1024);
+  return clean(entry.group, 256);
+}
+
+function recentProgram(
+  entry: HistoryEntry,
+  sourceName: string,
+  rec?: SeriesWatchRecord,
+  stableId?: string,
+): TvProgramPayload | null {
   if (!entry.itemId || !entry.url || entry.kind === 'page') return null;
-  const title = clean(entry.name, 256) || entry.itemId;
-  const description = clean(entry.group, 256) || clean(entry.seriesTitle, 256);
-  const poster = imageUrl(entry.logo, entry.list?.poster);
-  const logo = imageUrl(entry.logo);
+  const title = canonicalRecentTitle(entry, rec);
+  const description = recentDescription(entry, title, rec);
+  const poster = imageUrl(rec?.logo, entry.list?.poster, entry.logo);
+  const logo = imageUrl(entry.logo, rec?.logo);
   const startAt = positiveSeconds(entry.position);
   return {
-    id: `recent:${entry.key}`,
+    id: stableId || `recent:${entry.key}`,
     title,
     description,
     posterUri: poster,
@@ -180,20 +243,126 @@ export function buildTvChannelsPayload(): TvChannelsPayload {
   const watched = new Map(history.value.map((entry) => [entry.key, entry]));
 
   const favorites: TvProgramPayload[] = [];
+  const favSeenKeys = new Set<string>();
+  const favSeenCards = new Set<string>();
+  const favSeenPages = new Set<string>();
+  const favSeenTitles = new Set<string>();
+  const favSeenPosterDesc = new Set<string>();
   for (const entry of [...activeFavoriteEntries.value].sort((a, b) => b.addedAt - a.addedAt)) {
     if (favorites.length >= FAVORITE_LIMIT) break;
+    if (favSeenKeys.has(entry.key)) continue;
+    const isLive = entry.item.kind === 'live';
+    const cardId = entry.list?.cardId;
+    const pageUrl = entry.list?.pageUrl;
+    const rawFavTitle = entry.list?.seriesTitle || stripFileEpisode(entry.item.name);
+    const titleKey = !isLive ? normalizeSeriesKey(rawFavTitle) : '';
+    const validTitleKey = titleKey && !isGenericWatchTitle(titleKey) ? titleKey : '';
+    if (!isLive) {
+      if (cardId && favSeenCards.has(cardId)) continue;
+      if (pageUrl && favSeenPages.has(pageUrl)) continue;
+      if (validTitleKey && favSeenTitles.has(validTitleKey)) continue;
+    }
     const program = favoriteProgram(entry, sourceNames.get(entry.sourceId) || entry.sourceName, watched.get(entry.key));
-    if (program) favorites.push(program);
+    if (!program) continue;
+    const posterDescKey =
+      !isLive && program.posterUri && program.description
+        ? `${entry.sourceId}|${program.posterUri}|${program.description}`
+        : '';
+    if (posterDescKey && favSeenPosterDesc.has(posterDescKey)) continue;
+    favSeenKeys.add(entry.key);
+    if (!isLive) {
+      if (cardId) favSeenCards.add(cardId);
+      if (pageUrl) favSeenPages.add(pageUrl);
+      if (validTitleKey) favSeenTitles.add(validTitleKey);
+      if (posterDescKey) favSeenPosterDesc.add(posterDescKey);
+    }
+    favorites.push(program);
+  }
+
+  const seriesByKey = new Map<string, SeriesWatchRecord>();
+  const seriesByCardId = new Map<string, SeriesWatchRecord>();
+  const seriesByKpId = new Map<string, SeriesWatchRecord>();
+  for (const rec of seriesProgress.value) {
+    if (rec.seriesKey && !seriesByKey.has(rec.seriesKey)) seriesByKey.set(rec.seriesKey, rec);
+    if (rec.cardId && !seriesByCardId.has(rec.cardId)) seriesByCardId.set(rec.cardId, rec);
+    if (rec.kpId && !seriesByKpId.has(String(rec.kpId))) seriesByKpId.set(String(rec.kpId), rec);
   }
 
   const recent: TvProgramPayload[] = [];
-  const seen = new Set<string>();
+  const seenEntryKeys = new Set<string>();
+  const seenLiveKeys = new Set<string>();
+  const seenSeriesKeys = new Set<string>();
+  const seenCardIds = new Set<string>();
+  const seenKpIds = new Set<string>();
+  const seenPageUrls = new Set<string>();
+  const seenTitleKeys = new Set<string>();
+  const seenPosterDesc = new Set<string>();
   for (const entry of [...history.value].sort((a, b) => b.updatedAt - a.updatedAt)) {
     if (recent.length >= RECENT_LIMIT) break;
-    if (seen.has(entry.key)) continue;
-    seen.add(entry.key);
-    const program = recentProgram(entry, sourceNames.get(entry.sourceId) || '');
-    if (program) recent.push(program);
+    if (!entry.itemId || !entry.url || entry.kind === 'page') continue;
+    if (seenEntryKeys.has(entry.key)) continue;
+
+    if (entry.kind === 'live') {
+      const liveTitleKey = normalizeSeriesKey(entry.name);
+      const liveKey = liveTitleKey ? `${entry.sourceId}|${liveTitleKey}` : '';
+      if (liveKey && seenLiveKeys.has(liveKey)) continue;
+      const program = recentProgram(entry, sourceNames.get(entry.sourceId) || '');
+      if (!program) continue;
+      seenEntryKeys.add(entry.key);
+      if (liveKey) seenLiveKeys.add(liveKey);
+      recent.push(program);
+      continue;
+    }
+
+    const entryCardId = entry.cardId || entry.list?.cardId;
+    const entryKpId = entry.kpId || entry.list?.kpId;
+    const rec =
+      (entry.seriesKey ? seriesByKey.get(entry.seriesKey) : undefined) ||
+      (entryCardId ? seriesByCardId.get(entryCardId) : undefined) ||
+      (entryKpId ? seriesByKpId.get(String(entryKpId)) : undefined);
+
+    const sKey = rec?.seriesKey || entry.seriesKey;
+    const cId = rec?.cardId || entryCardId;
+    const kpId = rec?.kpId || entryKpId ? String(rec?.kpId || entryKpId) : undefined;
+    const pageUrl = rec?.pageUrl || entry.list?.pageUrl;
+    const canonTitle = canonicalRecentTitle(entry, rec);
+    const rawTitleKey = normalizeSeriesKey(canonTitle);
+    const titleKey = rawTitleKey && !isGenericWatchTitle(rawTitleKey) ? rawTitleKey : '';
+
+    if (sKey && seenSeriesKeys.has(sKey)) continue;
+    if (cId && seenCardIds.has(cId)) continue;
+    if (kpId && seenKpIds.has(kpId)) continue;
+    if (pageUrl && seenPageUrls.has(pageUrl)) continue;
+    if (titleKey && seenTitleKeys.has(titleKey)) continue;
+
+    const stableId = sKey
+      ? `recent:series:${sKey}`
+      : cId
+        ? `recent:card:${cId}`
+        : kpId
+          ? `recent:kp:${kpId}`
+          : pageUrl
+            ? `recent:page:${pageUrl}`
+            : titleKey
+              ? `recent:title:${titleKey}`
+              : `recent:${entry.key}`;
+    const program = recentProgram(entry, sourceNames.get(entry.sourceId) || '', rec, stableId);
+    if (!program) continue;
+
+    const posterDescKey =
+      program.posterUri && program.description
+        ? `${entry.sourceId}|${program.posterUri}|${program.description}`
+        : '';
+    if (posterDescKey && seenPosterDesc.has(posterDescKey)) continue;
+
+    seenEntryKeys.add(entry.key);
+    if (sKey) seenSeriesKeys.add(sKey);
+    if (cId) seenCardIds.add(cId);
+    if (kpId) seenKpIds.add(kpId);
+    if (pageUrl) seenPageUrls.add(pageUrl);
+    if (titleKey) seenTitleKeys.add(titleKey);
+    if (posterDescKey) seenPosterDesc.add(posterDescKey);
+    recent.push(program);
   }
 
   return {
@@ -353,6 +522,7 @@ export function startTvChannelsBridge(): void {
     // Track the signals that feed the channel snapshot.
     activeFavoriteEntries.value;
     history.value;
+    seriesProgress.value;
     sources.value;
     settings.value.language;
     scheduleRefresh();

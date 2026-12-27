@@ -312,6 +312,21 @@ export function setActiveScope(
       focusElement(remembered, true, options.pin ?? true);
       return;
     }
+  } else if (scope === 'rail') {
+    const root = scopeRoot('rail');
+    const activeTab = root?.querySelector<HTMLElement>('[data-nav-active="true"]');
+    if (activeTab && isElementFocusable(activeTab)) {
+      focusElement(activeTab, true, options.pin ?? true);
+      return;
+    }
+    const remembered = scopeMemory.get('rail');
+    if (remembered) {
+      if (isElementFocusable(remembered)) {
+        focusElement(remembered, true, options.pin ?? true);
+        return;
+      }
+      scopeMemory.delete('rail');
+    }
   } else {
     const remembered = scopeMemory.get(scope);
     if (remembered) {
@@ -585,6 +600,29 @@ export function moveFocus(direction: NavCommand): boolean {
     return false;
   }
 
+  // Permanent top-bar navigation: Left/Right move strictly between tabs and
+  // clamp at edges; Up does nothing; Down returns focus to content.
+  if (activeScope === 'rail') {
+    const railRoot = scopeRoot('rail');
+    if (direction === 'up') return false;
+    if (direction === 'down') {
+      const content = scopeRoot('content');
+      if (!content || !focusables(content).length) return false;
+      setActiveScope('content');
+      return true;
+    }
+    if ((direction === 'left' || direction === 'right') && railRoot) {
+      const tabs = focusables(railRoot);
+      const idx = tabs.indexOf(active);
+      if (idx < 0) return false;
+      const nextIdx = direction === 'right' ? idx + 1 : idx - 1;
+      if (nextIdx < 0 || nextIdx >= tabs.length) return false;
+      focusElement(tabs[nextIdx]);
+      return true;
+    }
+    return false;
+  }
+
   const handler = customHandlers.get(active);
   if (handler && handler(direction)) return true;
 
@@ -604,7 +642,7 @@ export function moveFocus(direction: NavCommand): boolean {
     }
 
     const activeToolbar = active.closest<HTMLElement>(
-      '.home-top-bar, .catalog-toolbar, .screen-actions, .player-bottom .player-controls',
+      '.home-top-bar, .catalog-toolbar, .screen-actions, .player-bottom .player-controls, .search-bar-outer',
     );
     if (activeToolbar) {
       const barResult = moveInToolbar(activeToolbar, active, direction);
@@ -644,21 +682,14 @@ export function moveFocus(direction: NavCommand): boolean {
   }
   if (grid) return false;
 
-  // Spatial edge transitions: the menu slides down from the top bar, so it is
-  // entered with Up and left with Down.
-  // Left at the content's left edge also opens the menu, as the README describes.
+  // Spatial edge transitions: the permanent top bar is entered with Up (or
+  // Left at the content's left edge) and left with Down.
   if ((direction === 'up' || direction === 'left') && activeScope === 'content') {
     const rail = scopeRoot('rail');
     if (rail && focusables(rail).length) {
       setActiveScope('rail');
       return true;
     }
-  }
-  if ((direction === 'down' || direction === 'right') && activeScope === 'rail') {
-    const content = scopeRoot('content');
-    if (!content || !focusables(content).length) return false;
-    setActiveScope('content');
-    return true;
   }
   return false;
 }

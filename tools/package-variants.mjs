@@ -291,7 +291,7 @@ function packageFull(modules, suffix, exportDir = '') {
 
     const indexPath = join(appCopy, 'index.html');
     const html = readFileSync(indexPath, 'utf8');
-    const marked = html.replace(/<head>/i, '<head>\n    <meta name="sp-full" content="1" />');
+    const marked = html.replace(/<head>/i, `<head>\n    <meta name="sp-full" content="1" data-variant="${suffix}" />`);
     if (marked === html) throw new Error('в собранном index.html нет <head>');
     writeFileSync(indexPath, marked);
 

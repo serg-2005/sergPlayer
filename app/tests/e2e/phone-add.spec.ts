@@ -112,7 +112,6 @@ test('starts a TV web server and adds a playlist submitted from the phone', asyn
   );
 
   await waitForApp(page);
-  await page.locator('.rail-edge').hover();
   await page.locator('.rail-item').filter({ hasText: 'Источники' }).click();
   await expect(page.getByRole('heading', { name: 'Источники' })).toBeVisible();
 
@@ -237,7 +236,6 @@ test('updates an existing playlist with the same URL and deletes from the phone'
     );
   }, ids.remove);
 
-  await page.locator('.rail-edge').hover();
   await page.locator('.rail-item').filter({ hasText: 'Источники' }).click();
   await page.locator('.screen-head').getByRole('button', { name: 'С телефона' }).click();
 

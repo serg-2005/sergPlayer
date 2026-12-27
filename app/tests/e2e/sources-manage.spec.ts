@@ -11,7 +11,6 @@ test('edits and deletes playlists from the TV, and switches the source view', as
     window.__asp.addSource({ name: 'Управляемый', type: 'm3u', url: 'http://manage.test/a.m3u' });
     window.__asp.addSource({ name: 'Второй', type: 'm3u', url: 'http://manage.test/b.m3u' });
   });
-  await page.locator('.rail-edge').hover();
   await page.locator('.rail-item').filter({ hasText: 'Источники' }).click();
   await expect(page.getByRole('heading', { name: 'Источники' })).toBeVisible();
 

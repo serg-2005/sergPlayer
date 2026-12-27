@@ -53,6 +53,22 @@ export function PlayerLayer(): JSX.Element {
   const [subSettingsOpen, setSubSettingsOpen] = useState(false);
   subSettingsOpenRef.current = subSettingsOpen;
   const [clock, setClock] = useState(Date.now());
+  const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
+  useEffect(() => {
+    const onOnline = (): void => setOnline(true);
+    const onOffline = (): void => setOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && navigator.onLine !== online) {
+      setOnline(navigator.onLine);
+    }
+  }, [snapshot.status, online]);
   const prevStatusRef = useRef(snapshot.status);
   const prevRateRef = useRef(snapshot.playbackRate || 1);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1262,6 +1278,11 @@ export function PlayerLayer(): JSX.Element {
             <div class="stream-stat">
               <div class="spinner" style={{ margin: '0 auto 0.9rem' }} />
               <div class="stream-stat-title">{t('player.torrentBuffering')}</div>
+              {!online ? (
+                <div class="player-offline-note">
+                  <WifiOff size={18} /> {t('common.offline')}
+                </div>
+              ) : null}
               {streamInfo.info ? (
                 <>
                   {streamInfo.info.title ? <div class="stream-stat-name">{streamInfo.info.title}</div> : null}
@@ -1283,6 +1304,11 @@ export function PlayerLayer(): JSX.Element {
               <div style={{ color: 'rgba(255,255,255,.75)' }}>
                 {snapshot.status === 'loading' ? t('player.loading') : t('player.buffering')}
               </div>
+              {!online ? (
+                <div class="player-offline-note">
+                  <WifiOff size={18} /> {t('common.offline')}
+                </div>
+              ) : null}
             </div>
           )}
         </div>

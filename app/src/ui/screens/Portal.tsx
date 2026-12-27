@@ -35,7 +35,14 @@ import { isPortalSource, playItems } from '../navigation';
 import { resolveCatalogBase, toMediaItem, type CatalogItem } from './Home';
 import { findParser, parserForUrl } from '../../modules/registry';
 import { dedupeCardItems, getCachedCardItems, runMissingResourceSearch, runSearchMore } from '../../data/card-search-service';
+import { resolveCachedPoster } from '../../data/poster-cache';
 import { LruMap } from '../../core/lru';
+
+const BAD_QUALITY_RE = /^(?:cam|ts|tc|scr|camrip|tsrip|dvdscr|telesync)$/i;
+
+function isBadQualityTag(q?: string): boolean {
+  return Boolean(q && BAD_QUALITY_RE.test(q.trim()));
+}
 
 const openerViewByUrl = new Map<string, 'grid' | 'list'>();
 
@@ -43,6 +50,7 @@ interface PortalRowProps {
   item: MediaItem;
   index: number;
   isFav: boolean;
+  isCardPage?: boolean;
   watchProgress: number;
   liveNow?: EpgProgramme;
   logo?: string;
@@ -61,6 +69,7 @@ const PortalRow = memo(function PortalRow({
   item,
   index,
   isFav,
+  isCardPage = false,
   watchProgress,
   liveNow,
   logo,
@@ -97,10 +106,27 @@ const PortalRow = memo(function PortalRow({
     [item.id, item.nameHtml],
   );
 
+  const isLive = item.kind === 'live';
+  const rowPoster = !isLive && !isCardPage ? resolveCachedPoster(item.logo, true) : '';
+  const showGroupPill = Boolean(
+    !isLive && item.group && !item.name.toLowerCase().startsWith(item.group.toLowerCase()),
+  );
+  const metaTokens: string[] = [];
+  if (!isLive) {
+    if (item.year) metaTokens.push(String(item.year));
+    if (item.size) metaTokens.push(item.size);
+    if (item.translation) metaTokens.push(item.translation);
+  }
+  const hasSeeds = !isLive && item.seeds != null && Number.isFinite(item.seeds);
+  const hasLeeches = !isLive && item.leeches != null && Number.isFinite(item.leeches);
+  const hasMetaLine =
+    !isLive &&
+    Boolean(showGroupPill || item.rating || item.quality || metaTokens.length || hasSeeds || hasLeeches);
+
   return (
     <button
       ref={ref}
-      class={`list-row portal-row ${liveNow ? 'live-row' : ''}`}
+      class={`list-row portal-row ${liveNow ? 'live-row' : !isLive ? 'search-result-row' : ''}`}
       data-focusable
       data-autofocus={index === 0 ? '' : undefined}
       data-longpress-ok={item.searchOn ? undefined : ''}
@@ -110,7 +136,7 @@ const PortalRow = memo(function PortalRow({
       onClick={() => onPlay(item)}
       aria-label={item.name}
     >
-      {item.kind === 'live' ? (
+      {isLive ? (
         <span class="portal-logo" aria-hidden="true">
           {logo ? (
             <img
@@ -125,6 +151,19 @@ const PortalRow = memo(function PortalRow({
             <span class="logo-initial">{item.name.slice(0, 2).toUpperCase()}</span>
           )}
         </span>
+      ) : rowPoster ? (
+        <span class="search-row-poster" aria-hidden="true">
+          <img
+            src={rowPoster}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            onError={(event) => {
+              const parent = (event.currentTarget as HTMLImageElement).parentElement;
+              if (parent) parent.style.display = 'none';
+            }}
+          />
+        </span>
       ) : null}
       <span class="list-main portal-main">
         {nameHtml ? (
@@ -132,6 +171,28 @@ const PortalRow = memo(function PortalRow({
         ) : (
           <span class="list-title">{item.name}</span>
         )}
+        {hasMetaLine ? (
+          <span class="search-row-meta">
+            {showGroupPill ? <span class="search-meta-source">{item.group}</span> : null}
+            {item.rating ? <span class="search-meta-rating">{item.rating}</span> : null}
+            {item.quality ? (
+              <span class={`search-meta-qual ${isBadQualityTag(item.quality) ? 'is-bad' : ''}`}>
+                {item.quality}
+              </span>
+            ) : null}
+            {metaTokens.map((tok, i) => (
+              <span key={i} class="search-meta-text">
+                {showGroupPill || item.rating || item.quality || i > 0 ? `· ${tok}` : tok}
+              </span>
+            ))}
+            {hasSeeds ? (
+              <span class={`search-meta-seeds ${(item.seeds || 0) > 0 ? 'is-ok' : ''}`}>
+                {showGroupPill || item.rating || item.quality || metaTokens.length ? `· ↑${item.seeds}` : `↑${item.seeds}`}
+              </span>
+            ) : null}
+            {hasLeeches ? <span class="search-meta-text">↓{item.leeches}</span> : null}
+          </span>
+        ) : null}
       </span>
       {watchProgress > 0.01 ? (
         <span class={`row-watch-badge ${watchProgress >= 0.95 ? 'done' : ''}`}>
@@ -172,6 +233,7 @@ const PortalRow = memo(function PortalRow({
 interface PortalRowsProps {
   items: MediaItem[];
   sourceId: string;
+  isCardPage?: boolean;
   favSet: Set<string>;
   favNameSet: Set<string>;
   favIdSet: Set<string>;
@@ -191,6 +253,7 @@ interface PortalRowsProps {
 const PortalRows = memo(function PortalRows({
   items,
   sourceId,
+  isCardPage = false,
   favSet,
   favNameSet,
   favIdSet,
@@ -210,6 +273,7 @@ const PortalRows = memo(function PortalRows({
             key={item.id}
             item={item}
             index={index}
+            isCardPage={isCardPage}
             isFav={
               favSet.has(favoriteKey(sourceId, item.id)) ||
               (item.kind !== 'live' &&
@@ -2398,6 +2462,7 @@ export function PortalScreen({
                     <PortalRows
                       items={renderedItems}
                       sourceId={sourceId}
+                      isCardPage={Boolean(page?.card)}
                       favSet={favSet}
                       favNameSet={favNameSet}
                       favIdSet={favIdSet}
@@ -2437,6 +2502,17 @@ export function PortalScreen({
                             dataItemId={item.id}
                             poster={item.kind !== 'live'}
                             mark={item.quality}
+                            posterMeta={
+                              [
+                                item.year ? String(item.year) : '',
+                                item.size || '',
+                                item.seeds != null ? `↑${item.seeds}` : '',
+                                item.group || '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ') || undefined
+                            }
+                            subtitle={[item.group, item.translation].filter(Boolean).join(' · ') || undefined}
                             badge={
                               item.rating
                                 ? item.rating

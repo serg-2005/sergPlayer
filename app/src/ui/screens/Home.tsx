@@ -6,14 +6,13 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ChevronRight,
   Folder,
-  Layers,
   LayoutGrid,
   List,
   Plus,
   RefreshCw,
   RotateCcw,
-  Search,
   Sparkles,
   Trash2,
 } from 'lucide-preact';
@@ -635,6 +634,8 @@ async function fetchTopItems(base: string, force = false): Promise<CatalogItem[]
   return items;
 }
 
+type OrderedHomeRow = CatalogRowFeed & { customDef?: CustomHomeCategory & { labelKey?: string } };
+
 const HomeSwimlaneRow = memo(function HomeSwimlaneRow({
   row,
   rowIndex,
@@ -644,8 +645,9 @@ const HomeSwimlaneRow = memo(function HomeSwimlaneRow({
   favNames,
   favIds,
   onOpenItem,
+  onOpenFeed,
 }: {
-  row: CatalogRowFeed;
+  row: OrderedHomeRow;
   rowIndex: number;
   catalogBase: string;
   tileScale: number;
@@ -653,7 +655,10 @@ const HomeSwimlaneRow = memo(function HomeSwimlaneRow({
   favNames: Set<string>;
   favIds: Set<string>;
   onOpenItem: (feedId: string, item: CatalogItem) => void;
+  onOpenFeed: (row: OrderedHomeRow) => void;
 }): JSX.Element {
+  const hasMore = row.total > row.items.length;
+  const totalTiles = row.items.length + (hasMore ? 1 : 0);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const leftArrowRef = useRef<HTMLButtonElement | null>(null);
   const rightArrowRef = useRef<HTMLButtonElement | null>(null);
@@ -668,9 +673,9 @@ const HomeSwimlaneRow = memo(function HomeSwimlaneRow({
     if (!el) return;
     metricsRef.current = {
       clientWidth: el.clientWidth || 1600,
-      scrollWidth: el.scrollWidth || row.items.length * 195,
+      scrollWidth: el.scrollWidth || totalTiles * 195,
     };
-  }, [row.items.length]);
+  }, [totalTiles]);
 
   const applyEdges = useCallback(() => {
     const el = scrollerRef.current;
@@ -706,7 +711,7 @@ const HomeSwimlaneRow = memo(function HomeSwimlaneRow({
       }
       window.removeEventListener('resize', onResize);
     };
-  }, [row.items.length, tileScale, measureRowMetrics, applyEdges, scheduleUpdateEdges]);
+  }, [totalTiles, tileScale, measureRowMetrics, applyEdges, scheduleUpdateEdges]);
 
   const preparedItems = useMemo(
     () =>
@@ -748,7 +753,7 @@ const HomeSwimlaneRow = memo(function HomeSwimlaneRow({
   return (
     <section class="home-row-section" data-home-row-index={rowIndex}>
       <div class="home-row-head">
-        <div class="home-row-title-wrap">
+        <div class="home-row-title-wrap" onClick={() => onOpenFeed(row)}>
           <h2 class="home-row-title">{row.label}</h2>
           <span class="home-row-count">{row.total}</span>
         </div>
@@ -795,12 +800,27 @@ const HomeSwimlaneRow = memo(function HomeSwimlaneRow({
               />
             );
           })}
+          {hasMore ? (
+            <button
+              type="button"
+              class="tile home-more-tile"
+              data-focusable
+              onClick={() => onOpenFeed(row)}
+              aria-label={`${row.label} (${row.total})`}
+            >
+              <span class="home-more-icon" aria-hidden="true">
+                <ChevronRight size={36} />
+              </span>
+              <span class="home-more-title">{row.label}</span>
+              <span class="home-more-count">({row.total})</span>
+            </button>
+          ) : null}
         </div>
         <button
           ref={rightArrowRef}
           type="button"
           tabIndex={-1}
-          class={`home-row-arrow right ${row.items.length > 1 ? 'is-active' : ''}`}
+          class={`home-row-arrow right ${totalTiles > 1 ? 'is-active' : ''}`}
           aria-hidden="true"
           onClick={() => scrollByStep(1)}
         >
@@ -1167,7 +1187,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     const byId = new Map<string, CatalogRowFeed>();
     for (const r of rows) byId.set(r.id, r);
     const hiddenSet = new Set(categories.hidden);
-    const ordered: (CatalogRowFeed & { customDef?: CustomHomeCategory & { labelKey?: string } })[] = [];
+    const ordered: OrderedHomeRow[] = [];
 
     const resolveBadQuality = (item: CatalogItem): string =>
       inferLowQualityFromCatalogItem(item) || probedCatalogQuality.get(item.id) || '';
@@ -1420,27 +1440,8 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     recoverModalFocus();
   }, [recoverModalFocus]);
 
-  const openSearch = useCallback(() => {
-    openDialog({
-      kind: 'input',
-      title: t('home.searchPrompt'),
-      value: '',
-      language: settings.value.language,
-      onApply: (value) => {
-        const q = value.trim();
-        if (!q) return;
-        navigate({
-          name: 'portal',
-          sourceId: novinkiSourceId,
-          url: `novinki://search?q=${encodeURIComponent(q)}`,
-          title: t('home.searchTitle', { q }),
-        });
-      },
-    });
-  }, [novinkiSourceId]);
-
   const openFeed = useCallback(
-    (row: CatalogRowFeed & { customDef?: CustomHomeCategory & { labelKey?: string } }) => {
+    (row: OrderedHomeRow) => {
       if (row.id === 'local:watched') {
         navigate({ name: 'history' });
         return;
@@ -1741,18 +1742,12 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
           <button class="btn portal-footer-btn" data-focusable onClick={() => setReorderOpen(true)}>
             <ArrowUpDown size={18} /> {t('home.categories')}
           </button>
-          <button class="btn portal-footer-btn" data-focusable onClick={openSearch}>
-            <Search size={18} /> {t('home.search')}
-          </button>
           <button
             class={`btn portal-footer-btn ${refreshing || state.status === 'loading' ? 'is-spinning' : ''}`}
             data-focusable
             onClick={() => setReloadTick((n) => n + 1)}
           >
             <RefreshCw size={18} /> {t('home.refresh')}
-          </button>
-          <button class="btn portal-footer-btn" data-focusable onClick={() => resetRoute({ name: 'sources' })}>
-            <Layers size={18} /> {t('nav.sources')}
           </button>
         </div>
 
@@ -1900,6 +1895,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
                 favNames={favNameSet}
                 favIds={favIdSet}
                 onOpenItem={openItem}
+                onOpenFeed={openFeed}
               />
             ))}
           </div>

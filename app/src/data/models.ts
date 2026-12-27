@@ -151,6 +151,8 @@ export interface CardQuery {
   imdbId?: string;
   poster?: string;
   description?: string;
+  /** True when invoked from the global Search screen (allows partial token matching). */
+  freeSearch?: boolean;
 }
 
 export interface CardSearchContext {

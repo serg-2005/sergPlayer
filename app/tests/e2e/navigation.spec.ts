@@ -3,7 +3,7 @@ import { addDemoThroughUi, focusText, railTo, waitForApp } from './helpers';
 
 test('boots into Sources when no default playlist is selected', async ({ page }) => {
   await waitForApp(page);
-  await expect(page.locator('.rail-item')).toHaveCount(6);
+  await expect(page.locator('.rail-item')).toHaveCount(5);
   await expect(page.getByRole('heading', { name: 'Источники' })).toBeVisible();
   expect(await focusText(page)).toBe('Добавить источник');
 
@@ -23,10 +23,7 @@ test('visits every rail destination with the D-pad', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Источники' })).toBeVisible();
 
   await railTo(page, 'Поиск');
-  await expect(page.getByRole('heading', { name: 'Поиск' })).toBeVisible();
-
-  await railTo(page, 'История');
-  await expect(page.getByRole('heading', { name: 'История' })).toBeVisible();
+  await expect(page.locator('.search-screen')).toBeVisible();
 
   await railTo(page, 'Настройки');
   await expect(page.getByRole('heading', { name: 'Настройки' })).toBeVisible();
@@ -49,21 +46,14 @@ test('keeps focus visible when leaving content for the rail', async ({ page }) =
   expect(await page.evaluate(() => window.__asp.focusDebug()?.scope)).toBe('content');
 });
 
-test('starts collapsed, reveals from the left edge and hides again', async ({ page }) => {
+test('keeps top-bar navigation visible and clamps horizontal focus', async ({ page }) => {
   await waitForApp(page);
-  // The drawer no longer opens at startup: the app starts straight into the
-  // content, without the open-then-auto-hide animation.
-  await expect(page.locator('.rail')).not.toHaveClass(/open/);
-
-  await page.locator('.rail-edge').hover();
-  await expect(page.locator('.rail')).toHaveClass(/open/);
-  await page.mouse.move(900, 500);
-  await expect(page.locator('.rail')).not.toHaveClass(/open/, { timeout: 3000 });
+  await expect(page.locator('.topbar-nav')).toBeVisible();
+  await expect(page.locator('.rail-edge')).toHaveCount(0);
 
   for (let i = 0; i < 8; i++) {
     await page.keyboard.press('ArrowLeft');
     if ((await page.evaluate(() => window.__asp.focusDebug()?.scope)) === 'rail') break;
   }
-  await expect(page.locator('.rail')).toHaveClass(/open/);
   await expect(page.locator('.rail-item.focused')).toHaveCount(1);
 });

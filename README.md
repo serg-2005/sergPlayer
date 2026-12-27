@@ -2,7 +2,7 @@
   <img src="https://github.com/serg-2005/sergPlayer/blob/main/app/public/app-icon-film-xl.jpg?raw=true" alt="sergPlayer" width="220" />
 </p>
 
-<h1 align="center">sergPlayer</h1>
+<h1 align="center">sergPlayer (WebOS)</h1>
 
 <p align="center">
   <a href="#русский">Русский</a> · <a href="#english">English</a>
@@ -12,8 +12,8 @@
 
 ## Русский
 
-Плеер для Smart TV (webOS, Android TV-в разработке): IPTV-плейлисты, каталоги FXML/JSON, EPG и воспроизведение торрентов через локальный движок. Ядро модульное: каталоги и парсеры подключаются модулями.
-
+Плеер для Smart TV (webOS): IPTV-плейлисты, каталоги FXML/JSON, EPG и воспроизведение торрентов через локальный движок. Ядро модульное: каталоги и парсеры подключаются модулями.
+[Версия для Android](https://github.com/serg-2005/SergPlayer-android)
 ### Установка
 
 `sergPlayer` ставится файлом `.ipk` в режиме разработчика LG; в LG Content Store приложения нет.
@@ -48,7 +48,8 @@
 
 ## English
 
-A player for Smart TV (webOS, Android TV planned): IPTV playlists, FXML/JSON catalogs, EPG and torrent playback through a local engine. The core is modular: catalogs and parsers are plugged in as modules.
+A player for Smart TV (webOS): IPTV playlists, FXML/JSON catalogs, EPG and torrent playback through a local engine. The core is modular: catalogs and parsers are plugged in as modules.
+[Android version](https://github.com/serg-2005/SergPlayer-android)
 
 ### Installation
 

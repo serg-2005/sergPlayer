@@ -28,7 +28,6 @@ test('opens an M3U source in the catalog with folder navigation', async ({ page 
   await page.evaluate(() => {
     window.__asp.addSource({ name: 'Large M3U', type: 'm3u', url: 'http://stream.invalid/large.m3u' });
   });
-  await page.locator('.rail-edge').hover();
   await page.locator('.rail-item').filter({ hasText: 'Источники' }).click();
   await page.locator('.source-card').filter({ hasText: 'Large M3U' }).click();
 
@@ -75,7 +74,6 @@ test('uses a flat list when a playlist has no folders', async ({ page }) => {
   await page.evaluate(() => {
     window.__asp.addSource({ name: 'Flat M3U', type: 'm3u', url: 'http://stream.invalid/flat.m3u' });
   });
-  await page.locator('.rail-edge').hover();
   await page.locator('.rail-item').filter({ hasText: 'Источники' }).click();
   await page.locator('.source-card').filter({ hasText: 'Flat M3U' }).click();
   await expect(page.locator('.portal-screen')).toBeVisible();
@@ -129,7 +127,6 @@ test('loads the guide attached to an M3U playlist', async ({ page }) => {
   await page.evaluate(() => {
     window.__asp.addSource({ name: 'Guide M3U', type: 'm3u', url: 'http://stream.invalid/guide.m3u' });
   });
-  await page.locator('.rail-edge').hover();
   await page.locator('.rail-item').filter({ hasText: 'Источники' }).click();
   await page.locator('.source-card').filter({ hasText: 'Guide M3U' }).click();
   await page.locator('.folder-row').filter({ hasText: 'Новости' }).click();

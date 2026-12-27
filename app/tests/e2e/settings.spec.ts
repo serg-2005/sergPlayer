@@ -63,9 +63,6 @@ test('opens feedback from About with a Telegram QR code', async ({ page }) => {
 
 test('air mouse can hover and click controls', async ({ page }) => {
   await waitForApp(page);
-  // The drawer starts collapsed: an air mouse opens it from the left edge.
-  await page.locator('.rail-edge').hover();
-  await expect(page.locator('.rail')).toHaveClass(/open/);
   await page.locator('.rail-item').filter({ hasText: 'Настройки' }).hover();
   await expect(page.locator('.rail-item.focused')).toContainText('Настройки');
   await page.locator('.rail-item').filter({ hasText: 'Настройки' }).click();
@@ -79,6 +76,6 @@ test('fits the 1280x720 TV surface', async ({ page }) => {
   await addDemoThroughUi(page);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(2);
-  await expect(page.locator('.rail-item')).toHaveCount(6);
+  await expect(page.locator('.rail-item')).toHaveCount(5);
   await expect(page.locator('.channel-row').first()).toBeVisible();
 });

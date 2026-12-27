@@ -10,7 +10,7 @@ async function longPressEnter(page: Page): Promise<void> {
 test('removes Favorites rail tab and shows Playlists and Parsers tiles on Sources and Home', async ({ page }) => {
   await waitForApp(page);
 
-  await expect(page.locator('.rail-item')).toHaveCount(6);
+  await expect(page.locator('.rail-item')).toHaveCount(5);
   await expect(page.locator('.rail-item').filter({ hasText: 'Избранное' })).toHaveCount(0);
 
   // Sources screen shows both always-visible tiles with star badges even when empty.

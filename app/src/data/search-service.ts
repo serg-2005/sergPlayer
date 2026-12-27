@@ -9,7 +9,11 @@ import {
 import { loadPortalPage, withPageParam, withSearch } from './portal-service';
 import { getSource, sources } from '../store/sources';
 import { resolveUrl, sortRu } from '../core/utils';
-import { engineForSource, findEngine } from '../modules/registry';
+import { cardSearchers, engineForSource, findEngine, parserForUrl } from '../modules/registry';
+import type { CardSearcherDef } from '../modules/types';
+import { MODULE_ITEMS_SOURCE } from '../core/module-pages';
+import { settings } from '../core/settings';
+import { t } from '../core/i18n';
 
 export interface SearchHit {
   sourceId: string;
@@ -205,6 +209,347 @@ export async function searchAll(query: string, limit = 400): Promise<SearchHit[]
   const local = await searchLocal(query, limit);
   const external = await searchProviders(query, limit);
   return mergeSearchHits(local, external, limit);
+}
+
+export interface SearchStreamProgress {
+  phase: 'preparing' | 'searching' | 'done';
+  currentSource: string;
+  completed: number;
+  total: number;
+  percent: number;
+  foundCount: number;
+  timedOutSources: string[];
+}
+
+function normalizeTitleKey(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^a-zа-я0-9]+/gi, '');
+}
+
+/**
+ * Extracts normalized title aliases and optional 4-digit year from raw
+ * catalog or torrent release names (e.g. "Матрица / The Matrix (1999) BDRip 1080p").
+ */
+export function extractTitleCandidates(
+  rawName: string,
+  origTitle?: string,
+): { titles: string[]; year: string } {
+  let cleaned = String(rawName || '').trim();
+  // Strip leading bracketed tags such as [4K], [1080p], [S01E01].
+  cleaned = cleaned.replace(/^(?:\s*\[[^\]]*\]\s*)+/, '');
+
+  const yearMatch = /(?:19|20)\d{2}/.exec(cleaned);
+  const year = yearMatch ? yearMatch[0] : '';
+
+  // Drop trailing year/release metadata and quality or season suffixes.
+  cleaned = cleaned
+    .replace(/\s*[\(\[]\s*(?:19|20)\d{2}\b.*$/, '')
+    .replace(/\s+\b(?:19|20)\d{2}\b.*$/, '')
+    .replace(/\s+\b(?:bdrip|bdremux|web-?dl|web-?rip|webrip|hdrip|hdtv|dvdrip|remux|1080p|2160p|720p|4k|hevc|uhd|s\d{2}(?:e\d{2})?)\b.*$/i, '')
+    .replace(/\s+\b\d+(?:\s*[-–]\s*\d+)?\s*сезон.*$/i, '')
+    .trim();
+
+  const seen = new Set<string>();
+  const titles: string[] = [];
+  const addCandidate = (value: string | undefined): void => {
+    const key = normalizeTitleKey(value || '');
+    if (key.length < 2 || seen.has(key)) return;
+    seen.add(key);
+    titles.push(key);
+  };
+
+  for (const part of cleaned.split(/\s*[\/|]\s*/)) {
+    addCandidate(part);
+  }
+  if (origTitle) addCandidate(origTitle);
+
+  return { titles, year };
+}
+
+function isUsablePosterUrl(raw?: string): raw is string {
+  if (!raw) return false;
+  const val = String(raw).trim();
+  return val.length > 0 && /^(?:https?:\/\/|\.{0,2}\/|data:image\/)/i.test(val);
+}
+
+function searchHitDedupeKey(hit: SearchHit): string {
+  const url = String(hit.item.url || '').trim();
+  const btih = /btih:([a-f0-9]{32,40})/i.exec(url);
+  if (btih) return `btih:${btih[1].toLowerCase()}`;
+  if (url) return `url:${url.toLowerCase()}`;
+  return `${hit.sourceId}|${hit.item.id}`;
+}
+
+async function runSearcherWithTimeout(
+  searcher: CardSearcherDef,
+  query: string,
+  timeoutMs: number,
+  outerSignal?: AbortSignal,
+): Promise<{ items: MediaItem[]; timedOut: boolean }> {
+  if (outerSignal?.aborted) return { items: [], timedOut: false };
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const onAbort = (): void => {
+    try {
+      ctrl?.abort();
+    } catch {
+      /* ignore */
+    }
+  };
+  outerSignal?.addEventListener('abort', onAbort);
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const work = searcher.search({ title: query, freeSearch: true }, ctrl?.signal).then(
+      (res) => ({ items: Array.isArray(res) ? res : [], timedOut: false }),
+      () => ({ items: [] as MediaItem[], timedOut: true }),
+    );
+    const timeout = new Promise<{ items: MediaItem[]; timedOut: boolean }>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          ctrl?.abort();
+        } catch {
+          /* ignore */
+        }
+        resolve({ items: [], timedOut: true });
+      }, timeoutMs);
+    });
+    const out = await Promise.race([work, timeout]);
+    return { items: out.items, timedOut: out.timedOut || timedOut };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    outerSignal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * Streaming global search across local playlists, installed card searchers,
+ * and portal search providers. Emits per-source progress and streams fresh
+ * hits immediately as each source completes.
+ */
+export async function searchStreaming(
+  query: string,
+  opts: {
+    signal?: AbortSignal;
+    limit?: number;
+    onProgress?: (progress: SearchStreamProgress) => void;
+    onHits?: (added: SearchHit[], all: SearchHit[]) => void;
+  } = {},
+): Promise<SearchHit[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const limit = opts.limit ?? 400;
+  const perSourceTimeoutMs = Math.min(25, Math.max(5, settings.value.timeoutSec || 15)) * 1000;
+
+  const roleOrder: Record<CardSearcherDef['role'], number> = {
+    balancer: 0,
+    searcher: 1,
+    resource: 2,
+  };
+  const sortedSearchers = cardSearchers.value
+    .slice()
+    .sort((a, b) => (roleOrder[a.role] ?? 9) - (roleOrder[b.role] ?? 9));
+  const novinkiParser = parserForUrl('novinki://search');
+  const hasPortalSources = sources.value.some(portalSource);
+
+  const totalSteps =
+    1 + (novinkiParser ? 1 : 0) + sortedSearchers.length + (hasPortalSources ? 1 : 0);
+  const timedOutSources: string[] = [];
+  const accumulated: SearchHit[] = [];
+  const seen = new Set<string>();
+  const posterByTitleYear = new Map<string, string>();
+  const posterByTitle = new Map<string, string>();
+  let completed = 0;
+
+  const indexPoster = (item: MediaItem): boolean => {
+    if (!isUsablePosterUrl(item.logo)) return false;
+    const logo = item.logo.trim();
+    const { titles, year: parsedYear } = extractTitleCandidates(item.name, item.origTitle);
+    const year = String(item.year || '').trim().slice(0, 4) || parsedYear;
+    let added = false;
+    for (const titleKey of titles) {
+      if (year) {
+        const yKey = `${titleKey}|${year}`;
+        if (!posterByTitleYear.has(yKey)) {
+          posterByTitleYear.set(yKey, logo);
+          added = true;
+        }
+      }
+      if (!posterByTitle.has(titleKey)) {
+        posterByTitle.set(titleKey, logo);
+        added = true;
+      }
+    }
+    return added;
+  };
+
+  const resolvePoster = (item: MediaItem): string | undefined => {
+    if (isUsablePosterUrl(item.logo)) return item.logo.trim();
+    const { titles, year: parsedYear } = extractTitleCandidates(item.name, item.origTitle);
+    const year = String(item.year || '').trim().slice(0, 4) || parsedYear;
+    if (year) {
+      for (const titleKey of titles) {
+        const matched = posterByTitleYear.get(`${titleKey}|${year}`);
+        if (matched) return matched;
+      }
+    }
+    for (const titleKey of titles) {
+      const matched = posterByTitle.get(titleKey);
+      if (matched) return matched;
+    }
+    return undefined;
+  };
+
+  const backfillPosters = (): boolean => {
+    let changed = false;
+    for (let i = 0; i < accumulated.length; i++) {
+      const hit = accumulated[i];
+      if (isUsablePosterUrl(hit.item.logo)) continue;
+      const poster = resolvePoster(hit.item);
+      if (poster) {
+        accumulated[i] = { ...hit, item: { ...hit.item, logo: poster } };
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
+  const appendHits = (incoming: SearchHit[]): { fresh: SearchHit[]; backfilled: boolean } => {
+    let addedPoster = false;
+    for (const hit of incoming) {
+      if (hit?.item && indexPoster(hit.item)) {
+        addedPoster = true;
+      }
+    }
+    const fresh: SearchHit[] = [];
+    for (const hit of incoming) {
+      if (!hit || !hit.item || accumulated.length >= limit) continue;
+      const key = searchHitDedupeKey(hit);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const logo = isUsablePosterUrl(hit.item.logo) ? hit.item.logo.trim() : resolvePoster(hit.item);
+      const enriched = logo && logo !== hit.item.logo ? { ...hit, item: { ...hit.item, logo } } : hit;
+      accumulated.push(enriched);
+      fresh.push(enriched);
+    }
+    const backfilled = addedPoster ? backfillPosters() : false;
+    return { fresh, backfilled };
+  };
+
+  const emitProgress = (phase: SearchStreamProgress['phase'], currentSource: string): void => {
+    const percent =
+      phase === 'done'
+        ? 100
+        : phase === 'preparing'
+          ? 2
+          : Math.min(99, Math.max(2, Math.round((completed / Math.max(1, totalSteps)) * 100)));
+    opts.onProgress?.({
+      phase,
+      currentSource,
+      completed,
+      total: totalSteps,
+      percent,
+      foundCount: accumulated.length,
+      timedOutSources: timedOutSources.slice(),
+    });
+  };
+
+  emitProgress('preparing', '');
+
+  // Step 1: fast local playlists.
+  const playlistsLabel = t('search.playlistsSource');
+  if (!opts.signal?.aborted) {
+    emitProgress('searching', playlistsLabel);
+    try {
+      const local = await searchLocal(trimmed, limit);
+      if (!opts.signal?.aborted) {
+        const { fresh, backfilled } = appendHits(local);
+        if (fresh.length || backfilled) opts.onHits?.(fresh, accumulated.slice());
+      }
+    } catch {
+      /* ignore local failure */
+    }
+    completed++;
+    emitProgress('searching', playlistsLabel);
+  }
+
+  // Step 2: novinki showcase catalog (provides clean official posters first).
+  if (novinkiParser && !opts.signal?.aborted && accumulated.length < limit) {
+    const catalogLabel = novinkiParser.name || t('search.catalogSource');
+    emitProgress('searching', catalogLabel);
+    const catalogPage = await withTimeout(
+      loadPortalPage(`novinki://search?q=${encodeURIComponent(trimmed)}`, trimmed),
+      perSourceTimeoutMs,
+    );
+    if (!opts.signal?.aborted) {
+      if (catalogPage === null) {
+        timedOutSources.push(catalogLabel);
+      } else if (catalogPage.items?.length) {
+        const mapped: SearchHit[] = catalogPage.items.map((item) => ({
+          sourceId: MODULE_ITEMS_SOURCE,
+          sourceName: catalogLabel,
+          provider: catalogLabel,
+          item,
+        }));
+        const { fresh, backfilled } = appendHits(mapped);
+        if (fresh.length || backfilled) opts.onHits?.(fresh, accumulated.slice());
+      }
+    }
+    completed++;
+    emitProgress('searching', catalogLabel);
+  }
+
+  // Step 3: installed card searchers (balancers, searchers, resources).
+  for (const searcher of sortedSearchers) {
+    if (opts.signal?.aborted || accumulated.length >= limit) break;
+    emitProgress('searching', searcher.name);
+    const { items, timedOut } = await runSearcherWithTimeout(
+      searcher,
+      trimmed,
+      perSourceTimeoutMs,
+      opts.signal,
+    );
+    if (opts.signal?.aborted) break;
+    if (timedOut) {
+      timedOutSources.push(searcher.name);
+    } else if (items.length) {
+      const mapped: SearchHit[] = items.map((item) => ({
+        sourceId: MODULE_ITEMS_SOURCE,
+        sourceName: searcher.name,
+        provider: searcher.name,
+        item,
+      }));
+      const { fresh, backfilled } = appendHits(mapped);
+      if (fresh.length || backfilled) opts.onHits?.(fresh, accumulated.slice());
+    }
+    completed++;
+    emitProgress('searching', searcher.name);
+  }
+
+  // Step 4: portal search providers.
+  if (hasPortalSources && !opts.signal?.aborted && accumulated.length < limit) {
+    const portalsLabel = t('search.portalsSource');
+    emitProgress('searching', portalsLabel);
+    const external = await withTimeout(searchProviders(trimmed, limit), perSourceTimeoutMs);
+    if (!opts.signal?.aborted) {
+      if (external === null) {
+        timedOutSources.push(portalsLabel);
+      } else if (external.length) {
+        const { fresh, backfilled } = appendHits(external);
+        if (fresh.length || backfilled) opts.onHits?.(fresh, accumulated.slice());
+      }
+    }
+    completed++;
+    emitProgress('searching', portalsLabel);
+  }
+
+  if (!opts.signal?.aborted) {
+    completed = totalSteps;
+    emitProgress('done', '');
+  }
+  return accumulated;
 }
 
 export interface FavoriteHit {

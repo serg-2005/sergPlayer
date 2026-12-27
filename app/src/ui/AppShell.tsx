@@ -2,23 +2,18 @@ import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   Blocks,
-  History,
   Home,
   Layers,
   Search,
   Settings,
-  Wifi,
-  WifiOff,
 } from 'lucide-preact';
 import type { Route } from '../data/models';
 import { resetRoute, routeStack } from '../core/router';
-import { activeScopeId, focusElement, focusedElement, setActiveScope } from '../core/focus';
+import { focusElement, focusedElement, focusFirst } from '../core/focus';
 import { settings } from '../core/settings';
 import { SHOW_HOME } from '../core/build';
-import { isPointerActive } from '../core/pointer-activity';
 import { t } from '../core/i18n';
 import { formatCalendar, formatClock } from '../core/utils';
-import { cancelRailHide, closeRail, pinRail, railOpen, releaseRail, scheduleRailHide } from '../core/rail-state';
 import type { IconComponent } from './components/common';
 import { HomeScreen } from './screens/Home';
 import { TvScreen } from './screens/Tv';
@@ -33,7 +28,7 @@ import { ModulesScreen } from './screens/Modules';
 import { DlnaScreen } from './screens/Dlna';
 
 interface NavItem {
-  id: 'home' | 'sources' | 'search' | 'history' | 'settings' | 'modules';
+  id: 'home' | 'sources' | 'search' | 'settings' | 'modules';
   label: string;
   icon: IconComponent;
 }
@@ -57,7 +52,7 @@ function activeId(route: Route): NavItem['id'] {
       return prev?.name === 'home' ? 'home' : 'sources';
     }
     case 'history':
-      return 'history';
+      return SHOW_HOME ? 'home' : 'sources';
     case 'settings':
     case 'diagnostics':
       return 'settings';
@@ -70,7 +65,6 @@ const ALL_ITEMS: NavItem[] = [
   { id: 'home', label: 'nav.home', icon: Home },
   { id: 'sources', label: 'nav.sources', icon: Layers },
   { id: 'search', label: 'nav.search', icon: Search },
-  { id: 'history', label: 'nav.history', icon: History },
   { id: 'settings', label: 'nav.settings', icon: Settings },
   { id: 'modules', label: 'nav.modules', icon: Blocks },
 ];
@@ -108,24 +102,6 @@ function ScreenForRoute({ route }: { route: Route }): JSX.Element {
   }
 }
 
-function RailEdge(): JSX.Element {
-  return (
-    <div
-      class="rail-edge"
-      aria-hidden="true"
-      onMouseEnter={() => {
-        if (!isPointerActive()) return;
-        pinRail('edge');
-        // The ear disappears when the menu opens; by then the rail's own
-        // hover pin has taken over, so this temporary pin can be released.
-        window.setTimeout(() => releaseRail('edge', 0), 500);
-      }}
-    >
-      {t('nav.menu')}
-    </div>
-  );
-}
-
 function TopbarStatus(): JSX.Element {
   const [now, setNow] = useState(new Date());
   const [online, setOnline] = useState(navigator.onLine);
@@ -146,12 +122,14 @@ function TopbarStatus(): JSX.Element {
   return (
     <div class="topbar-right">
       {online ? (
-        <span class="topbar-note">
-          <Wifi size={15} /> {t('common.online')}
+        <span class="topbar-note online">
+          <span class="status-dot" aria-hidden="true" />
+          {t('common.online')}
         </span>
       ) : (
-        <span class="topbar-note">
-          <WifiOff size={15} /> {t('common.offline')}
+        <span class="topbar-note offline">
+          <span class="status-dot" aria-hidden="true" />
+          {t('common.offline')}
         </span>
       )}
       <span class="topbar-date">{formatCalendar(now, settings.value.timezoneOffset, settings.value.language)}</span>
@@ -161,7 +139,6 @@ function TopbarStatus(): JSX.Element {
 }
 
 export function AppShell({ route }: { route: Route }): JSX.Element {
-  const open = railOpen.value;
   const current = activeId(route);
   const homeMounted = useRef(route.name === 'home');
   if (route.name === 'home') homeMounted.current = true;
@@ -186,129 +163,38 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
     return () => window.cancelAnimationFrame(raf);
   }, [returnedToHome, route]);
 
-  /** A click on a menu item must not be undone by the hover that is still
-   *  over the top bar: ignore mouse-enter for a moment afterwards. */
-  const pickedAt = useRef(0);
-  /** A pointer parked over the open menu must not keep it open for ever. */
-  const hoverTimer = useRef(0);
-  const pointerMode = useRef(false);
-  const armHoverHide = (): void => {
-    window.clearTimeout(hoverTimer.current);
-    hoverTimer.current = window.setTimeout(() => {
-      // The TV pointer keeps hovering menu items and takes TV focus with it,
-      // so the focus pin would hold the menu open forever. After a pointer
-      // idle, drop focus back to the content and close the menu outright;
-      // keyboard users keep the menu open while they navigate it.
-      if (pointerMode.current) {
-        if (activeScopeId() !== 'overlay') setActiveScope('content');
-        closeRail();
-      } else {
-        releaseRail('hover');
-      }
-    }, 3500);
-  };
-  const disarmHoverHide = (): void => {
-    window.clearTimeout(hoverTimer.current);
-    hoverTimer.current = 0;
-  };
-
-  useEffect(() => {
-    const onKey = (): void => {
-      pointerMode.current = false;
-    };
-    const onMove = (): void => {
-      pointerMode.current = true;
-    };
-    window.addEventListener('keydown', onKey, true);
-    window.addEventListener('mousemove', onMove, true);
-    return () => {
-      window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('mousemove', onMove, true);
-    };
-  }, []);
-
-  useEffect(() => {
-    // Notify lists/grids that cannot rely on ResizeObserver (webOS 3/4 / Chrome 53).
-    const fire = () => window.dispatchEvent(new Event('sp-content-resize'));
-    fire();
-    const timer = window.setTimeout(fire, 260);
-    return () => window.clearTimeout(timer);
-  }, [open]);
-
-  useEffect(() => {
-    // The drawer is closed from the start; when it is opened it gets out of
-    // the way again once the remote/mouse is working with the content.
-    scheduleRailHide(8000);
-    return () => {
-      cancelRailHide();
-    };
-  }, []);
-
   return (
-    <div class={`app-shell ${open ? 'rail-open' : 'rail-hidden'}`}>
-      <header
-        class="topbar"
-        onMouseEnter={() => {
-          if (!isPointerActive()) return;
-          if (Date.now() - pickedAt.current < 1000) return;
-          pinRail('topbar');
-        }}
-        onMouseLeave={() => releaseRail('topbar')}
-      >
+    <div class="app-shell">
+      <header class="topbar">
         <div class="brand">
           <span class="brand-mark">
             <img src="./app-icon-film.png" alt="" draggable={false} />
           </span>
           <span class="brand-title">{t('app.name')}</span>
+          <span class="brand-version">{__APP_VERSION__}</span>
         </div>
+
+        <nav class="topbar-nav" data-nav-scope="rail" aria-label={t('nav.ariaLabel')}>
+          {ITEMS.map((item) => (
+            <button
+              key={item.id}
+              class={`topbar-nav-item rail-item ${current === item.id ? 'active' : ''}`}
+              data-focusable
+              data-nav-active={current === item.id ? 'true' : undefined}
+              onClick={() => {
+                resetRoute({ name: item.id } as Route);
+                window.requestAnimationFrame(() => focusFirst('content'));
+              }}
+              aria-label={t(item.label)}
+            >
+              <item.icon size={18} />
+              <span>{t(item.label)}</span>
+            </button>
+          ))}
+        </nav>
+
         <TopbarStatus />
       </header>
-
-
-      <nav
-        class={`rail ${open ? 'open' : ''}`}
-        data-nav-scope="rail"
-        aria-label={t('nav.ariaLabel')}
-        onMouseEnter={() => {
-          if (!isPointerActive()) return;
-          if (Date.now() - pickedAt.current < 1000) return;
-          pinRail('hover');
-          armHoverHide();
-        }}
-        onMouseMove={() => {
-          if (railOpen.value) armHoverHide();
-        }}
-        onMouseLeave={() => {
-          disarmHoverHide();
-          releaseRail('hover');
-        }}
-      >
-        {ITEMS.map((item) => (
-          <button
-            key={item.id}
-            class={`rail-item ${current === item.id ? 'active' : ''}`}
-            data-focusable
-            onClick={() => {
-              pickedAt.current = Date.now();
-              // Stay visible for a moment after switching screens: the menu
-              // should not vanish under the finger/remote right away.
-              pinRail('pick');
-              window.setTimeout(() => releaseRail('pick', 0), 4500);
-              resetRoute({ name: item.id } as Route);
-            }}
-            aria-label={t(item.label)}
-          >
-            <item.icon size={22} />
-            <span>{t(item.label)}</span>
-          </button>
-        ))}
-        <div class="rail-foot">
-          <span>sergPlayer</span>
-          <span>{__APP_VERSION__}</span>
-          <span>{t('nav.remoteHint')}</span>
-        </div>
-        <RailEdge />
-      </nav>
 
       <main class="screen-host" data-nav-scope="content">
         {homeMounted.current ? (

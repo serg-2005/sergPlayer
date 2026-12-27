@@ -9,9 +9,11 @@
  * through the normal installer path when newer; equal or newer user versions
  * are never overwritten.
  */
+import { strFromU8, unzipSync } from 'fflate';
 import { createHostDeps } from '../modules/deps';
 import { installModuleZip } from '../modules/installer';
 import { moduleRecord } from '../modules/registry';
+import type { ModuleManifest } from '../modules/types';
 import { compareSemver } from './utils';
 
 export const EMBEDDED_DONE_KEY = 'asp4.embedded.done.v2';
@@ -70,7 +72,9 @@ async function loadLocalText(url: string): Promise<string> {
   }
   const response = await fetch(url, { cache: 'no-store' });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.text();
+  if (typeof response.text === 'function') return response.text();
+  const maybeJson = response as unknown as { json?: () => Promise<unknown> };
+  return typeof maybeJson.json === 'function' ? JSON.stringify(await maybeJson.json()) : '';
 }
 
 /** Reads a local packaged binary asset via XHR (works on webOS `file://` where `fetch` throws). */
@@ -114,9 +118,23 @@ async function fetchZip(name: string): Promise<Uint8Array | null> {
   }
 }
 
+/** Checks whether the bundled zip's manifest settings differ from the installed copy. */
+function bundledSettingsDiffer(bytes: Uint8Array, existingManifest: ModuleManifest): boolean {
+  try {
+    const files = unzipSync(bytes);
+    const raw = files['manifest.json'];
+    if (!raw) return false;
+    const bundled = JSON.parse(strFromU8(raw)) as Partial<ModuleManifest>;
+    return JSON.stringify(bundled.settings ?? null) !== JSON.stringify(existingManifest.settings ?? null);
+  } catch {
+    return false;
+  }
+}
+
 export async function installEmbeddedModules(): Promise<void> {
   // The store ipk has no marker: it must stay an empty shell.
-  if (!document.querySelector('meta[name="sp-full"]')) return;
+  const fullMeta = document.querySelector('meta[name="sp-full"]');
+  if (!fullMeta) return;
 
   let rawNames: unknown;
   try {
@@ -130,7 +148,9 @@ export async function installEmbeddedModules(): Promise<void> {
   const validNames = rawNames.filter((item): item is string => typeof item === 'string' && item.length > 0);
   if (!validNames.length) return;
 
-  const signature = [...validNames].sort().join('|');
+  const variant = (fullMeta.getAttribute('data-variant') || '').trim();
+  const sortedNames = [...validNames].sort().join('|');
+  const signature = variant ? `${variant}::${sortedNames}` : sortedNames;
   const allPresent = validNames.every((name) => Boolean(moduleRecord(parseModuleFile(name).id)));
   if (readDoneSignature() === signature && allPresent) return;
 
@@ -141,13 +161,15 @@ export async function installEmbeddedModules(): Promise<void> {
   let installed = 0;
   let skipped = 0;
   let fetchFailed = 0;
+  let defaultsChanged = false;
 
   for (const name of validNames) {
     const { id, version } = parseModuleFile(name);
     const existing = moduleRecord(id);
     // initModules() runs before this, so modules restored from storage are
-    // already in the registry; never overwrite an equal or newer install.
-    if (existing && (!version || compareSemver(version, existing.manifest.version) <= 0)) {
+    // already in the registry; never overwrite a strictly newer install.
+    const cmp = existing && version ? compareSemver(version, existing.manifest.version) : 1;
+    if (existing && (!version || cmp < 0)) {
       skipped += 1;
       continue;
     }
@@ -155,6 +177,13 @@ export async function installEmbeddedModules(): Promise<void> {
     if (!bytes) {
       fetchFailed += 1;
       continue;
+    }
+    if (existing && cmp === 0) {
+      if (!bundledSettingsDiffer(bytes, existing.manifest)) {
+        skipped += 1;
+        continue;
+      }
+      defaultsChanged = true;
     }
     const result = await installModuleZip(bytes, deps);
     if (result.ok) installed += 1;
@@ -175,6 +204,14 @@ export async function installEmbeddedModules(): Promise<void> {
     }
     retry = nextRetry;
     if (progress === 0) break;
+  }
+
+  if (defaultsChanged) {
+    try {
+      localStorage.removeItem('asp4.homeCatalogCache.v1');
+    } catch {
+      /* ignore storage errors */
+    }
   }
 
   for (const entry of retry) {

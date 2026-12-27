@@ -43,6 +43,8 @@ interface DescriptionPanelProps {
   staticMeta?: boolean;
   /** Per-release header metrics on unified card pages. */
   releaseInfo?: ReleaseHeaderInfo;
+  /** Optional callback fired when lazy parser details (e.g. poster logo) arrive. */
+  onItemInfo?: (itemId: string, info: ParserItemInfo) => void;
 }
 
 export { slugifyPersonName };
@@ -149,6 +151,7 @@ export const DescriptionPanel = memo(function DescriptionPanel({
   tz = 0,
   staticMeta = false,
   releaseInfo,
+  onItemInfo,
 }: DescriptionPanelProps): JSX.Element {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -188,6 +191,7 @@ export const DescriptionPanel = memo(function DescriptionPanel({
     const cached = itemInfoCache.get(key);
     if (cached) {
       setDetails(cached);
+      if (cached.logo) onItemInfo?.(item.id, cached);
       return;
     }
     if (itemInfoFailed.has(key)) return;
@@ -197,7 +201,10 @@ export const DescriptionPanel = memo(function DescriptionPanel({
         .then((info) => {
           if (!info) return;
           itemInfoCache.set(key, info);
-          if (!cancelled) setDetails(info);
+          if (!cancelled) {
+            setDetails(info);
+            if (info.logo) onItemInfo?.(item.id, info);
+          }
         })
         .catch(() => {
           itemInfoFailed.add(key);

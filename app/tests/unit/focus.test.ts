@@ -529,4 +529,107 @@ describe('overlay focus trapping, Tab wrap, hover isolation, and recovery', () =
     dialog1.remove();
     expect(focusFirst('overlay')).toBe(false);
   });
+
+  it('permanent top-bar rail focuses active tab, clamps Left/Right, and returns to content on Down', () => {
+    const content = document.createElement('main');
+    content.setAttribute('data-nav-scope', 'content');
+    const contentBtn = makeButton('Content', 40, 120, 160, 48);
+    content.append(contentBtn);
+
+    const rail = document.createElement('nav');
+    rail.setAttribute('data-nav-scope', 'rail');
+    const tabHome = makeButton('Home', 200, 10, 120, 40);
+    const tabSearch = makeButton('Search', 330, 10, 120, 40);
+    const tabSettings = makeButton('Settings', 460, 10, 120, 40);
+    tabSearch.setAttribute('data-nav-active', 'true');
+    rail.append(tabHome, tabSearch, tabSettings);
+
+    root.append(rail, content);
+    document.body.append(root);
+
+    focusElement(contentBtn);
+    setActiveScope('rail');
+    expect(activeScopeId()).toBe('rail');
+    expect(focusedElement()).toBe(tabSearch);
+
+    // Up stays inside the top bar.
+    expect(moveFocus('up')).toBe(false);
+    expect(focusedElement()).toBe(tabSearch);
+
+    // Left/Right move between tabs and clamp at both ends.
+    expect(moveFocus('left')).toBe(true);
+    expect(focusedElement()).toBe(tabHome);
+    expect(moveFocus('left')).toBe(false);
+    expect(focusedElement()).toBe(tabHome);
+
+    expect(moveFocus('right')).toBe(true);
+    expect(focusedElement()).toBe(tabSearch);
+    expect(moveFocus('right')).toBe(true);
+    expect(focusedElement()).toBe(tabSettings);
+    expect(moveFocus('right')).toBe(false);
+    expect(activeScopeId()).toBe('rail');
+    expect(focusedElement()).toBe(tabSettings);
+
+    // Down returns to content.
+    expect(moveFocus('down')).toBe(true);
+    expect(activeScopeId()).toBe('content');
+    expect(focusedElement()).toBe(contentBtn);
+  });
+
+  it('navigates across all Search toolbar buttons including view toggle and traps source dropdown overlay', () => {
+    const content = document.createElement('main');
+    content.setAttribute('data-nav-scope', 'content');
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'catalog-toolbar search-results-toolbar';
+    const leftGroup = document.createElement('div');
+    leftGroup.className = 'catalog-toolbar-left';
+    const viewBtn = makeButton('Плитка', 20, 120, 110, 38);
+    const sourcesBtn = makeButton('Источники: Все', 140, 120, 160, 38);
+    const fontMinus = makeButton('A-', 310, 120, 44, 38);
+    const fontPlus = makeButton('A+', 364, 120, 44, 38);
+    leftGroup.append(viewBtn, sourcesBtn, fontMinus, fontPlus);
+    toolbar.append(leftGroup);
+    content.append(toolbar);
+    root.append(content);
+    document.body.append(root);
+
+    setActiveScope('content', { focus: false });
+    focusElement(sourcesBtn);
+
+    // Left from sources dropdown must land on view toggle ("Плитка").
+    expect(moveFocus('left')).toBe(true);
+    expect(focusedElement()).toBe(viewBtn);
+
+    // Right walks through every button in order without skipping.
+    expect(moveFocus('right')).toBe(true);
+    expect(focusedElement()).toBe(sourcesBtn);
+    expect(moveFocus('right')).toBe(true);
+    expect(focusedElement()).toBe(fontMinus);
+    expect(moveFocus('right')).toBe(true);
+    expect(focusedElement()).toBe(fontPlus);
+
+    // Opening the source dropdown overlay traps Up/Down/Left/Right strictly inside it.
+    const backdrop = document.createElement('div');
+    backdrop.className = 'source-dropdown-backdrop';
+    backdrop.setAttribute('data-nav-scope', 'overlay');
+    const optAll = makeButton('Все', 140, 170, 220, 40);
+    optAll.classList.add('active');
+    const optFilmix = makeButton('Filmix', 140, 216, 220, 40);
+    backdrop.append(optAll, optFilmix);
+    root.append(backdrop);
+
+    setActiveScope('overlay', { focus: false });
+    focusElement(optAll);
+    expect(moveFocus('up')).toBe(false);
+    expect(focusedElement()).toBe(optAll);
+    expect(moveFocus('down')).toBe(true);
+    expect(focusedElement()).toBe(optFilmix);
+    expect(moveFocus('down')).toBe(false);
+    expect(focusedElement()).toBe(optFilmix);
+    expect(moveFocus('left')).toBe(false);
+    expect(moveFocus('right')).toBe(false);
+    expect(activeScopeId()).toBe('overlay');
+    expect(focusedElement()).toBe(optFilmix);
+  });
 });
