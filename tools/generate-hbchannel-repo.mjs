@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
  * Generates a webOS Homebrew Channel (org.webosbrew.hbchannel) repository JSON
- * from the latest GitHub Release of serg-2005/sergPlayer (or a local .ipk).
+ * from the latest GitHub Release of serg-2005/sergPlayer (or a local .ipk)
+ * plus the latest webOS release of Seedpipe (lieranderl/seedpipe).
  *
  * Usage:
- *   node tools/generate-hbchannel-repo.mjs [--repo owner/name] [--out-dir dir]
+ *   node tools/generate-hbchannel-repo.mjs [--repo owner/name] [--out-dir dir] [--no-seedpipe] [--seedpipe-repo owner/name]
  *   node tools/generate-hbchannel-repo.mjs --local-ipk path/to/file.ipk [--out-dir dir]
  */
 
@@ -17,12 +18,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
+const DEFAULT_SEEDPIPE_REPO = 'lieranderl/seedpipe';
+const SEEDPIPE_ID = 'io.seedpipe.webos';
+const SEEDPIPE_TITLE = 'Seedpipe';
+const SEEDPIPE_DESCRIPTION = 'Torrent streaming server';
+const SEEDPIPE_IPK_RE = /^seedpipe-.*-lg-webos\.ipk$/i;
+
 function parseArgs(argv) {
   const opts = {
     repo: process.env.GITHUB_REPOSITORY || 'serg-2005/sergPlayer',
     outDir: path.join(ROOT_DIR, 'hbchannel-dist'),
     localIpk: '',
     tag: '',
+    includeSeedpipe: true,
+    seedpipeRepo: DEFAULT_SEEDPIPE_REPO,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -30,6 +39,8 @@ function parseArgs(argv) {
     else if (arg === '--out-dir' && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
     else if (arg === '--local-ipk' && argv[i + 1]) opts.localIpk = path.resolve(argv[++i]);
     else if (arg === '--tag' && argv[i + 1]) opts.tag = argv[++i];
+    else if (arg === '--no-seedpipe') opts.includeSeedpipe = false;
+    else if (arg === '--seedpipe-repo' && argv[i + 1]) opts.seedpipeRepo = argv[++i];
   }
   return opts;
 }
@@ -48,6 +59,17 @@ function extractVersion(filename, tagName, fallbackVersion) {
     if (/^\d+\.\d+\.\d+/.test(cleanTag)) return cleanTag;
   }
   return fallbackVersion;
+}
+
+function extractSeedpipeVersion(filename, tagName) {
+  const fileMatch = String(filename || '').match(/^seedpipe-(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?-lg-webos\.ipk$/i);
+  if (fileMatch) return fileMatch[1];
+  if (tagName) {
+    const cleanTag = String(tagName).replace(/^v/i, '').replace(/-rc\..*$/i, '').trim();
+    const tagMatch = cleanTag.match(/^(\d+\.\d+\.\d+)/);
+    if (tagMatch) return tagMatch[1];
+  }
+  throw new Error(`Could not determine Seedpipe webOS version from asset=${filename}, tag=${tagName}`);
 }
 
 function pickAssets(assets) {
@@ -121,30 +143,41 @@ function buildManifest({ repo, appInfo, version, ipkUrl, sha256, ipkSize }) {
   };
 }
 
-function buildRepoPayload({ repo, appInfo, version, ipkUrl, sha256, ipkSize, manifestFilename = `${appInfo.id}.manifest.json` }) {
-  const iconUri = `https://raw.githubusercontent.com/${repo}/main/app/public/app-icon-film-large.png`;
-  const sourceUrl = `https://github.com/${repo}`;
-  const fullDescriptionUrl = `https://raw.githubusercontent.com/${repo}/hbchannel/description.md`;
-  const manifestUrl = `https://raw.githubusercontent.com/${repo}/hbchannel/${manifestFilename}`;
-  const title = appInfo.title || 'sergPlayer';
-  const description = 'torrent player, IPTV, mediaportal';
+function buildPackageEntry({ repo, manifest, manifestFilename, descriptionFilename }) {
+  return {
+    id: manifest.id,
+    title: manifest.title,
+    iconUri: manifest.iconUri,
+    shortDescription: manifest.appDescription,
+    fullDescriptionUrl: `https://raw.githubusercontent.com/${repo}/hbchannel/${descriptionFilename}`,
+    sourceUrl: manifest.sourceUrl,
+    manifestUrl: `https://raw.githubusercontent.com/${repo}/hbchannel/${manifestFilename}`,
+    manifest,
+  };
+}
+
+function buildRepoPayload({
+  repo,
+  appInfo,
+  version,
+  ipkUrl,
+  sha256,
+  ipkSize,
+  manifestFilename = `${appInfo.id}.manifest.json`,
+  extraPackages = [],
+}) {
   const manifest = buildManifest({ repo, appInfo, version, ipkUrl, sha256, ipkSize });
+  const primaryEntry = buildPackageEntry({
+    repo,
+    manifest,
+    manifestFilename,
+    descriptionFilename: 'description.md',
+  });
 
   return {
     manifest,
     repoPayload: {
-      packages: [
-        {
-          id: appInfo.id,
-          title,
-          iconUri,
-          shortDescription: description,
-          fullDescriptionUrl,
-          sourceUrl,
-          manifestUrl,
-          manifest,
-        },
-      ],
+      packages: [primaryEntry, ...extraPackages],
     },
   };
 }
@@ -157,6 +190,19 @@ function buildDescriptionMd(repo) {
 <h1 align="center">sergPlayer</h1>
 
 <p align="center">torrent player, IPTV, mediaportal</p>
+`;
+}
+
+function buildSeedpipeDescriptionMd(seedpipeRepo) {
+  return `<p align="center">
+  <img src="https://raw.githubusercontent.com/${seedpipeRepo}/main/packaging/webos/app/largeIcon.png" alt="Seedpipe" width="130" />
+</p>
+
+<h1 align="center">Seedpipe</h1>
+
+<p align="center">${SEEDPIPE_DESCRIPTION}</p>
+
+<p align="center"><a href="https://github.com/${seedpipeRepo}">https://github.com/${seedpipeRepo}</a></p>
 `;
 }
 
@@ -175,6 +221,7 @@ function buildInfoHtml(repo) {
 </head>
 <body>
   <h1>sergPlayer — webOS Homebrew Channel Repository</h1>
+  <p>Репозиторий содержит пакеты <strong>sergPlayer</strong> и <strong>Seedpipe</strong> для LG webOS.</p>
   <p>Добавьте эту ссылку в настройках <strong>Homebrew Channel</strong> на ТВ (<em>Settings → Add Repository</em>):</p>
   <p><code>${rawUrl}</code></p>
   <p><a href="./repo.json">Открыть repo.json</a></p>
@@ -199,10 +246,98 @@ async function resolveAssetDetails(asset, token) {
   };
 }
 
+async function fetchSeedpipePackage({ repo, seedpipeRepo, token }) {
+  const manifestFilename = `${SEEDPIPE_ID}.manifest.json`;
+  const descriptionFilename = `${SEEDPIPE_ID}.description.md`;
+  try {
+    const releases = await fetchJson(
+      `https://api.github.com/repos/${seedpipeRepo}/releases?per_page=10`,
+      token,
+    );
+    if (!Array.isArray(releases)) {
+      throw new Error(`Unexpected releases payload from ${seedpipeRepo}`);
+    }
+    let chosenRelease = null;
+    let chosenAsset = null;
+    for (const rel of releases) {
+      if (!rel || rel.draft || rel.prerelease) continue;
+      const asset = (rel.assets || []).find((a) => SEEDPIPE_IPK_RE.test(a?.name || ''));
+      if (asset) {
+        chosenRelease = rel;
+        chosenAsset = asset;
+        break;
+      }
+    }
+    if (!chosenRelease || !chosenAsset) {
+      throw new Error(`No *-lg-webos.ipk asset found in recent releases of ${seedpipeRepo}`);
+    }
+
+    const version = extractSeedpipeVersion(chosenAsset.name, chosenRelease.tag_name);
+    const details = await resolveAssetDetails(chosenAsset, token);
+    const manifest = {
+      id: SEEDPIPE_ID,
+      version,
+      type: 'web',
+      title: SEEDPIPE_TITLE,
+      appDescription: SEEDPIPE_DESCRIPTION,
+      iconUri: `https://raw.githubusercontent.com/${seedpipeRepo}/main/packaging/webos/app/largeIcon.png`,
+      sourceUrl: `https://github.com/${seedpipeRepo}`,
+      rootRequired: false,
+      ipkUrl: details.ipkUrl,
+      ipkHash: {
+        sha256: details.sha256,
+      },
+      ipkSize: details.ipkSize,
+    };
+    const packageEntry = buildPackageEntry({
+      repo,
+      manifest,
+      manifestFilename,
+      descriptionFilename,
+    });
+    const descriptionMd = buildSeedpipeDescriptionMd(seedpipeRepo);
+    console.log(
+      `[hbchannel] Resolved Seedpipe: tag=${chosenRelease.tag_name}, asset=${chosenAsset.name}, v${version}, sha256=${details.sha256}`,
+    );
+    return { manifestFilename, manifest, descriptionFilename, descriptionMd, packageEntry };
+  } catch (err) {
+    console.warn(`[hbchannel] Warn: failed to fetch Seedpipe from ${seedpipeRepo}: ${err.message}`);
+    try {
+      const existingRepo = await fetchJson(`https://raw.githubusercontent.com/${repo}/hbchannel/repo.json`, '');
+      const existingEntry = (existingRepo?.packages || []).find((p) => p && p.id === SEEDPIPE_ID);
+      if (existingEntry && existingEntry.manifest) {
+        console.warn(`[hbchannel] Fallback: preserved existing ${SEEDPIPE_ID} v${existingEntry.manifest.version} from hbchannel branch`);
+        return {
+          manifestFilename,
+          manifest: existingEntry.manifest,
+          descriptionFilename,
+          descriptionMd: buildSeedpipeDescriptionMd(seedpipeRepo),
+          packageEntry: existingEntry,
+        };
+      }
+    } catch (fallbackErr) {
+      console.warn(`[hbchannel] Warn: fallback read from hbchannel branch failed: ${fallbackErr.message}`);
+    }
+    return null;
+  }
+}
+
+function writeSeedpipeFiles(outDir, seedpipe) {
+  if (!seedpipe) return;
+  fs.writeFileSync(path.join(outDir, seedpipe.manifestFilename), `${JSON.stringify(seedpipe.manifest, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(path.join(outDir, seedpipe.descriptionFilename), seedpipe.descriptionMd, 'utf8');
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const appInfo = readAppInfo();
   fs.mkdirSync(opts.outDir, { recursive: true });
+
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+  const seedpipe = opts.includeSeedpipe
+    ? await fetchSeedpipePackage({ repo: opts.repo, seedpipeRepo: opts.seedpipeRepo, token })
+    : null;
+  const extraPackages = seedpipe ? [seedpipe.packageEntry] : [];
 
   if (opts.localIpk) {
     if (!fs.existsSync(opts.localIpk)) {
@@ -223,19 +358,20 @@ async function main() {
       sha256,
       ipkSize: buf.length,
       manifestFilename,
+      extraPackages,
     });
     const outFile = path.join(opts.outDir, 'repo.json');
     const jsonText = `${JSON.stringify(repoPayload, null, 2)}\n`;
     fs.writeFileSync(outFile, jsonText, 'utf8');
     fs.writeFileSync(path.join(opts.outDir, 'apps.json'), jsonText, 'utf8');
     fs.writeFileSync(path.join(opts.outDir, manifestFilename), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    writeSeedpipeFiles(opts.outDir, seedpipe);
     fs.writeFileSync(path.join(opts.outDir, 'description.md'), buildDescriptionMd(opts.repo), 'utf8');
     fs.writeFileSync(path.join(opts.outDir, 'index.html'), buildInfoHtml(opts.repo), 'utf8');
-    console.log(`[hbchannel] Generated ${outFile} (local test: ${filename}, v${version}, sha256=${sha256})`);
+    console.log(`[hbchannel] Generated ${outFile} (local test: ${filename}, v${version}, sha256=${sha256}, packages=${repoPayload.packages.length})`);
     return;
   }
 
-  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
   const releaseApiUrl = opts.tag
     ? `https://api.github.com/repos/${opts.repo}/releases/tags/${encodeURIComponent(opts.tag)}`
     : `https://api.github.com/repos/${opts.repo}/releases/latest`;
@@ -254,6 +390,7 @@ async function main() {
     appInfo,
     version: primaryVersion,
     manifestFilename: primaryManifestName,
+    extraPackages,
     ...primaryDetails,
   });
 
@@ -262,8 +399,9 @@ async function main() {
   fs.writeFileSync(repoFile, primaryJson, 'utf8');
   fs.writeFileSync(path.join(opts.outDir, 'apps.json'), primaryJson, 'utf8');
   fs.writeFileSync(path.join(opts.outDir, primaryManifestName), `${JSON.stringify(primaryManifest, null, 2)}\n`, 'utf8');
+  writeSeedpipeFiles(opts.outDir, seedpipe);
   console.log(
-    `[hbchannel] Generated repo.json + apps.json + ${primaryManifestName}: tag=${release.tag_name}, asset=${primary.name}, v${primaryVersion}, sha256=${primaryDetails.sha256}`,
+    `[hbchannel] Generated repo.json + apps.json + ${primaryManifestName}: tag=${release.tag_name}, asset=${primary.name}, v${primaryVersion}, sha256=${primaryDetails.sha256}, packages=${primaryPayload.packages.length}`,
   );
 
   if (clean && clean.name !== primary.name) {

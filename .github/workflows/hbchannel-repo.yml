@@ -3,6 +3,8 @@ name: Update Homebrew Channel Repository
 on:
   release:
     types: [published, edited, released]
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
       tag:
@@ -37,6 +39,14 @@ jobs:
 
       - name: Publish to hbchannel branch
         run: |
+          if git fetch origin hbchannel --depth=1 2>/dev/null; then
+            EXISTING="$(git show origin/hbchannel:repo.json 2>/dev/null || true)"
+            GENERATED="$(cat hbchannel-dist/repo.json)"
+            if [ -n "$EXISTING" ] && [ "$EXISTING" = "$GENERATED" ]; then
+              echo "hbchannel repo.json unchanged — skipping push"
+              exit 0
+            fi
+          fi
           cd hbchannel-dist
           git init -b hbchannel
           git config user.name "github-actions[bot]"
