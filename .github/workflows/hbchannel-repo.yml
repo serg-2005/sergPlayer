@@ -1,6 +1,11 @@
 name: Update Homebrew Channel Repository
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/generate-hbchannel-repo.mjs'
+      - '.github/workflows/hbchannel-repo.yml'
   release:
     types: [published, edited, released]
   schedule:

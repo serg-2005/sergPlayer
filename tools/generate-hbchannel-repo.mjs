@@ -517,7 +517,8 @@ async function main() {
   fs.writeFileSync(repoFile, primaryJson, 'utf8');
   fs.writeFileSync(path.join(opts.outDir, 'apps.json'), primaryJson, 'utf8');
   fs.writeFileSync(path.join(opts.outDir, primaryManifestName), `${JSON.stringify(primaryManifest, null, 2)}\n`, 'utf8');
-  writeSeedpipeFiles(opts.outDir, seedpipe);
+  writeExtraPackageFiles(opts.outDir, seedpipe);
+  writeExtraPackageFiles(opts.outDir, torrserver);
   console.log(
     `[hbchannel] Generated repo.json + apps.json + ${primaryManifestName}: tag=${release.tag_name}, asset=${primary.name}, v${primaryVersion}, sha256=${primaryDetails.sha256}, packages=${primaryPayload.packages.length}`,
   );
