@@ -473,6 +473,14 @@ export class MseTorrentFeeder {
         this.fail(`http:${response.status}`);
         return;
       }
+      if (response.status === 200) {
+        const declaredLen = Number(response.headers.get('content-length')) || 0;
+        if (start > 0 || !declaredLen || declaredLen > CHUNK_BYTES * 2) {
+          response.body?.cancel?.().catch(() => undefined);
+          this.fail('no-range');
+          return;
+        }
+      }
       const ab = await response.arrayBuffer();
       if (this.destroyed || controller.signal.aborted) return;
       const total = this.totalFromResponse(response);

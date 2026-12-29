@@ -77,9 +77,9 @@ export function formatCalendar(
 
 export function maskUrl(value: string): string {
   return value
+    .replace(/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1***:***@')
     .replace(/([?&](?:username|user|password|pass|token|api_key|key)=)[^&#]*/gi, '$1***')
-    .replace(/\/live\/([^/]+)\/[^/]+\//, '/live/$1/***/')
-    .replace(/\/movie\/([^/]+)\/[^/]+\//, '/movie/$1/***/');
+    .replace(/\/(live|movie|series)\/([^/]+)\/[^/]+\//gi, '/$1/$2/***/');
 }
 
 /** Resolve a possibly relative URL against a base page URL. */

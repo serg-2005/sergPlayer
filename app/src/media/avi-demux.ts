@@ -38,7 +38,7 @@ function fourcc(bytes: Uint8Array, pos: number): string {
   return String.fromCharCode(bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
 }
 function u32le(bytes: Uint8Array, pos: number): number {
-  return bytes[pos] | (bytes[pos + 1] << 8) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 24);
+  return (bytes[pos] | (bytes[pos + 1] << 8) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 24)) >>> 0;
 }
 function u16le(bytes: Uint8Array, pos: number): number {
   return bytes[pos] | (bytes[pos + 1] << 8);
@@ -271,6 +271,41 @@ export class AviDemuxer implements Demuxer {
     }
   }
 
+  /** Checks whether a candidate video chunk is a decodable IDR keyframe (Annex-B H.264). */
+  private isAnnexBKeyframe(bytes: Uint8Array, start: number, size: number): boolean {
+    const payload = bytes.subarray(start, start + size);
+    const hasStartCode =
+      (payload.length >= 4 && payload[0] === 0 && payload[1] === 0 && payload[2] === 0 && payload[3] === 1) ||
+      (payload.length >= 3 && payload[0] === 0 && payload[1] === 0 && payload[2] === 1);
+    if (!hasStartCode) return false;
+    const nals = splitNals(payload);
+    for (const nal of nals) {
+      if (!nal.length) continue;
+      const type = nal[0] & 0x1f;
+      if (type === 5) return true;
+    }
+    return false;
+  }
+
+  private isPlausibleChunkHeader(bytes: Uint8Array, pos: number): boolean {
+    if (pos + 4 > bytes.length) return false;
+    const c0 = bytes[pos];
+    const c1 = bytes[pos + 1];
+    const c2 = bytes[pos + 2];
+    const c3 = bytes[pos + 3];
+    if (
+      c0 >= 0x30 && c0 <= 0x39 &&
+      c1 >= 0x30 && c1 <= 0x39 &&
+      ((c2 === 0x64 && (c3 === 0x63 || c3 === 0x62)) || // ##dc / ##db
+        (c2 === 0x77 && c3 === 0x62) || // ##wb
+        (c2 === 0x70 && c3 === 0x63)) // ##pc
+    ) {
+      return true;
+    }
+    const id = String.fromCharCode(c0, c1, c2, c3);
+    return id === 'JUNK' || id === 'LIST' || id === 'idx1' || id === 'rec ';
+  }
+
   /** Scan for the next video chunk keyframe after a seek. */
   private resync(): boolean {
     const bytes = this.pending;
@@ -288,10 +323,35 @@ export class AviDemuxer implements Demuxer {
       ) {
         // '##dc' or '##db'
         const size = u32le(bytes, i + 4);
-        if (size > 0 && size < 8 * 1024 * 1024 && i + 8 + size <= bytes.length) {
-          this.cursor = i;
-          this.resyncing = false;
-          return true;
+        if (size > 0 && size < 8 * 1024 * 1024) {
+          // Reject random '##dc'/'##db' byte patterns before buffering up to 8 MB.
+          if (i + 12 <= bytes.length) {
+            const p = i + 8;
+            const startsAnnexB =
+              (bytes[p] === 0 && bytes[p + 1] === 0 && bytes[p + 2] === 1) ||
+              (bytes[p] === 0 && bytes[p + 1] === 0 && bytes[p + 2] === 0 && bytes[p + 3] === 1);
+            if (!startsAnnexB) continue;
+          }
+          if (i + 8 + size > bytes.length) {
+            if (bytes.length - i < 8 * 1024 * 1024) {
+              if (i > 0) {
+                this.pendingStart += i;
+                this.pending = bytes.slice(i);
+                this.cursor = 0;
+              }
+              return false;
+            }
+            continue;
+          }
+          if (this.isAnnexBKeyframe(bytes, i + 8, size)) {
+            this.cursor = i;
+            this.resyncing = false;
+            return true;
+          }
+          const paddedSize = (size + 1) & ~1;
+          if (this.isPlausibleChunkHeader(bytes, i + 8 + paddedSize)) {
+            i += 7 + paddedSize;
+          }
         }
       }
     }

@@ -35,6 +35,12 @@ export interface MkvAudioTrackInfo {
   label: string;
 }
 
+export interface MkvChapterInfo {
+  startSec: number;
+  endSec?: number;
+  title: string;
+}
+
 export interface MkvContainerInfo {
   segmentDataStart: number;
   timestampScale: number;
@@ -43,6 +49,8 @@ export interface MkvContainerInfo {
   tracksPos: number;
   tracksIncomplete?: boolean;
   cuesPos: number;
+  chaptersPos?: number;
+  chapters?: MkvChapterInfo[];
   fileSize: number;
   subtitleTracks: MkvSubtitleTrackInfo[];
   audioLabels: string[];
@@ -91,6 +99,13 @@ const EBML_CUE_POINT = 0xbb;
 const EBML_CUE_TIME = 0xb3;
 const EBML_CUE_TRACK_POSITIONS = 0xb7;
 const EBML_CUE_CLUSTER_POSITION = 0xf1;
+const EBML_CHAPTERS = 0x1043a770;
+const EBML_EDITION_ENTRY = 0x45b9;
+const EBML_CHAPTER_ATOM = 0xb6;
+const EBML_CHAPTER_TIME_START = 0x91;
+const EBML_CHAPTER_TIME_END = 0x92;
+const EBML_CHAPTER_DISPLAY = 0x80;
+const EBML_CHAP_STRING = 0x85;
 const EBML_CLUSTER = 0x1f43b675;
 const EBML_CLUSTER_TIMECODE = 0xe7;
 const EBML_SIMPLE_BLOCK = 0xa3;
@@ -104,6 +119,7 @@ const SEEK_MARGIN_SEC = 8;
 const MAX_CUES = 2000;
 const PRUNE_BEHIND_SEC = 300;
 const REQUEST_TIMEOUT_MS = 12_000;
+const CUES_TIMEOUT_MS = 4_500;
 const MAX_CHUNKS_PER_PUMP = 24;
 
 const utf8Decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
@@ -153,6 +169,16 @@ export function readEbmlVint(bytes: Uint8Array, pos: number): { value: number; l
 
 export function readUintBE(bytes: Uint8Array, pos: number, len: number): number {
   if (pos < 0 || len <= 0 || pos + len > bytes.length || len > 7) return 0;
+  let val = 0;
+  for (let i = 0; i < len; i++) {
+    val = val * 256 + bytes[pos + i];
+  }
+  return val;
+}
+
+/** Reads up to 8-byte unsigned big-endian integers (used for MKV chapter nanosecond timestamps). */
+function readUint64Approx(bytes: Uint8Array, pos: number, len: number): number {
+  if (pos < 0 || len <= 0 || pos + len > bytes.length || len > 8) return 0;
   let val = 0;
   for (let i = 0; i < len; i++) {
     val = val * 256 + bytes[pos + i];
@@ -559,12 +585,124 @@ export function parseMkvTracksElement(bytes: Uint8Array): {
   return parseTracksChildren(bytes, 0, bytes.length);
 }
 
+function parseChaptersChildren(bytes: Uint8Array, start: number, end: number): MkvChapterInfo[] {
+  let p = start;
+  while (p < end) {
+    const id = readEbmlId(bytes, p);
+    if (!id) break;
+    const size = readEbmlSize(bytes, p + id.len);
+    if (!size) break;
+    const dataStart = p + id.len + size.len;
+    const dataEnd = size.unknown ? end : Math.min(end, dataStart + size.value);
+    if (id.id === EBML_EDITION_ENTRY) {
+      const editionChapters: MkvChapterInfo[] = [];
+      let ep = dataStart;
+      while (ep < dataEnd) {
+        const eid = readEbmlId(bytes, ep);
+        if (!eid) break;
+        const esize = readEbmlSize(bytes, ep + eid.len);
+        if (!esize) break;
+        const eData = ep + eid.len + esize.len;
+        const eEnd = esize.unknown ? dataEnd : Math.min(dataEnd, eData + esize.value);
+        if (eid.id === EBML_CHAPTER_ATOM) {
+          let startNs = -1;
+          let endNs = -1;
+          let title = '';
+          let ap = eData;
+          while (ap < eEnd) {
+            const aid = readEbmlId(bytes, ap);
+            if (!aid) break;
+            const asize = readEbmlSize(bytes, ap + aid.len);
+            if (!asize || asize.unknown) break;
+            const aData = ap + aid.len + asize.len;
+            const aEnd = Math.min(eEnd, aData + asize.value);
+            if (aid.id === EBML_CHAPTER_TIME_START) {
+              startNs = readUint64Approx(bytes, aData, asize.value);
+            } else if (aid.id === EBML_CHAPTER_TIME_END) {
+              endNs = readUint64Approx(bytes, aData, asize.value);
+            } else if (aid.id === EBML_CHAPTER_DISPLAY && !title) {
+              let dp = aData;
+              while (dp < aEnd) {
+                const did = readEbmlId(bytes, dp);
+                if (!did) break;
+                const dsize = readEbmlSize(bytes, dp + did.len);
+                if (!dsize || dsize.unknown) break;
+                const dData = dp + did.len + dsize.len;
+                const dEnd = Math.min(aEnd, dData + dsize.value);
+                if (did.id === EBML_CHAP_STRING) {
+                  title = readUtf8(bytes, dData, dEnd).trim();
+                  break;
+                }
+                if (dEnd <= dp) break;
+                dp = dEnd;
+              }
+            }
+            if (aEnd <= ap) break;
+            ap = aEnd;
+          }
+          if (startNs >= 0 && title) {
+            const startSec = startNs / 1_000_000_000;
+            const endSec = endNs > startNs ? endNs / 1_000_000_000 : undefined;
+            editionChapters.push({
+              startSec,
+              ...(endSec != null ? { endSec } : {}),
+              title,
+            });
+          }
+        }
+        if (eEnd <= ep) break;
+        ep = eEnd;
+      }
+      if (editionChapters.length) {
+        editionChapters.sort((a, b) => a.startSec - b.startSec);
+        for (let i = 0; i < editionChapters.length - 1; i++) {
+          const cur = editionChapters[i];
+          const next = editionChapters[i + 1];
+          if (cur.endSec == null && next.startSec > cur.startSec) {
+            cur.endSec = next.startSec;
+          }
+        }
+        return editionChapters;
+      }
+    }
+    if (dataEnd <= p) break;
+    p = dataEnd;
+  }
+  return [];
+}
+
+/** Returns the full declared byte length of a top-level EBML Chapters element, or 0 if unknown/absent. */
+export function peekMkvChaptersByteLength(bytes: Uint8Array): number {
+  if (!bytes.length) return 0;
+  const first = readEbmlId(bytes, 0);
+  if (!first || first.id !== EBML_CHAPTERS) return 0;
+  const size = readEbmlSize(bytes, first.len);
+  if (!size || size.unknown) return 0;
+  return first.len + size.len + size.value;
+}
+
+export function parseMkvChaptersElement(bytes: Uint8Array): MkvChapterInfo[] {
+  if (!bytes.length) return [];
+  const first = readEbmlId(bytes, 0);
+  if (first && first.id === EBML_CHAPTERS) {
+    const size = readEbmlSize(bytes, first.len);
+    if (size) {
+      const dataStart = first.len + size.len;
+      const dataEnd = size.unknown ? bytes.length : Math.min(bytes.length, dataStart + size.value);
+      return parseChaptersChildren(bytes, dataStart, dataEnd);
+    }
+  }
+  return parseChaptersChildren(bytes, 0, bytes.length);
+}
+
 function parseSeekHead(bytes: Uint8Array, start: number, end: number, segmentDataStart: number): {
   tracksPos: number;
   cuesPos: number;
+  chaptersPos: number;
 } {
   let tracksPos = 0;
   let cuesPos = 0;
+  let chaptersPos = 0;
   let p = start;
   while (p < end) {
     const id = readEbmlId(bytes, p);
@@ -592,12 +730,13 @@ function parseSeekHead(bytes: Uint8Array, start: number, end: number, segmentDat
       if (seekRelPos >= 0) {
         if (seekId === EBML_TRACKS && !tracksPos) tracksPos = segmentDataStart + seekRelPos;
         else if (seekId === EBML_CUES && !cuesPos) cuesPos = segmentDataStart + seekRelPos;
+        else if (seekId === EBML_CHAPTERS && !chaptersPos) chaptersPos = segmentDataStart + seekRelPos;
       }
     }
     if (dataEnd <= p) break;
     p = dataEnd;
   }
-  return { tracksPos, cuesPos };
+  return { tracksPos, cuesPos, chaptersPos };
 }
 
 function parseInfoElement(bytes: Uint8Array, start: number, end: number): { timestampScale: number; durationSec?: number } {
@@ -663,6 +802,8 @@ export function parseMkvContainerInfo(bytes: Uint8Array, fileSize: number): MkvC
   let tracksPos = 0;
   let tracksIncomplete = false;
   let cuesPos = 0;
+  let chaptersPos = 0;
+  let chapters: MkvChapterInfo[] = [];
   let subtitleTracks: MkvSubtitleTrackInfo[] = [];
   let audioLabels: string[] = [];
   let audioTracks: MkvAudioTrackInfo[] = [];
@@ -690,6 +831,8 @@ export function parseMkvContainerInfo(bytes: Uint8Array, fileSize: number): MkvC
         audioTracks = partial.audioTracks;
       } else if (id.id === EBML_CUES && !cuesPos) {
         cuesPos = pos;
+      } else if (id.id === EBML_CHAPTERS && !chaptersPos) {
+        chaptersPos = pos;
       }
       break;
     }
@@ -698,6 +841,7 @@ export function parseMkvContainerInfo(bytes: Uint8Array, fileSize: number): MkvC
       const sh = parseSeekHead(bytes, dataStart, dataEnd, segmentDataStart);
       if (sh.tracksPos && !tracksPos) tracksPos = sh.tracksPos;
       if (sh.cuesPos && !cuesPos) cuesPos = sh.cuesPos;
+      if (sh.chaptersPos && !chaptersPos) chaptersPos = sh.chaptersPos;
     } else if (id.id === EBML_INFO) {
       const info = parseInfoElement(bytes, dataStart, dataEnd);
       timestampScale = info.timestampScale;
@@ -710,6 +854,9 @@ export function parseMkvContainerInfo(bytes: Uint8Array, fileSize: number): MkvC
       audioTracks = parsed.audioTracks;
     } else if (id.id === EBML_CUES && !cuesPos) {
       cuesPos = pos;
+    } else if (id.id === EBML_CHAPTERS) {
+      chaptersPos = pos;
+      chapters = parseChaptersChildren(bytes, dataStart, dataEnd);
     }
 
     if (dataEnd <= pos) break;
@@ -726,6 +873,8 @@ export function parseMkvContainerInfo(bytes: Uint8Array, fileSize: number): MkvC
     tracksPos,
     ...(tracksIncomplete ? { tracksIncomplete: true } : {}),
     cuesPos,
+    ...(chaptersPos ? { chaptersPos } : {}),
+    ...(chapters.length ? { chapters } : {}),
     fileSize: resolvedFileSize,
     subtitleTracks,
     audioLabels,
@@ -883,6 +1032,8 @@ export class MkvSubtitleReader {
   private inClusterTs = 0;
   private inClusterEnd = Number.MAX_SAFE_INTEGER;
   private eofReached = false;
+  private cuesAttempted = false;
+  private lastPumpFailAt = 0;
 
   constructor(
     url: string,
@@ -936,9 +1087,10 @@ export class MkvSubtitleReader {
     const outsideIdle = !this.inFlight && (t < this.windowStartSec - 2 || t > this.bufferedUntilSec + 8);
     this.lastSeenTimeSec = t;
     if (jumped || outsideIdle) {
+      if (!jumped && Date.now() - this.lastPumpFailAt < 2500) return;
       const v = ++this.version;
       this.abortInFlight();
-      if (this.info.cuesPos > 0 && !this.info.cuesLoaded) {
+      if (t >= 45 && this.info.cuesPos > 0 && !this.info.cuesLoaded && !this.cuesAttempted) {
         void this.initAndPump(t, v);
       } else {
         this.resetWindowAtTime(t);
@@ -971,10 +1123,11 @@ export class MkvSubtitleReader {
     from: number,
     to: number,
     signal: AbortSignal,
+    timeoutMs = REQUEST_TIMEOUT_MS,
   ): Promise<{ bytes: Uint8Array; total: number; eof?: boolean } | null> {
     if (from > to || from < 0) return null;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const onParent = () => ctrl.abort();
     signal.addEventListener('abort', onParent, { once: true });
     try {
@@ -1004,14 +1157,15 @@ export class MkvSubtitleReader {
   }
 
   private async initAndPump(timeSec: number, v: number): Promise<void> {
-    if (this.info.cuesPos > 0 && !this.info.cuesLoaded) {
+    if (timeSec >= 45 && this.info.cuesPos > 0 && !this.info.cuesLoaded && !this.cuesAttempted) {
+      this.cuesAttempted = true;
       const ctrl = new AbortController();
       this.abortCtrl = ctrl;
       this.inFlight = true;
       const maxEnd = this.info.fileSize > 0
         ? Math.min(this.info.fileSize - 1, this.info.cuesPos + 512 * 1024 - 1)
         : this.info.cuesPos + 512 * 1024 - 1;
-      const head = await this.fetchBytes(this.info.cuesPos, maxEnd, ctrl.signal);
+      const head = await this.fetchBytes(this.info.cuesPos, maxEnd, ctrl.signal, CUES_TIMEOUT_MS);
       if (this.destroyed || v !== this.version) return;
       this.inFlight = false;
       this.abortCtrl = null;
@@ -1110,7 +1264,10 @@ export class MkvSubtitleReader {
         if (this.destroyed || v !== this.version) return;
         this.abortCtrl = null;
 
-        if (!chunk) break;
+        if (!chunk) {
+          this.lastPumpFailAt = Date.now();
+          break;
+        }
         if (chunk.eof || chunk.bytes.length === 0) {
           this.eofReached = true;
           break;

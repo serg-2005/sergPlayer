@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
 import { memo } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { ArrowDownAZ, ArrowLeft, ArrowUpAZ, ArrowUpDown, ChevronDown, ChevronRight, CircleHelp, Folder, Globe, Info, LayoutGrid, List, ListFilter, RefreshCw, Search, Star } from 'lucide-preact';
+import { ArrowDownAZ, ArrowLeft, ArrowUpAZ, ArrowUpDown, ChevronDown, ChevronRight, CircleHelp, Folder, Globe, Info, LayoutGrid, List, ListFilter, Play, RefreshCw, Search, Star } from 'lucide-preact';
 import type { EpgProgramme, MediaItem, PlaybackListContext, SeriesWatchRecord } from '../../data/models';
 import type { PortalPage } from '../../data/portal-service';
 import { loadPortalPage, peekPortalPage, withPageParam, withPageSort, withSearch } from '../../data/portal-service';
@@ -15,11 +15,12 @@ import { hasDialog, openDialog, toast } from '../../store/ui';
 import { beginBusy, endBusy } from '../../store/busy';
 import { channelEpgId, ensureEpg, ensurePlaylist, epgChannelMap, epgProgrammeIndex, epgRuntimes, runtimes } from '../../store/data';
 import { goBack, goToRoute, navigate, routeStack } from '../../core/router';
-import { focusElement, focusFirst, focusedElement, registerCustomNav, setActiveScope } from '../../core/focus';
+import { activeScopeId, focusElement, focusFirst, focusedElement, registerCustomNav, setActiveScope } from '../../core/focus';
 import { pushKeyHandler } from '../../core/input';
 import { lang, t } from '../../core/i18n';
 import { settings, updateSettings, updateSettingsDebounced } from '../../core/settings';
 import { sanitizeDescriptionHtml, sanitizeNameHtml } from '../../core/html';
+import { isAuthErrorMessage } from '../../core/text-patterns';
 import { formatClock, resolveUrl } from '../../core/utils';
 import { countryName, countryOf, flagOf } from '../../core/countries';
 import {
@@ -36,6 +37,9 @@ import { resolveCatalogBase, toMediaItem, type CatalogItem } from './Home';
 import { findParser, parserForUrl } from '../../modules/registry';
 import { dedupeCardItems, getCachedCardItems, runMissingResourceSearch, runSearchMore } from '../../data/card-search-service';
 import { resolveCachedPoster } from '../../data/poster-cache';
+import { player } from '../../media/player-state';
+import { playerController } from '../../media/player';
+import { resolveTrailersForCard } from '../../media/trailer-service';
 import { LruMap } from '../../core/lru';
 
 const BAD_QUALITY_RE = /^(?:cam|ts|tc|scr|camrip|tsrip|dvdscr|telesync)$/i;
@@ -306,11 +310,13 @@ interface SimilarEntry {
   dateKey: number;
 }
 
+type ListSortMode = 'default' | 'name_asc' | 'name_desc' | 'seeds' | 'year';
+
 interface PortalPageSnapshot {
   page: PortalPage;
   similarGroups: { year: number; items: SimilarEntry[] }[];
   similarNextYear: number;
-  listSortDir: 'asc' | 'desc';
+  listSortMode: ListSortMode;
   groupKey: string;
 }
 
@@ -434,6 +440,35 @@ function extractSimilarReleaseMeta(item: CatalogItem): { label: string; sortTs: 
   return { label, sortTs };
 }
 
+function extractItemYear(item: MediaItem): number {
+  const explicit = Number(item.year);
+  if (Number.isFinite(explicit) && explicit > 1900 && explicit < 2100) return explicit;
+  const m = /(?:^|[^\d])((?:19[5-9]\d|20[0-3]\d))(?:$|[^\d])/.exec(item.name || '');
+  return m ? Number(m[1]) : 0;
+}
+
+/**
+ * Stably sorts showcase card releases:
+ *  - Tier 0: active torrents (`seeds > 0`), descending by seed count.
+ *  - Tier 1: online/direct sources without a numeric seed count, original order.
+ *  - Tier 2: dead torrents (`seeds <= 0`), original order.
+ */
+export function sortShowcaseReleases(items: MediaItem[]): MediaItem[] {
+  if (items.length <= 1) return items;
+  return items
+    .map((item, idx) => {
+      const hasSeeds = typeof item.seeds === 'number' && Number.isFinite(item.seeds);
+      const tier = !hasSeeds ? 1 : item.seeds! > 0 ? 0 : 2;
+      return { item, idx, tier, seeds: hasSeeds ? item.seeds! : -1 };
+    })
+    .sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if (a.tier === 0 && a.seeds !== b.seeds) return b.seeds - a.seeds;
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.item);
+}
+
 /** Natural ascending comparator for release/episode/file lists (chronological when both carry dates). */
 function compareItemsNatural(a: MediaItem, b: MediaItem): number {
   if (typeof a.number === 'number' && typeof b.number === 'number' && a.number !== b.number) {
@@ -499,7 +534,7 @@ export function PortalScreen({
   const [similarNextYear, setSimilarNextYear] = useState<number>(() => new Date().getFullYear());
   const [similarLoadingYear, setSimilarLoadingYear] = useState<number | null>(null);
   const [similarPreview, setSimilarPreview] = useState<MediaItem | null>(null);
-  const [listSortDir, setListSortDir] = useState<'asc' | 'desc'>('asc');
+  const [listSortMode, setListSortMode] = useState<ListSortMode>('default');
   const similarAbortRef = useRef<AbortController | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -514,11 +549,13 @@ export function PortalScreen({
   const [bgStatus, setBgStatus] = useState('');
   const [searchingMore, setSearchingMore] = useState(false);
   const [moreStatus, setMoreStatus] = useState('');
+  const [trailerLoading, setTrailerLoading] = useState(false);
   const autoFocused = useRef(false);
   const restoreView = useRef<ReturnType<typeof recallPortalView> | null>(null);
   const loadToken = useRef(0);
   const bgAbortRef = useRef<AbortController | null>(null);
   const moreAbortRef = useRef<AbortController | null>(null);
+  const trailerAbortRef = useRef<AbortController | null>(null);
   const loadingNextRef = useRef(false);
   const loadedUrlsRef = useRef<Set<string>>(new Set());
   /** URL of the page currently on screen: an in-flight loadMore for another
@@ -635,7 +672,7 @@ export function PortalScreen({
       }
       setSimilarGroups([]);
       setSimilarNextYear(new Date().getFullYear());
-      setListSortDir('asc');
+      setListSortMode('default');
     } else {
       const snap = portalPageCache.get(cacheKey);
       if (snap) {
@@ -646,7 +683,7 @@ export function PortalScreen({
         setPage(snap.page);
         setSimilarGroups(snap.similarGroups);
         setSimilarNextYear(snap.similarNextYear);
-        setListSortDir(snap.listSortDir);
+        setListSortMode(snap.listSortMode || 'default');
         setGroupKey(memory?.groupKey ?? snap.groupKey ?? 'all');
         setFilter(memory?.filter ?? '');
         const remembered = memory && snap.page.items.some((item) => item.id === memory.itemId) ? memory.itemId : '';
@@ -753,11 +790,12 @@ export function PortalScreen({
           const autoPoster = origin?.poster || only.logo;
           const autoTitle = origin?.seriesTitle || cleanHistoryTitle(finalPage.title);
           const autoList: PlaybackListContext | undefined =
-            autoPoster || origin?.cardId || autoTitle
+            autoPoster || origin?.cardId || autoTitle || origin?.imdbId
               ? {
                   pageTitle: autoTitle,
                   ...(origin?.cardId ? { cardId: origin.cardId } : {}),
                   ...(origin?.kpId ? { kpId: origin.kpId } : {}),
+                  ...(origin?.imdbId ? { imdbId: origin.imdbId } : {}),
                   ...(autoTitle ? { seriesTitle: autoTitle } : {}),
                   ...(autoPoster ? { poster: autoPoster } : {}),
                   ...(origin?.catalogLatestNum ? { catalogLatestNum: origin.catalogLatestNum } : {}),
@@ -774,7 +812,7 @@ export function PortalScreen({
       .catch((caught) => {
         if (token !== loadToken.current) return;
         const msg = describeFetchError(caught);
-        if (routeStack.value.length > 1 && /логин|парол|login|password|войдите|sign in/i.test(msg)) {
+        if (routeStack.value.length > 1 && isAuthErrorMessage(msg)) {
           toast(msg, 'error', 4500);
           goBack();
           return;
@@ -848,7 +886,7 @@ export function PortalScreen({
     if (!portalPageCache.get(portalViewKey(sourceId, url))) {
       setSimilarGroups([]);
       setSimilarNextYear(new Date().getFullYear());
-      setListSortDir('asc');
+      setListSortMode('default');
     }
   }, [url, sourceId]);
 
@@ -859,14 +897,70 @@ export function PortalScreen({
       page,
       similarGroups,
       similarNextYear,
-      listSortDir,
+      listSortMode,
       groupKey,
     };
     portalPageCache.set(portalViewKey(sourceId, url), snap);
     if (page.url !== url) {
       portalPageCache.set(portalViewKey(sourceId, page.url), snap);
     }
-  }, [loading, page, similarGroups, similarNextYear, listSortDir, groupKey, sourceId, url]);
+  }, [loading, page, similarGroups, similarNextYear, listSortMode, groupKey, sourceId, url]);
+
+  useEffect(() => {
+    return () => {
+      trailerAbortRef.current?.abort();
+      trailerAbortRef.current = null;
+      setTrailerLoading(false);
+    };
+  }, [url]);
+
+  const handleWatchTrailer = useCallback((): void => {
+    const q = page?.card?.query;
+    if (trailerLoading || !q?.title) return;
+    trailerAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    trailerAbortRef.current = ctrl;
+    setTrailerLoading(true);
+    const poster = q.poster || page?.card?.meta?.logo;
+    void resolveTrailersForCard(
+      {
+        title: q.title,
+        origTitle: q.origTitle,
+        year: q.year,
+        kind: q.kind,
+        ru: q.ru,
+        country: q.country || page?.card?.meta?.country,
+        poster,
+      },
+      ctrl.signal,
+    )
+      .then((trailers) => {
+        if (ctrl.signal.aborted) return;
+        if (!trailers.length) {
+          toast(t('portal.trailerNotFound'), 'info', 2500);
+          return;
+        }
+        const items: MediaItem[] = trailers.map((tr) => ({
+          id: `trailer:${tr.id}`,
+          name: tr.title,
+          url: tr.url,
+          kind: 'movie',
+          logo: tr.poster || poster,
+          group: t('portal.trailer'),
+          duration: tr.durationSec,
+          noHistory: true,
+          forceNative: true,
+        }));
+        playerController.open(items, 0, 'trailer', t('portal.trailer'), 0);
+        setActiveScope('overlay', { focus: false });
+      })
+      .finally(() => {
+        if (trailerAbortRef.current === ctrl) {
+          trailerAbortRef.current = null;
+          setTrailerLoading(false);
+        }
+      });
+  }, [page, trailerLoading]);
 
   const handleSearchMore = useCallback((): void => {
     if (!page?.card || searchingMore) return;
@@ -1075,6 +1169,7 @@ export function PortalScreen({
 
   useEffect(() => {
     const remove = pushKeyHandler((command) => {
+      if (hasDialog() || player.value.open) return false;
       if (command === 'back' && hasFolders && groupKey !== 'all') {
         returnToFolders();
         return true;
@@ -1096,17 +1191,36 @@ export function PortalScreen({
   }, [pageItems, groupKey, filter]);
 
   const filtered = useMemo(() => {
-    if (gridView || folderRoot || (page?.sorts?.length ?? 0) > 0) return filteredRaw;
-    const isDetailList = Boolean(
+    const hasServerSorts = (page?.sorts?.length ?? 0) > 0;
+    if (folderRoot || hasServerSorts || filteredRaw.length <= 1) return filteredRaw;
+    const hasStaticCard = Boolean(page?.card);
+    const isDetailList = !hasStaticCard && Boolean(
       page?.forceList ||
-        page?.card ||
         page?.items.some((item) => item.kind === 'live'),
     );
-    if (!isDetailList || filteredRaw.length <= 1) return filteredRaw;
-    const sorted = [...filteredRaw];
-    sorted.sort((a, b) => (listSortDir === 'asc' ? compareItemsNatural(a, b) : compareItemsNatural(b, a)));
-    return sorted;
-  }, [filteredRaw, gridView, folderRoot, page, listSortDir]);
+    if (listSortMode === 'name_asc') {
+      return [...filteredRaw].sort((a, b) => compareItemsNatural(a, b));
+    }
+    if (listSortMode === 'name_desc') {
+      return [...filteredRaw].sort((a, b) => compareItemsNatural(b, a));
+    }
+    if (listSortMode === 'seeds') {
+      return filteredRaw
+        .map((item, idx) => ({ item, idx, seeds: typeof item.seeds === 'number' && Number.isFinite(item.seeds) ? item.seeds : -1 }))
+        .sort((a, b) => (b.seeds !== a.seeds ? b.seeds - a.seeds : a.idx - b.idx))
+        .map((entry) => entry.item);
+    }
+    if (listSortMode === 'year') {
+      return [...filteredRaw].sort((a, b) => extractItemYear(b) - extractItemYear(a));
+    }
+    if (hasStaticCard) {
+      return sortShowcaseReleases(filteredRaw);
+    }
+    if (!gridView && isDetailList) {
+      return [...filteredRaw].sort((a, b) => compareItemsNatural(a, b));
+    }
+    return filteredRaw;
+  }, [filteredRaw, gridView, folderRoot, page, listSortMode]);
 
   const visible = folderRoot ? [] : filtered;
 
@@ -1138,6 +1252,7 @@ export function PortalScreen({
     if (!mode) return;
     pendingFolderFocus.current = '';
     const raf = requestAnimationFrame(() => {
+      if (hasDialog() || player.value.open || activeScopeId() === 'overlay') return;
       const root = scrollRef.current;
       if (!root) return;
       const row = mode === 'folder'
@@ -1567,16 +1682,19 @@ export function PortalScreen({
         if (cardId) {
           rememberCardOrigin(item.url, {
             cardId,
+            ...(page.card?.query?.kpId ? { kpId: page.card.query.kpId } : {}),
+            ...(page.card?.query?.imdbId ? { imdbId: page.card.query.imdbId } : {}),
             seriesTitle: page.card?.meta?.name || page.title,
             poster: page.card?.meta?.logo || item.logo,
             ...(catalogLatestNum ? { catalogLatestNum } : {}),
           });
         }
-      } else if (parentOrigin || page?.card?.meta?.logo || item.logo) {
+      } else if (parentOrigin || page?.card?.meta?.logo || item.logo || page?.card?.query?.imdbId) {
         const metaTitle = page?.card?.meta?.name || page?.title;
         rememberCardOrigin(item.url, {
           cardId: parentOrigin?.cardId,
-          kpId: parentOrigin?.kpId,
+          kpId: parentOrigin?.kpId || page?.card?.query?.kpId,
+          imdbId: parentOrigin?.imdbId || page?.card?.query?.imdbId,
           seriesTitle: parentOrigin?.seriesTitle || cleanHistoryTitle(metaTitle),
           poster: parentOrigin?.poster || page?.card?.meta?.logo || item.logo,
           totalEpisodes: parentOrigin?.totalEpisodes,
@@ -1607,6 +1725,8 @@ export function PortalScreen({
     const isMultiReleaseList = Boolean(page && page.forceList && playableCount > 1);
     const resolvedPoster = origin?.poster || page?.card?.meta?.logo || item.logo;
     const resolvedTitle = origin?.seriesTitle || cleanHistoryTitle(page?.title);
+    const resolvedKpId = origin?.kpId || page?.card?.query?.kpId;
+    const resolvedImdbId = origin?.imdbId || page?.card?.query?.imdbId;
     const list: PlaybackListContext | undefined =
       isMultiReleaseList
         ? {
@@ -1615,16 +1735,18 @@ export function PortalScreen({
             itemId: item.id,
             index: Math.max(0, page!.items.findIndex((entry) => entry.id === item.id)),
             ...(origin?.cardId ? { cardId: origin.cardId } : {}),
-            ...(origin?.kpId ? { kpId: origin.kpId } : {}),
+            ...(resolvedKpId ? { kpId: resolvedKpId } : {}),
+            ...(resolvedImdbId ? { imdbId: resolvedImdbId } : {}),
             ...(resolvedTitle ? { seriesTitle: resolvedTitle } : {}),
             ...(resolvedPoster ? { poster: resolvedPoster } : {}),
             ...(origin?.catalogLatestNum ? { catalogLatestNum: origin.catalogLatestNum } : {}),
             totalEpisodes: Math.max(playableCount, origin?.totalEpisodes || 0),
           }
-        : resolvedPoster || origin?.cardId || resolvedTitle
+        : resolvedPoster || origin?.cardId || resolvedTitle || resolvedImdbId
           ? {
               ...(origin?.cardId ? { cardId: origin.cardId } : {}),
-              ...(origin?.kpId ? { kpId: origin.kpId } : {}),
+              ...(resolvedKpId ? { kpId: resolvedKpId } : {}),
+              ...(resolvedImdbId ? { imdbId: resolvedImdbId } : {}),
               ...(resolvedTitle ? { seriesTitle: resolvedTitle, pageTitle: resolvedTitle } : {}),
               ...(resolvedPoster ? { poster: resolvedPoster } : {}),
               ...(origin?.catalogLatestNum ? { catalogLatestNum: origin.catalogLatestNum } : {}),
@@ -1960,7 +2082,7 @@ export function PortalScreen({
           page,
           similarGroups,
           similarNextYear,
-          listSortDir,
+          listSortMode,
           groupKey,
         };
         portalPageCache.set(portalViewKey(sourceId, url), snap);
@@ -1974,7 +2096,7 @@ export function PortalScreen({
         ...(resolvedCategoryLabel ? { categoryLabel: resolvedCategoryLabel } : {}),
       });
     },
-    [page, similarGroups, similarNextYear, listSortDir, groupKey, sourceId, url, resolvedCategoryLabel],
+    [page, similarGroups, similarNextYear, listSortMode, groupKey, sourceId, url, resolvedCategoryLabel],
   );
 
   const openSourceMenu = useCallback((): void => {
@@ -2118,6 +2240,7 @@ export function PortalScreen({
           <div class="catalog-toolbar">
             <div class="catalog-toolbar-left">
               {(useSourceDropdown ||
+                Boolean(page.card?.query?.title) ||
                 (hasDetailPanel && !folderRoot && !sorts.length && (filtered.length > 1 || similarGroups.length > 0)) ||
                 bgStatus ||
                 moreStatus ||
@@ -2143,20 +2266,65 @@ export function PortalScreen({
                       <ChevronDown size={15} />
                     </button>
                   ) : null}
+                  {page.card?.query?.title ? (
+                    <button
+                      type="button"
+                      class="detail-font-btn toolbar-action-btn catalog-control trailer-trigger-btn"
+                      data-focusable
+                      data-disabled={trailerLoading ? 'true' : undefined}
+                      disabled={trailerLoading}
+                      onClick={handleWatchTrailer}
+                      aria-label={t('portal.trailer')}
+                      title={t('portal.trailer')}
+                    >
+                      {trailerLoading ? (
+                        <Spinner label={t('portal.trailerLoading')} />
+                      ) : (
+                        <>
+                          <Play size={15} />
+                          <span>{t('portal.trailer')}</span>
+                        </>
+                      )}
+                    </button>
+                  ) : null}
                   {hasDetailPanel && !folderRoot && !sorts.length && (filtered.length > 1 || similarGroups.length > 0) ? (
                     <button
                       type="button"
-                      class="detail-font-btn toolbar-action-btn catalog-control list-sort-btn"
+                      class={`detail-font-btn toolbar-action-btn catalog-control list-sort-btn ${listSortMode !== 'default' ? 'active' : ''}`}
                       data-focusable
                       onClick={() => {
-                        setListSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-                        if (scrollRef.current) scrollRef.current.scrollTop = 0;
+                        openDialog({
+                          kind: 'select',
+                          title: t('portal.sort'),
+                          options: [
+                            { value: 'default', label: t('portal.sortDefault') },
+                            { value: 'name_asc', label: t('portal.sortNameAsc') },
+                            { value: 'name_desc', label: t('portal.sortNameDesc') },
+                            { value: 'seeds', label: t('portal.sortSeeds') },
+                            { value: 'year', label: t('portal.sortYear') },
+                          ],
+                          value: listSortMode,
+                          onSelect: (value) => {
+                            setListSortMode(value as ListSortMode);
+                            if (scrollRef.current) scrollRef.current.scrollTop = 0;
+                          },
+                        });
                       }}
-                      aria-label={listSortDir === 'asc' ? t('portal.sortAsc') : t('portal.sortDesc')}
-                      title={listSortDir === 'asc' ? t('portal.sortAsc') : t('portal.sortDesc')}
+                      aria-label={t('portal.sort')}
+                      title={t('portal.sort')}
                     >
                       <ArrowUpDown size={15} />
-                      <span>{listSortDir === 'asc' ? '↑' : '↓'}</span>
+                      <span>
+                        {listSortMode === 'name_asc'
+                          ? t('portal.sortNameAsc')
+                          : listSortMode === 'name_desc'
+                            ? t('portal.sortNameDesc')
+                            : listSortMode === 'seeds'
+                              ? t('portal.sortSeeds')
+                              : listSortMode === 'year'
+                                ? t('portal.sortYear')
+                                : t('portal.sort')}
+                      </span>
                     </button>
                   ) : null}
                   {(bgStatus || moreStatus) ? (
@@ -2562,14 +2730,15 @@ export function PortalScreen({
                   <div class="portal-similar-section">
                     <div class="portal-similar-head">{t('portal.similarTitle')}</div>
                     {[...similarGroups]
-                      .sort((a, b) => (listSortDir === 'asc' ? a.year - b.year : b.year - a.year))
+                      .sort((a, b) => ((listSortMode === 'name_desc' || listSortMode === 'year') ? b.year - a.year : a.year - b.year))
                       .map((grp) => {
+                        const simDesc = listSortMode === 'name_desc' || listSortMode === 'year';
                         const sortedItems = [...grp.items].sort((a, b) => {
                           if (a.sortTs !== b.sortTs) {
-                            return listSortDir === 'asc' ? a.sortTs - b.sortTs : b.sortTs - a.sortTs;
+                            return simDesc ? b.sortTs - a.sortTs : a.sortTs - b.sortTs;
                           }
                           const cmp = compareItemsNatural(a.media, b.media);
-                          return listSortDir === 'asc' ? cmp : -cmp;
+                          return simDesc ? -cmp : cmp;
                         });
                         return (
                           <div class="portal-similar-group" key={grp.year}>

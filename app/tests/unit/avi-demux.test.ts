@@ -208,4 +208,50 @@ describe('AviDemuxer', () => {
     expect(postSeekDts).toContain(250);
     expect(postSeekDts).toContain(441000);
   });
+
+  it('ignores SPS-only chunks and does not skip past a real IDR after a false chunk header', () => {
+    const bytes = buildAvi();
+    const d = new AviDemuxer();
+    let ready = false;
+    let afterSeek = false;
+    const postSeekDts: number[] = [];
+    d.onReady = () => {
+      ready = true;
+    };
+    d.onSegment = (seg) => {
+      if (ready && afterSeek) {
+        const view = new DataView(seg);
+        for (let i = 0; i + 16 <= view.byteLength; i++) {
+          if (
+            view.getUint8(i) === 0x74 &&
+            view.getUint8(i + 1) === 0x66 &&
+            view.getUint8(i + 2) === 0x64 &&
+            view.getUint8(i + 3) === 0x74
+          ) {
+            postSeekDts.push(view.getUint32(i + 8) * 0x100000000 + view.getUint32(i + 12));
+            break;
+          }
+        }
+      }
+    };
+    d.setFileSize(bytes.length);
+    const initBuf = bytes.slice().buffer as ArrayBuffer & { fileStart: number };
+    initBuf.fileStart = 0;
+    d.appendBuffer(initBuf, false);
+    expect(ready).toBe(true);
+
+    afterSeek = true;
+    d.seek(2); // 25 fps => frameIndex 50
+    // Build: SPS-only 00dc (must NOT trigger keyframe) + false 00dc claiming 64 bytes + real IDR chunk immediately after.
+    const spsOnlyChunk = chunk('00dc', [...SC, ...SPS]);
+    const realIdrChunk = videoChunk(true);
+    const fakeHeader = [...cc('00dc'), ...le32(64), 0x00, 0x00, 0x01, 0x41];
+    const combined = new Uint8Array([...spsOnlyChunk, ...fakeHeader, ...realIdrChunk, ...mp3Chunk()]);
+    const tailBuf = combined.buffer as ArrayBuffer & { fileStart: number };
+    tailBuf.fileStart = 0;
+    d.appendBuffer(tailBuf, true);
+    d.flush();
+
+    expect(postSeekDts).toContain(50);
+  });
 });

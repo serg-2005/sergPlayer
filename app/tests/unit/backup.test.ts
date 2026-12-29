@@ -20,7 +20,7 @@ import {
 import { DEFAULT_SETTINGS, saveSettings, settings } from '../../src/core/settings';
 import type { SkinDefinition } from '../../src/core/skins';
 import { favoriteEntries, favorites, toggleFavorite } from '../../src/store/favorites';
-import { history } from '../../src/store/history';
+import { history, seriesProgress } from '../../src/store/history';
 import { addSource, sources } from '../../src/store/sources';
 import { clearPortalCache, loadPortalPage } from '../../src/data/portal-service';
 import { moduleRecords, parsers } from '../../src/modules/registry';
@@ -501,5 +501,47 @@ describe('restoreBackup', () => {
 
   it('throws NOT_A_BACKUP for foreign bytes', async () => {
     await expect(restoreBackup(new Uint8Array([9, 9, 9]), stubDeps)).rejects.toThrow(NOT_A_BACKUP);
+  });
+
+  it('clears pre-existing seriesProgress when restoring history.json without series-progress.json', async () => {
+    seriesProgress.value = [
+      {
+        seriesKey: 'old-show',
+        sourceId: 'src-old',
+        title: 'Old Show',
+        watchedEpisodes: ['ep1'],
+        lastPosition: 0,
+        lastDuration: 0,
+        knownLatestNum: 1,
+        updatedAt: 10,
+      },
+    ];
+    localStorage.setItem('asp4.seriesProgress.v1', JSON.stringify(seriesProgress.value));
+
+    const bytes = archive({
+      'history.json': JSON.stringify([
+        { key: 'src-a|one', sourceId: 'src-a', itemId: 'one', name: 'One', url: 'http://x', kind: 'movie', position: 1, duration: 10, updatedAt: 2 },
+      ]),
+    });
+    const result = await restoreBackup(bytes, stubDeps);
+    expect(result.history).toBe(true);
+    expect(seriesProgress.value).toEqual([]);
+    expect(JSON.parse(localStorage.getItem('asp4.seriesProgress.v1') || 'null')).toEqual([]);
+  });
+
+  it('preserves a restored custom skin id as active skin on restore', async () => {
+    const bytes = archive({
+      'custom-skins.json': JSON.stringify([customSkin]),
+      'settings.json': JSON.stringify({
+        settingsVersion: 3,
+        groups: { interface: { skin: customSkin.id } },
+      }),
+    });
+    saveSettings({ ...DEFAULT_SETTINGS, skin: 'default', customSkins: [] });
+    const result = await restoreBackup(bytes, stubDeps);
+    expect(result.skins).toBe(1);
+    expect(result.settings).toBe(true);
+    expect(settings.value.customSkins.some((s) => s.id === customSkin.id)).toBe(true);
+    expect(settings.value.skin).toBe(customSkin.id);
   });
 });

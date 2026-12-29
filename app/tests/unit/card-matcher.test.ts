@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { zipSync } from 'fflate';
 import { createHostDeps } from '../../src/modules/deps';
+import { setModuleSetting } from '../../src/modules/host-api';
 import { installModuleZip, uninstallModule } from '../../src/modules/installer';
 import { cardSearchers } from '../../src/modules/registry';
 
@@ -34,6 +35,7 @@ describe('cardSearcher strict matching (Яростная vs Яростная а�
     expect((await installModuleZip(buildModuleZip('filmix'), createHostDeps())).ok).toBe(true);
     expect((await installModuleZip(buildModuleZip('seasonvar'), createHostDeps())).ok).toBe(true);
     expect((await installModuleZip(buildModuleZip('jacred'), createHostDeps())).ok).toBe(true);
+    await setModuleSetting('sp.searcher.jacred', 'mirrors', 'https://jacred.test');
     expect((await installModuleZip(buildModuleZip('balancers'), createHostDeps())).ok).toBe(true);
   });
 

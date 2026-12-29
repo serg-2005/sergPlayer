@@ -33,6 +33,7 @@ export function forgetPortalView(key: string): void {
 export interface CardOriginContext {
   cardId?: string;
   kpId?: string;
+  imdbId?: string;
   seriesTitle?: string;
   poster?: string;
   totalEpisodes?: number;

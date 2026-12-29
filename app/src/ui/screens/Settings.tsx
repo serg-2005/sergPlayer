@@ -4,15 +4,13 @@ import {
   Activity,
   Clock,
   Database,
+  FastForward,
   FileText,
-  Gauge,
-  Home,
   Info,
   Keyboard,
   Languages,
   MessageCircle,
   Monitor,
-  MousePointer2,
   Paintbrush,
   Palette,
   Play,
@@ -23,16 +21,13 @@ import {
   Sparkles,
   Timer,
   Trash2,
-  Type,
 } from 'lucide-preact';
-import type { Accent, PlayerEngine, Settings } from '../../core/settings';
+import type { Accent, Settings } from '../../core/settings';
 import { resetSettings, settings, updateSettings } from '../../core/settings';
 import { promptAndSendDiagnosticReport } from '../../core/diagnostics-report';
-import { setDiagLog } from '../../core/phone-service';
-import { addTvChannelsToHome, tvChannelsSupported } from '../../core/tv-channels';
 import { SUPPORTED_LANGUAGES, t } from '../../core/i18n';
 import { navigate } from '../../core/router';
-import { clearAllCache, clearPlaylistsCache } from '../../data/cache';
+import { clearAllCache } from '../../data/cache';
 import { clearPortalCache } from '../../data/portal-service';
 import { fetchText } from '../../data/fetch';
 import { builtInSkins, getSkin, sanitizeSkin } from '../../core/skins';
@@ -65,20 +60,13 @@ function selectValue(title: string, options: { value: string; label: string }[],
   });
 }
 
-function toggleValue(title: string, current: boolean, apply: (value: boolean) => void): void {
-  selectValue(
-    title,
-    [
-      { value: 'on', label: t('common.on') },
-      { value: 'off', label: t('common.off') },
-    ],
-    current ? 'on' : 'off',
-    (value) => apply(value === 'on'),
+function ToggleIndicator({ enabled }: { enabled: boolean }): JSX.Element {
+  return (
+    <span class={`toggle-indicator ${enabled ? 'is-on' : 'is-off'}`}>
+      <span class="status-dot" aria-hidden="true" />
+      {enabled ? t('common.enabled') : t('common.disabled')}
+    </span>
   );
-}
-
-function hoursLabel(hours: number): string {
-  return `${hours} ${t('settings.hours')}`;
 }
 
 export function SettingsScreen(): JSX.Element {
@@ -91,7 +79,6 @@ export function SettingsScreen(): JSX.Element {
   };
 
   const activeSkin = getSkin(current.skin, current.customSkins);
-  const androidTvChannels = tvChannelsSupported();
 
   const importSkin = (): void => {
     openDialog({
@@ -236,6 +223,8 @@ export function SettingsScreen(): JSX.Element {
       title: t('settings.licenses'),
       text:
         'Preact — MIT\n@preact/signals — MIT\nhls.js — Apache-2.0\nLucide icons — ISC\nqrcode-generator — MIT\n\n' +
+        'SkipDB (https://skipdb.tv) — Open Database License (ODbL 1.0)\n' +
+        'TheIntroDB (https://theintrodb.org) · IntroDB (https://introdb.app) · AniSkip (https://aniskip.com)\n\n' +
         t('settings.licensesDescApp', { version: __APP_VERSION__ }),
     });
   };
@@ -295,156 +284,72 @@ export function SettingsScreen(): JSX.Element {
               }}
               chevron
             />
-            <ListRow
-              icon={Home}
-              title={t('settings.startScreen')}
-              subtitle={t('settings.startScreenDesc')}
-              value={current.startScreen === 'sources' ? t('settings.startSources') : t('settings.startPlaylist')}
-              onClick={() =>
-                selectValue(
-                  t('settings.startScreen'),
-                  [
-                    { value: 'playlist', label: t('settings.startPlaylist') },
-                    { value: 'sources', label: t('settings.startSources') },
-                  ],
-                  current.startScreen,
-                  (value) => set({ startScreen: value as Settings['startScreen'] }),
-                )
-              }
-              chevron
-            />
-            {androidTvChannels ? (
-              <ListRow
-                icon={Monitor}
-                title={t('settings.tvChannels')}
-                subtitle={t('settings.tvChannelsDesc')}
-                onClick={() => void addTvChannelsToHome()}
-                chevron
-              />
-            ) : null}
           </div>
         ) : null}
 
         {category === 'playback' ? (
           <div class="list">
             <ListRow
-              icon={Play}
-              title={t('settings.engine')}
-              subtitle={t('settings.engineDesc')}
-              value={t(
-                current.playerEngine === 'auto'
-                  ? 'settings.engineAuto'
-                  : current.playerEngine === 'native'
-                    ? 'settings.engineNative'
-                    : current.playerEngine === 'mse'
-                      ? 'settings.engineMse'
-                      : 'settings.engineHls',
-              )}
-              onClick={() =>
-                selectValue(
-                  t('settings.engine'),
-                  [
-                    { value: 'auto', label: t('settings.engineAuto') },
-                    { value: 'native', label: t('settings.engineNative') },
-                    { value: 'hlsjs', label: t('settings.engineHls') },
-                    { value: 'mse', label: t('settings.engineMse') },
-                  ],
-                  current.playerEngine,
-                  (value) => set({ playerEngine: value as PlayerEngine }),
-                )
-              }
-              chevron
+              icon={FastForward}
+              title={t('settings.skipIntro')}
+              subtitle={t('settings.skipIntroDesc')}
+              value={<ToggleIndicator enabled={current.skipIntroEnabled} />}
+              onClick={() => set({ skipIntroEnabled: !current.skipIntroEnabled })}
             />
             <ListRow
-              icon={SlidersHorizontal}
-              title={t('settings.udpxy')}
-              subtitle={t('settings.udpxyDesc')}
-              value={current.udpxyUrl || t('common.off')}
-              onClick={() =>
-                openDialog({
-                  kind: 'input',
-                  title: t('settings.udpxy'),
-                  label: t('settings.udpxyDesc'),
-                  value: current.udpxyUrl,
-                  language: 'en',
-                  placeholder: 'http://192.168.1.1:4022',
-                  onApply: (value) => set({ udpxyUrl: value.trim().replace(/\/+$/, '') }),
-                })
-              }
-              chevron
+              icon={FastForward}
+              title={t('settings.skipPreview')}
+              subtitle={t('settings.skipPreviewDesc')}
+              value={<ToggleIndicator enabled={current.skipPreviewEnabled} />}
+              onClick={() => set({ skipPreviewEnabled: !current.skipPreviewEnabled })}
             />
-            <ListRow
-              icon={Gauge}
-              title={t('settings.quality')}
-              subtitle={t('settings.qualityDesc')}
-              value={current.quality === 'auto' ? t('common.auto') : `${current.quality}p`}
-              onClick={() =>
-                selectValue(
-                  t('settings.quality'),
-                  [
-                    { value: 'auto', label: t('settings.qualityAuto') },
-                    { value: '1080', label: '1080p' },
-                    { value: '720', label: '720p' },
-                    { value: '480', label: '480p' },
-                  ],
-                  current.quality,
-                  (value) => set({ quality: value as Settings['quality'] }),
-                )
-              }
-              chevron
-            />
-            <ListRow
-              icon={Timer}
-              title={t('settings.buffer')}
-              subtitle={t('settings.bufferDesc')}
-              value={`${current.bufferSec} ${t('common.seconds')}`}
-              onClick={() =>
-                selectValue(
-                  t('settings.buffer'),
-                  [10, 20, 30, 45, 60].map((value) => ({ value: String(value), label: `${value} ${t('common.seconds')}` })),
-                  String(current.bufferSec),
-                  (value) => set({ bufferSec: Number(value) }),
-                )
-              }
-              chevron
-            />
-            <ListRow
-              icon={Clock}
-              title={t('settings.timeout')}
-              subtitle={t('settings.timeoutDesc')}
-              value={`${current.timeoutSec} ${t('common.seconds')}`}
-              onClick={() =>
-                selectValue(
-                  t('settings.timeout'),
-                  [10, 20, 30, 45, 60, 90].map((value) => ({ value: String(value), label: `${value} ${t('common.seconds')}` })),
-                  String(current.timeoutSec),
-                  (value) => set({ timeoutSec: Number(value) }),
-                )
-              }
-              chevron
-            />
-            <ListRow
-              icon={Sparkles}
-              title={t('settings.autoplay')}
-              subtitle={t('settings.autoplayDesc')}
-              value={current.autoplay ? t('common.on') : t('common.off')}
-              onClick={() => toggleValue(t('settings.autoplay'), current.autoplay, (value) => set({ autoplay: value }))}
-              chevron
-            />
-            <ListRow
-              icon={Database}
-              title={t('settings.vod')}
-              subtitle={t('settings.vodDesc')}
-              value={current.includeVod ? t('common.on') : t('common.off')}
-              onClick={() =>
-                toggleValue(t('settings.vod'), current.includeVod, (value) => {
-                  set({ includeVod: value });
-                  void clearPlaylistsCache();
-                  forgetAllRuntimes();
-                })
-              }
-              chevron
-            />
+            {current.skipIntroEnabled || current.skipPreviewEnabled ? (
+              <>
+                <ListRow
+                  icon={Timer}
+                  title={t('settings.skipCountdown')}
+                  subtitle={t('settings.skipCountdownDesc')}
+                  value={`${current.skipCountdownSec} ${t('common.seconds')}`}
+                  onClick={() =>
+                    selectValue(
+                      t('settings.skipCountdown'),
+                      [3, 5, 6, 8, 10, 15].map((value) => ({
+                        value: String(value),
+                        label: `${value} ${t('common.seconds')}`,
+                      })),
+                      String(current.skipCountdownSec),
+                      (value) => set({ skipCountdownSec: Number(value) }),
+                    )
+                  }
+                  chevron
+                />
+                <ListRow
+                  icon={Clock}
+                  title={t('settings.skipSeasonPremiere3x')}
+                  subtitle={t('settings.skipSeasonPremiere3xDesc')}
+                  value={<ToggleIndicator enabled={current.skipSeasonPremiere3x} />}
+                  onClick={() => set({ skipSeasonPremiere3x: !current.skipSeasonPremiere3x })}
+                />
+                <ListRow
+                  icon={Clock}
+                  title={t('settings.skipMinIntro')}
+                  subtitle={t('settings.skipMinIntroDesc')}
+                  value={`${current.skipMinIntroSec} ${t('common.seconds')}`}
+                  onClick={() =>
+                    selectValue(
+                      t('settings.skipMinIntro'),
+                      [5, 8, 10, 15, 20, 30].map((value) => ({
+                        value: String(value),
+                        label: `${value} ${t('common.seconds')}`,
+                      })),
+                      String(current.skipMinIntroSec),
+                      (value) => set({ skipMinIntroSec: Number(value) }),
+                    )
+                  }
+                  chevron
+                />
+              </>
+            ) : null}
           </div>
         ) : null}
 
@@ -466,28 +371,11 @@ export function SettingsScreen(): JSX.Element {
               chevron
             />
             <ListRow
-              icon={Type}
-              title={t('settings.descriptionFontControls')}
-              subtitle={t('settings.descriptionFontControlsDesc')}
-              value={current.descriptionFontControls ? t('common.on') : t('common.off')}
-              onClick={() =>
-                toggleValue(t('settings.descriptionFontControls'), current.descriptionFontControls, (value) =>
-                  set({ descriptionFontControls: value }),
-                )
-              }
-              chevron
-            />
-            <ListRow
               icon={Keyboard}
               title={t('settings.nativeKeyboard')}
               subtitle={t('settings.nativeKeyboardDesc')}
-              value={current.nativeKeyboard ? t('settings.nativeKeyboardWebos') : t('settings.nativeKeyboardBuiltin')}
-              onClick={() =>
-                toggleValue(t('settings.nativeKeyboard'), current.nativeKeyboard, (value) =>
-                  set({ nativeKeyboard: value }),
-                )
-              }
-              chevron
+              value={<ToggleIndicator enabled={current.nativeKeyboard} />}
+              onClick={() => set({ nativeKeyboard: !current.nativeKeyboard })}
             />
             <ListRow
               icon={Clock}
@@ -547,17 +435,8 @@ export function SettingsScreen(): JSX.Element {
               icon={Sparkles}
               title={t('settings.animations')}
               subtitle={t('settings.animationsDesc')}
-              value={current.animations ? t('common.on') : t('common.off')}
-              onClick={() => toggleValue(t('settings.animations'), current.animations, (value) => set({ animations: value }))}
-              chevron
-            />
-            <ListRow
-              icon={MousePointer2}
-              title={t('settings.hideCursor')}
-              subtitle={t('settings.hideCursorDesc')}
-              value={current.hideCursor ? t('common.on') : t('common.off')}
-              onClick={() => toggleValue(t('settings.hideCursor'), current.hideCursor, (value) => set({ hideCursor: value }))}
-              chevron
+              value={<ToggleIndicator enabled={current.animations} />}
+              onClick={() => set({ animations: !current.animations })}
             />
           </div>
         ) : null}
@@ -571,21 +450,6 @@ export function SettingsScreen(): JSX.Element {
               subtitle={t('settings.epgUrlDesc')}
               value={epgSummary()}
               onClick={askEpg}
-              chevron
-            />
-            <ListRow
-              icon={RefreshCw}
-              title={t('settings.refresh')}
-              subtitle={t('settings.refreshDesc')}
-              value={hoursLabel(current.refreshHours)}
-              onClick={() =>
-                selectValue(
-                  t('settings.refresh'),
-                  [1, 3, 6, 12, 24, 48, 72].map((value) => ({ value: String(value), label: hoursLabel(value) })),
-                  String(current.refreshHours),
-                  (value) => set({ refreshHours: Number(value) }),
-                )
-              }
               chevron
             />
             <ListRow icon={RefreshCw} title={t('settings.reloadSources')} subtitle={t('settings.reloadSourcesDesc')} onClick={askReload} chevron />
@@ -645,13 +509,8 @@ export function SettingsScreen(): JSX.Element {
                   icon={RefreshCw}
                   title={t('settings.checkUpdateOnStart')}
                   subtitle={t('settings.checkUpdateOnStartDesc')}
-                  value={current.checkUpdatesOnStart ? t('common.on') : t('common.off')}
-                  onClick={() =>
-                    toggleValue(t('settings.checkUpdateOnStart'), current.checkUpdatesOnStart, (value) => {
-                      set({ checkUpdatesOnStart: value });
-                    })
-                  }
-                  chevron
+                  value={<ToggleIndicator enabled={current.checkUpdatesOnStart} />}
+                  onClick={() => set({ checkUpdatesOnStart: !current.checkUpdatesOnStart })}
                 />
               </>
             ) : null}
@@ -669,29 +528,11 @@ export function SettingsScreen(): JSX.Element {
                   icon={Activity}
                   title={t('diagnostics.autoReport')}
                   subtitle={t('diagnostics.autoReportDesc')}
-                  value={current.autoReportErrors ? t('common.on') : t('common.off')}
-                  onClick={() =>
-                    toggleValue(t('diagnostics.autoReport'), current.autoReportErrors, (value) => {
-                      set({ autoReportErrors: value });
-                    })
-                  }
-                  chevron
+                  value={<ToggleIndicator enabled={current.autoReportErrors} />}
+                  onClick={() => set({ autoReportErrors: !current.autoReportErrors })}
                 />
               </>
             ) : null}
-            <ListRow
-              icon={Activity}
-              title={t('settings.diagLog')}
-              subtitle={t('settings.diagLogDesc')}
-              value={current.diagLog ? t('common.on') : t('common.off')}
-              onClick={() =>
-                toggleValue(t('settings.diagLog'), current.diagLog, (value) => {
-                  set({ diagLog: value });
-                  void setDiagLog(value);
-                })
-              }
-              chevron
-            />
             <ListRow icon={MessageCircle} title={t('settings.feedback')} subtitle={t('settings.feedbackDesc')} value="@sergplayer_bot" onClick={openFeedbackDialog} chevron />
             <ListRow icon={FileText} title={t('settings.licenses')} subtitle={t('settings.licensesDesc')} onClick={licenses} chevron />
             <ListRow icon={RotateCcw} title={t('settings.reset')} subtitle={t('settings.resetDesc')} onClick={askReset} chevron danger />

@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import { STORE_SHELL } from './build';
 import { t } from './i18n';
+import { maskUrl } from './utils';
 import { logger, type LogEntry } from './logger';
 import { fetchWebOSDeviceInfo, platformInfo } from './platform';
 import { settings } from './settings';
@@ -35,9 +36,8 @@ interface EndpointProbe {
 }
 
 function redactSensitive(raw: string): string {
-  return raw
-    .replace(/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1***:***@')
-    .replace(/([?&](?:password|pass|pwd|token|access_token|api_key|apikey|key|secret|auth)=)[^&\s]+/gi, '$1***');
+  return maskUrl(raw)
+    .replace(/([?&](?:pwd|access_token|apikey|secret|auth)=)[^&\s#]+/gi, '$1***');
 }
 
 function formatLogTime(ts: number): string {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parsePortalJson, parsePortalXml } from '../../src/data/parsers/portal';
 import { withSearch } from '../../src/data/portal-service';
+import type { MediaItem } from '../../src/data/models';
+import { sortShowcaseReleases } from '../../src/ui/screens/Portal';
 
 describe('portal XML parser', () => {
   it('flattens groups and keeps page links', () => {
@@ -315,5 +317,38 @@ describe('release page flags (prokladka)', () => {
     expect(result.forceList).toBe(true);
     expect(result.items[0].directPlay).toBe(false);
     expect(result.items[1].keepInList).toBe(true);
+  });
+});
+
+describe('sortShowcaseReleases', () => {
+  const mk = (id: string, seeds?: number): MediaItem => ({
+    id,
+    name: id,
+    url: `http://example/${id}`,
+    kind: 'movie',
+    ...(seeds !== undefined ? { seeds } : {}),
+  });
+
+  it('orders active torrents by seeds desc, online sources next, and zero-seed torrents last', () => {
+    const items = [
+      mk('dead-1', 0),
+      mk('online-1'),
+      mk('tor-low', 5),
+      mk('tor-tie-a', 42),
+      mk('online-2'),
+      mk('tor-high', 120),
+      mk('tor-tie-b', 42),
+      mk('dead-2', 0),
+    ];
+    expect(sortShowcaseReleases(items).map((item) => item.id)).toEqual([
+      'tor-high',
+      'tor-tie-a',
+      'tor-tie-b',
+      'tor-low',
+      'online-1',
+      'online-2',
+      'dead-1',
+      'dead-2',
+    ]);
   });
 });

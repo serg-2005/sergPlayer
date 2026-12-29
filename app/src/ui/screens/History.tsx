@@ -2,6 +2,7 @@ import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { History, Trash2 } from 'lucide-preact';
 import type { HistoryEntry, MediaItem } from '../../data/models';
+import { favoriteItemIdSet, favoriteKey, favoriteNameKey, favoriteNameSet, favoriteSet } from '../../store/favorites';
 import { clearHistory, history, removeHistory } from '../../store/history';
 import { findItem } from '../../store/data';
 import { getSource } from '../../store/sources';
@@ -45,6 +46,9 @@ function listPageUrl(entry: HistoryEntry): string | undefined {
 
 export function HistoryScreen(): JSX.Element {
   const entries = history.value;
+  const favSet = favoriteSet.value;
+  const favIdSet = favoriteItemIdSet.value;
+  const favNameSet = favoriteNameSet.value;
 
   const play = (entry: HistoryEntry): void => {
     // A file watched inside a multi-file release returns to its file list,
@@ -192,6 +196,14 @@ export function HistoryScreen(): JSX.Element {
                   minute: '2-digit',
                 })}`}
                 value={progress > 0 ? `${progress}%` : entry.kind === 'live' ? t('common.live') : ''}
+                favorite={
+                  favSet.has(favoriteKey(entry.sourceId, entry.itemId)) ||
+                  favIdSet.has(entry.itemId) ||
+                  (() => {
+                    const nk = favoriteNameKey(entry.name);
+                    return Boolean(nk && favNameSet.has(nk));
+                  })()
+                }
                 chevron
                 onClick={() => play(entry)}
               />

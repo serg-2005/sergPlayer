@@ -60,36 +60,40 @@ function load(): HistoryEntry[] {
   }
 }
 
+export function sanitizeSeriesProgressList(parsed: unknown): SeriesWatchRecord[] {
+  if (!Array.isArray(parsed)) return [];
+  const repaired: SeriesWatchRecord[] = [];
+  for (const item of parsed) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof (item as SeriesWatchRecord).seriesKey !== 'string' ||
+      !Array.isArray((item as SeriesWatchRecord).watchedEpisodes)
+    ) {
+      continue;
+    }
+    const rec = item as SeriesWatchRecord;
+    if (isGenericWatchTitle(rec.title)) {
+      const cleaned = cleanHistoryTitle(rec.lastItemName ? stripEpisodeSuffix(rec.lastItemName) : '');
+      if (!cleaned) continue;
+      const norm = normalizeSeriesKey(cleaned);
+      repaired.push({
+        ...rec,
+        title: cleaned,
+        seriesKey: rec.seriesKey === 'title:torrent' && norm ? `title:${norm}` : rec.seriesKey,
+      });
+      continue;
+    }
+    repaired.push(rec);
+  }
+  return repaired.slice(0, MAX_SERIES_RECORDS);
+}
+
 function loadSeriesProgress(): SeriesWatchRecord[] {
   try {
     const raw = localStorage.getItem(SERIES_PROGRESS_KEY);
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-    if (!Array.isArray(parsed)) return [];
-    const repaired: SeriesWatchRecord[] = [];
-    for (const item of parsed) {
-      if (
-        !item ||
-        typeof item !== 'object' ||
-        typeof (item as SeriesWatchRecord).seriesKey !== 'string' ||
-        !Array.isArray((item as SeriesWatchRecord).watchedEpisodes)
-      ) {
-        continue;
-      }
-      const rec = item as SeriesWatchRecord;
-      if (isGenericWatchTitle(rec.title)) {
-        const cleaned = cleanHistoryTitle(rec.lastItemName ? stripEpisodeSuffix(rec.lastItemName) : '');
-        if (!cleaned) continue;
-        const norm = normalizeSeriesKey(cleaned);
-        repaired.push({
-          ...rec,
-          title: cleaned,
-          seriesKey: rec.seriesKey === 'title:torrent' && norm ? `title:${norm}` : rec.seriesKey,
-        });
-        continue;
-      }
-      repaired.push(rec);
-    }
-    return repaired;
+    return sanitizeSeriesProgressList(parsed);
   } catch {
     return [];
   }

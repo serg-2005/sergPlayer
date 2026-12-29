@@ -2,9 +2,12 @@ import type { JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   ExternalLink,
+  FastForward,
   Gauge,
   Info,
+  ListOrdered,
   ListVideo,
+  Maximize2,
   Pause,
   Play,
   RotateCcw,
@@ -19,9 +22,9 @@ import {
 } from 'lucide-preact';
 import type { EpgProgramme, MediaItem } from '../../data/models';
 import { nowNext } from '../../data/parsers/xmltv';
-import { playerController } from '../../media/player';
+import { activeChapterIndex, playerController } from '../../media/player';
 import { langDisplayName } from '../../media/mkv-subtitles';
-import { patchPlayer, player } from '../../media/player-state';
+import { patchPlayer, player, type SkipOffer, type VideoAspectMode } from '../../media/player-state';
 import { formatClock, formatTime, isHlsUrl, maskUrl } from '../../core/utils';
 import { platformInfo } from '../../core/platform';
 import { t } from '../../core/i18n';
@@ -30,28 +33,157 @@ import { pushKeyHandler, pushKeyUpHandler } from '../../core/input';
 import { settings, updateSettings, DEFAULT_SETTINGS, type SubtitleColor } from '../../core/settings';
 import { channelEpgId, ensureEpg, epgProgrammeIndex, epgRuntimes, runtimes } from '../../store/data';
 import { getSource } from '../../store/sources';
-import { hasDialog, openDialog } from '../../store/ui';
+import { dialogStack, hasDialog, openDialog } from '../../store/ui';
 import { STORE_SHELL } from '../../core/build';
 import { maybeAutoReportPlayerError, promptAndSendDiagnosticReport } from '../../core/diagnostics-report';
+import { IntroEditorOverlay } from './IntroEditorOverlay';
 
 const DRAWER_WINDOW = 60;
 /** How long after opening a channel a late guide may bring the info panel up. */
 const EPG_REVEAL_WINDOW = 180_000;
 
+const SUBTITLE_COLOR_HEX: Record<SubtitleColor, string> = {
+  white: '#ffffff',
+  yellow: '#fde047',
+  cyan: '#67e8f9',
+  green: '#86efac',
+};
+
+function aspectLabel(mode: VideoAspectMode): string {
+  switch (mode) {
+    case 'zoom':
+      return t('player.aspectZoom');
+    case 'cover':
+      return t('player.aspectCover');
+    case 'fill':
+      return t('player.aspectFill');
+    case '4:3':
+      return t('player.aspect43');
+    default:
+      return t('player.aspectContain');
+  }
+}
+
+function aspectClassName(mode: VideoAspectMode): string {
+  return mode === '4:3' ? 'aspect-4-3' : `aspect-${mode}`;
+}
+
+function skipOfferTitle(kind: SkipOffer['kind']): string {
+  switch (kind) {
+    case 'recap_intro':
+      return t('player.skipRecapIntro');
+    case 'preview':
+      return t('player.skipPreview');
+    case 'recap':
+      return t('player.skipRecap');
+    default:
+      return t('player.skipIntro');
+  }
+}
+
+/**
+ * Computes oversized container box dimensions so LG webOS hardware video plane
+ * (which ignores `object-fit: cover` and letterboxes inside the `<video>` box)
+ * actually crops black bars for both true 21:9 encodes and 16:9 letterboxed encodes.
+ */
+function computeVideoAspectStyle(
+  mode: VideoAspectMode,
+  videoWidth: number,
+  videoHeight: number,
+): JSX.CSSProperties {
+  const naturalRatio = videoWidth > 0 && videoHeight > 0 ? videoWidth / videoHeight : 0;
+  const SCREEN_RATIO = 16 / 9;
+
+  if (mode === 'zoom') {
+    const scale = 1.16;
+    const pct = `${(scale * 100).toFixed(2)}%`;
+    const off = `${(-((scale - 1) * 50)).toFixed(2)}%`;
+    return {
+      width: pct,
+      height: pct,
+      left: off,
+      top: off,
+      right: 'auto',
+      bottom: 'auto',
+      objectFit: 'contain',
+    };
+  }
+  if (mode === 'cover') {
+    const scale = naturalRatio > 1.83 ? Math.min(1.55, naturalRatio / SCREEN_RATIO) : 1.34;
+    const pct = `${(scale * 100).toFixed(2)}%`;
+    const off = `${(-((scale - 1) * 50)).toFixed(2)}%`;
+    return {
+      width: pct,
+      height: pct,
+      left: off,
+      top: off,
+      right: 'auto',
+      bottom: 'auto',
+      objectFit: 'contain',
+    };
+  }
+  if (mode === 'fill') {
+    if (naturalRatio > 1.70 && naturalRatio <= 1.83) {
+      return {
+        width: '100%',
+        height: '134%',
+        left: '0',
+        top: '-17%',
+        right: 'auto',
+        bottom: 'auto',
+        objectFit: 'fill',
+      };
+    }
+    return {
+      width: '100%',
+      height: '100%',
+      left: '0',
+      top: '0',
+      right: 'auto',
+      bottom: 'auto',
+      objectFit: 'fill',
+    };
+  }
+  if (mode === '4:3') {
+    return {
+      width: '75%',
+      height: '100%',
+      left: '12.5%',
+      top: '0',
+      right: 'auto',
+      bottom: 'auto',
+      objectFit: 'fill',
+    };
+  }
+  return {};
+}
+
 export function PlayerLayer(): JSX.Element {
   const snapshot = player.value;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
+  const chaptersDrawerRef = useRef<HTMLDivElement | null>(null);
   const bottomControlsRef = useRef<HTMLDivElement | null>(null);
+  const chaptersBtnRef = useRef<HTMLButtonElement | null>(null);
+  const introBtnRef = useRef<HTMLButtonElement | null>(null);
+  const subtitlesBtnRef = useRef<HTMLButtonElement | null>(null);
+  const pendingBottomFocusRef = useRef<(() => HTMLElement | null) | null>(null);
+  const subFocusTimerRef = useRef<number>(0);
+  const subFocusRafRef = useRef<number>(0);
   const resumeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const nextEpBtnRef = useRef<HTMLButtonElement | null>(null);
+  const skipBtnRef = useRef<HTMLButtonElement | null>(null);
   const subSettingsRef = useRef<HTMLDivElement | null>(null);
   const subSettingsOpenRef = useRef(false);
+  const introEditorOpenRef = useRef(false);
   const buttonsModeRef = useRef(false);
   const revealedForRef = useRef<string>('');
   const openedAtRef = useRef(Date.now());
   const [buttonsMode, setButtonsMode] = useState(false);
   const [subSettingsOpen, setSubSettingsOpen] = useState(false);
+  const [introEditorOpen, setIntroEditorOpen] = useState(false);
   subSettingsOpenRef.current = subSettingsOpen;
+  introEditorOpenRef.current = introEditorOpen;
   const [clock, setClock] = useState(Date.now());
   const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
   useEffect(() => {
@@ -70,22 +202,26 @@ export function PlayerLayer(): JSX.Element {
     }
   }, [snapshot.status, online]);
   const prevStatusRef = useRef(snapshot.status);
-  const prevRateRef = useRef(snapshot.playbackRate || 1);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pulseSeqRef = useRef(0);
   const [actionPulse, setActionPulse] = useState<{
-    kind: 'play' | 'pause' | 'rate';
+    kind: 'play' | 'pause' | 'rate' | 'aspect';
     label?: string;
     seq: number;
   } | null>(null);
 
-  const triggerActionPulse = (kind: 'play' | 'pause' | 'rate', label?: string): void => {
+  const triggerActionPulse = (
+    kind: 'play' | 'pause' | 'rate' | 'aspect',
+    label?: string,
+    durationMs?: number,
+  ): void => {
     if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
     const seq = ++pulseSeqRef.current;
+    const ttl = durationMs ?? (kind === 'aspect' ? 2300 : kind === 'play' || kind === 'pause' ? 2000 : 700);
     setActionPulse({ kind, label, seq });
     pulseTimerRef.current = setTimeout(() => {
       if (pulseSeqRef.current === seq) setActionPulse(null);
-    }, 700);
+    }, ttl);
   };
 
   useEffect(() => {
@@ -104,15 +240,6 @@ export function PlayerLayer(): JSX.Element {
       triggerActionPulse('play');
     }
   }, [snapshot.status, snapshot.resumeOffer, snapshot.error]);
-
-  useEffect(() => {
-    const nextRate = snapshot.playbackRate || 1;
-    const prevRate = prevRateRef.current;
-    prevRateRef.current = nextRate;
-    if (Math.abs(nextRate - prevRate) > 0.001) {
-      triggerActionPulse('rate', `${nextRate}×`);
-    }
-  }, [snapshot.playbackRate]);
 
   const itemSourceId = snapshot.item?.sourceId || snapshot.sourceId;
   const source = itemSourceId ? getSource(itemSourceId) : undefined;
@@ -168,7 +295,7 @@ export function PlayerLayer(): JSX.Element {
     const key = snapshot.item?.id || '';
     if (!now || !key || revealedForRef.current === key) return;
     revealedForRef.current = key;
-    if (Date.now() - openedAtRef.current < EPG_REVEAL_WINDOW && !hasDialog() && !subSettingsOpenRef.current && !snapshot.error) {
+    if (Date.now() - openedAtRef.current < EPG_REVEAL_WINDOW && !hasDialog() && !subSettingsOpenRef.current && !introEditorOpenRef.current && !snapshot.error) {
       playerController.showControls();
     }
   }, [now?.title, now?.start, snapshot.item?.id]);
@@ -189,12 +316,18 @@ export function PlayerLayer(): JSX.Element {
   };
 
   const leaveButtons = (): void => {
+    clearPendingBottomFocus();
     setButtonsModeState(false);
     setActiveScope('overlay', { focus: false });
   };
 
   useEffect(() => {
     return () => {
+      if (subFocusRafRef.current) cancelAnimationFrame(subFocusRafRef.current);
+      if (subFocusTimerRef.current) window.clearTimeout(subFocusTimerRef.current);
+      subFocusRafRef.current = 0;
+      subFocusTimerRef.current = 0;
+      pendingBottomFocusRef.current = null;
       playerController.setControlsPinned(false);
       buttonsModeRef.current = false;
     };
@@ -215,7 +348,7 @@ export function PlayerLayer(): JSX.Element {
       }
       setActiveScope('overlay', { focus: false });
       const focusErr = (): void => {
-        if (player.value.status !== 'error' || hasDialog()) return;
+        if (player.value.status !== 'error' || hasDialog() || subSettingsOpenRef.current || introEditorOpenRef.current) return;
         const first = document.querySelector<HTMLElement>('.player-error [data-focusable]:not([disabled])');
         if (first) focusElement(first);
         else focusFirst('overlay');
@@ -233,11 +366,13 @@ export function PlayerLayer(): JSX.Element {
     }
   }, [snapshot.status]);
 
+  const dialogsOpen = dialogStack.value.length > 0;
+
   useEffect(() => {
-    if (!snapshot.resumeOffer) return;
+    if (!snapshot.resumeOffer || dialogsOpen) return;
     setActiveScope('overlay', { focus: false });
     const focusResume = (): void => {
-      if (!player.value.resumeOffer) return;
+      if (!player.value.resumeOffer || hasDialog()) return;
       const target =
         resumeBtnRef.current ||
         document.querySelector<HTMLElement>('.player-resume-actions [data-focusable]:not([disabled])');
@@ -246,10 +381,12 @@ export function PlayerLayer(): JSX.Element {
     };
     focusResume();
     const raf = requestAnimationFrame(() => {
+      if (hasDialog()) return;
       const el = focusedElement();
       if (!el || !el.closest('.player-resume')) focusResume();
     });
     const tmr = window.setTimeout(() => {
+      if (hasDialog()) return;
       const el = focusedElement();
       if (!el || !el.closest('.player-resume')) focusResume();
     }, 80);
@@ -257,7 +394,80 @@ export function PlayerLayer(): JSX.Element {
       cancelAnimationFrame(raf);
       window.clearTimeout(tmr);
     };
-  }, [snapshot.resumeOffer]);
+  }, [snapshot.resumeOffer, dialogsOpen]);
+
+  const nextEpisodeVisible = Boolean(
+    snapshot.nextEpisodeOffer &&
+    !snapshot.resumeOffer &&
+    snapshot.status !== 'error' &&
+    !snapshot.channelList &&
+    !snapshot.chaptersOpen &&
+    !snapshot.info &&
+    !subSettingsOpen &&
+    !introEditorOpen &&
+    !dialogsOpen,
+  );
+
+  const skipOfferVisible = Boolean(
+    snapshot.skipOffer &&
+    !nextEpisodeVisible &&
+    !snapshot.resumeOffer &&
+    snapshot.status !== 'error' &&
+    !snapshot.channelList &&
+    !snapshot.chaptersOpen &&
+    !snapshot.info &&
+    !subSettingsOpen &&
+    !introEditorOpen &&
+    !dialogsOpen,
+  );
+
+  useEffect(() => {
+    if (!skipOfferVisible || hasDialog()) return;
+    const focusSkip = (): void => {
+      if (!player.value.skipOffer || player.value.nextEpisodeOffer || hasDialog() || subSettingsOpenRef.current || introEditorOpenRef.current) return;
+      const target =
+        skipBtnRef.current ||
+        document.querySelector<HTMLElement>('.player-skip-intro-actions [data-focusable]:not([disabled])');
+      if (target) focusElement(target);
+    };
+    focusSkip();
+    const raf = requestAnimationFrame(() => {
+      const el = focusedElement();
+      if (!el || !el.closest('.player-skip-intro-actions')) focusSkip();
+    });
+    const tmr = window.setTimeout(() => {
+      const el = focusedElement();
+      if (!el || !el.closest('.player-skip-intro-actions')) focusSkip();
+    }, 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(tmr);
+    };
+  }, [skipOfferVisible]);
+
+  useEffect(() => {
+    if (!nextEpisodeVisible || hasDialog()) return;
+    const focusNext = (): void => {
+      if (!player.value.nextEpisodeOffer || hasDialog() || subSettingsOpenRef.current || introEditorOpenRef.current) return;
+      const target =
+        nextEpBtnRef.current ||
+        document.querySelector<HTMLElement>('.player-next-up-actions [data-focusable]:not([disabled])');
+      if (target) focusElement(target);
+    };
+    focusNext();
+    const raf = requestAnimationFrame(() => {
+      const el = focusedElement();
+      if (!el || !el.closest('.player-next-up-actions')) focusNext();
+    });
+    const tmr = window.setTimeout(() => {
+      const el = focusedElement();
+      if (!el || !el.closest('.player-next-up-actions')) focusNext();
+    }, 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(tmr);
+    };
+  }, [nextEpisodeVisible]);
 
   useEffect(() => {
     if (!snapshot.channelList || !drawerRef.current) return;
@@ -266,8 +476,174 @@ export function PlayerLayer(): JSX.Element {
   }, [snapshot.channelSelection, snapshot.channelList]);
 
   useEffect(() => {
+    if (!snapshot.chaptersOpen || !chaptersDrawerRef.current) return;
+    const selected = chaptersDrawerRef.current.querySelector<HTMLElement>('.channel-drawer-row.selected');
+    selected?.scrollIntoView({ block: 'nearest' });
+    if (selected && !hasDialog() && !subSettingsOpenRef.current && !introEditorOpenRef.current) {
+      focusElement(selected);
+    }
+    const raf = requestAnimationFrame(() => {
+      if (!player.value.chaptersOpen || hasDialog() || subSettingsOpenRef.current || introEditorOpenRef.current || !chaptersDrawerRef.current) return;
+      const cur = chaptersDrawerRef.current.querySelector<HTMLElement>('.channel-drawer-row.selected');
+      if (cur && focusedElement() !== cur) focusElement(cur);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [snapshot.chapterSelection, snapshot.chaptersOpen]);
+
+  const focusBottomControl = (preferred?: HTMLElement | null): void => {
+    if (preferred && document.contains(preferred) && !preferred.hasAttribute('disabled')) {
+      focusElement(preferred);
+      return;
+    }
+    const btn = bottomControlsRef.current?.querySelector<HTMLElement>('[data-focusable]:not([disabled])');
+    if (btn) focusElement(btn);
+  };
+
+  const clearPendingBottomFocus = (): void => {
+    if (subFocusRafRef.current) {
+      cancelAnimationFrame(subFocusRafRef.current);
+      subFocusRafRef.current = 0;
+    }
+    if (subFocusTimerRef.current) {
+      window.clearTimeout(subFocusTimerRef.current);
+      subFocusTimerRef.current = 0;
+    }
+    pendingBottomFocusRef.current = null;
+  };
+
+  const focusControlButton = (getTarget: () => HTMLElement | null): void => {
+    clearPendingBottomFocus();
+    pendingBottomFocusRef.current = getTarget;
+    setButtonsModeState(true);
+    playerController.setControlsPinned(true);
+    const tryFocus = (attempt: number): void => {
+      if (!player.value.open || hasDialog() || subSettingsOpenRef.current || introEditorOpenRef.current || !pendingBottomFocusRef.current) return;
+      const target = getTarget();
+      const bottomBar = target?.closest('.player-bottom');
+      if (target && document.contains(target) && !target.hasAttribute('disabled') && (!bottomBar || bottomBar.classList.contains('visible'))) {
+        focusElement(target);
+        return;
+      }
+      if (attempt < 2) {
+        subFocusRafRef.current = requestAnimationFrame(() => {
+          subFocusRafRef.current = 0;
+          tryFocus(attempt + 1);
+        });
+      }
+    };
+    const immediate = getTarget();
+    const immediateBar = immediate?.closest('.player-bottom');
+    if (immediate && document.contains(immediate) && !immediate.hasAttribute('disabled') && (!immediateBar || immediateBar.classList.contains('visible'))) {
+      focusElement(immediate);
+    }
+    subFocusRafRef.current = requestAnimationFrame(() => {
+      subFocusRafRef.current = 0;
+      tryFocus(0);
+    });
+    subFocusTimerRef.current = window.setTimeout(() => {
+      subFocusTimerRef.current = 0;
+      if (
+        pendingBottomFocusRef.current &&
+        player.value.open &&
+        !hasDialog() &&
+        !subSettingsOpenRef.current &&
+        !introEditorOpenRef.current &&
+        buttonsModeRef.current
+      ) {
+        const target = getTarget();
+        if (target && document.contains(target) && !target.hasAttribute('disabled') && focusedElement() !== target) {
+          focusElement(target);
+        }
+      }
+      pendingBottomFocusRef.current = null;
+    }, 90);
+  };
+
+  const focusSubtitlesButton = (): void => focusControlButton(() => subtitlesBtnRef.current);
+
+  const openIntroEditor = (): void => {
+    playerController.setIntroEditorOpen(true);
+    setIntroEditorOpen(true);
+  };
+
+  const closeIntroEditor = (): void => {
+    playerController.setIntroEditorOpen(false);
+    setIntroEditorOpen(false);
+    if (player.value.open && !hasDialog()) {
+      focusControlButton(() => introBtnRef.current);
+    }
+  };
+
+  const prevChaptersOpenRef = useRef(false);
+  useEffect(() => {
+    const wasOpen = prevChaptersOpenRef.current;
+    prevChaptersOpenRef.current = snapshot.chaptersOpen;
+    if (wasOpen && !snapshot.chaptersOpen && snapshot.open && !hasDialog() && !subSettingsOpenRef.current && !introEditorOpenRef.current) {
+      const raf = requestAnimationFrame(() => {
+        if (!player.value.open || player.value.chaptersOpen || hasDialog() || subSettingsOpenRef.current || introEditorOpenRef.current) return;
+        if (player.value.controls && buttonsModeRef.current) {
+          focusBottomControl(chaptersBtnRef.current);
+        } else {
+          const cur = focusedElement();
+          if (cur && (!document.contains(cur) || cur.closest('.player-top') || cur.closest('.player-bottom'))) {
+            cur.blur();
+          }
+        }
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [snapshot.chaptersOpen, snapshot.open]);
+
+  const offerVisible = skipOfferVisible || nextEpisodeVisible;
+  const prevOfferVisibleRef = useRef(false);
+  useEffect(() => {
+    const wasOffer = prevOfferVisibleRef.current;
+    prevOfferVisibleRef.current = offerVisible;
+    if (
+      wasOffer &&
+      !offerVisible &&
+      snapshot.open &&
+      !hasDialog() &&
+      !subSettingsOpenRef.current &&
+      !introEditorOpenRef.current &&
+      !snapshot.chaptersOpen &&
+      !snapshot.channelList
+    ) {
+      const raf = requestAnimationFrame(() => {
+        if (
+          !player.value.open ||
+          player.value.skipOffer ||
+          player.value.nextEpisodeOffer ||
+          player.value.chaptersOpen ||
+          player.value.channelList ||
+          hasDialog() ||
+          subSettingsOpenRef.current ||
+          introEditorOpenRef.current
+        ) {
+          return;
+        }
+        if (player.value.controls && buttonsModeRef.current) {
+          focusBottomControl();
+        } else {
+          const cur = focusedElement();
+          if (
+            cur &&
+            (!document.contains(cur) ||
+              cur.closest('.player-top') ||
+              cur.closest('.player-skip-intro-actions') ||
+              cur.closest('.player-next-up-actions'))
+          ) {
+            cur.blur();
+          }
+        }
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [offerVisible, snapshot.open, snapshot.chaptersOpen, snapshot.channelList]);
+
+  useEffect(() => {
     const remove = pushKeyHandler((command) => {
-      if (hasDialog() || subSettingsOpenRef.current) return false;
+      if (hasDialog() || subSettingsOpenRef.current || introEditorOpenRef.current) return false;
       const state = player.value;
 
       if (state.resumeOffer) {
@@ -300,6 +676,129 @@ export function PlayerLayer(): JSX.Element {
             focusElement(btns[0]);
             btns[0].click();
           }
+          return true;
+        }
+        return true;
+      }
+
+      if (state.nextEpisodeOffer && !state.channelList && !state.chaptersOpen && !state.info && state.status !== 'error') {
+        if (command === 'back') {
+          playerController.dismissNextEpisode();
+          return true;
+        }
+        if (command === 'stop') {
+          playerController.close();
+          setActiveScope('content');
+          return true;
+        }
+        if (command === 'play' || command === 'pause' || command === 'playpause') {
+          playerController.togglePlay();
+          return true;
+        }
+        const nextBtns = Array.from(
+          document.querySelectorAll<HTMLElement>('.player-next-up-actions [data-focusable]:not([disabled])'),
+        );
+        if (command === 'left' || command === 'right' || command === 'up' || command === 'down') {
+          if (nextBtns.length) {
+            const cur = focusedElement();
+            const idx = cur ? nextBtns.indexOf(cur) : -1;
+            const delta = command === 'left' || command === 'up' ? -1 : 1;
+            const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(nextBtns.length - 1, idx + delta));
+            focusElement(nextBtns[nextIdx]);
+          }
+          return true;
+        }
+        if (command === 'ok') {
+          const cur = focusedElement();
+          if (cur && cur.closest('.player-next-up-actions')) {
+            cur.click();
+          } else if (nextEpBtnRef.current) {
+            focusElement(nextEpBtnRef.current);
+            nextEpBtnRef.current.click();
+          } else if (nextBtns[0]) {
+            focusElement(nextBtns[0]);
+            nextBtns[0].click();
+          }
+          return true;
+        }
+        return true;
+      }
+
+      if (state.skipOffer && !state.nextEpisodeOffer && !state.channelList && !state.chaptersOpen && !state.info && state.status !== 'error') {
+        if (command === 'back') {
+          playerController.dismissSkipOffer();
+          return true;
+        }
+        if (command === 'stop') {
+          playerController.close();
+          setActiveScope('content');
+          return true;
+        }
+        if (command === 'play' || command === 'pause' || command === 'playpause') {
+          playerController.togglePlay();
+          return true;
+        }
+        const skipBtns = Array.from(
+          document.querySelectorAll<HTMLElement>('.player-skip-intro-actions [data-focusable]:not([disabled])'),
+        );
+        if (command === 'left' || command === 'right' || command === 'up' || command === 'down') {
+          if (skipBtns.length) {
+            const cur = focusedElement();
+            const idx = cur ? skipBtns.indexOf(cur) : -1;
+            const delta = command === 'left' || command === 'up' ? -1 : 1;
+            const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(skipBtns.length - 1, idx + delta));
+            focusElement(skipBtns[nextIdx]);
+          }
+          return true;
+        }
+        if (command === 'ok') {
+          const cur = focusedElement();
+          if (cur && cur.closest('.player-skip-intro-actions')) {
+            cur.click();
+          } else if (skipBtnRef.current) {
+            focusElement(skipBtnRef.current);
+            skipBtnRef.current.click();
+          } else if (skipBtns[0]) {
+            focusElement(skipBtns[0]);
+            skipBtns[0].click();
+          }
+          return true;
+        }
+        return true;
+      }
+
+      if (state.chaptersOpen && state.status !== 'error') {
+        if (command === 'back') {
+          playerController.toggleChapters();
+          return true;
+        }
+        if (command === 'stop') {
+          playerController.close();
+          setActiveScope('content');
+          return true;
+        }
+        if (command === 'play' || command === 'pause' || command === 'playpause') {
+          playerController.togglePlay();
+          return true;
+        }
+        if (command === 'up') {
+          playerController.moveChapterSelection(-1);
+          return true;
+        }
+        if (command === 'down') {
+          playerController.moveChapterSelection(1);
+          return true;
+        }
+        if (command === 'chup') {
+          playerController.moveChapterSelection(-5);
+          return true;
+        }
+        if (command === 'chdown') {
+          playerController.moveChapterSelection(5);
+          return true;
+        }
+        if (command === 'ok') {
+          playerController.confirmChapterSelection();
           return true;
         }
         return true;
@@ -347,6 +846,9 @@ export function PlayerLayer(): JSX.Element {
         return true;
       }
 
+      if (command === 'left' || command === 'right' || command === 'up' || command === 'down') {
+        clearPendingBottomFocus();
+      }
       playerController.showControls();
       if (/^digit[1-9]$/.test(command)) {
         if (!isLiveChannel && (player.value.duration || 0) > 0) {
@@ -430,7 +932,7 @@ export function PlayerLayer(): JSX.Element {
     // Holding a seek button only moves the slider; the actual jump happens
     // once, when the button is released (prevents a storm of range requests).
     const removeUp = pushKeyUpHandler((command) => {
-      if (hasDialog() || subSettingsOpenRef.current || player.value.resumeOffer) return false;
+      if (hasDialog() || subSettingsOpenRef.current || introEditorOpenRef.current || player.value.resumeOffer) return false;
       if (command === 'left' || command === 'right' || command === 'rew' || command === 'ff') {
         playerController.flushSeek();
         return true;
@@ -449,17 +951,39 @@ export function PlayerLayer(): JSX.Element {
       !snapshot.controls ||
       !buttonsModeRef.current ||
       snapshot.channelList ||
+      snapshot.chaptersOpen ||
       snapshot.info ||
       snapshot.resumeOffer ||
+      snapshot.nextEpisodeOffer ||
+      snapshot.skipOffer ||
       snapshot.status === 'error' ||
-      hasDialog() || subSettingsOpenRef.current
+      hasDialog() || subSettingsOpenRef.current || introEditorOpenRef.current
     ) {
       return;
     }
     const raf = requestAnimationFrame(() => {
-      if (player.value.resumeOffer || player.value.status === 'error' || hasDialog() || subSettingsOpenRef.current || !buttonsModeRef.current) return;
-      const active = document.activeElement as HTMLElement | null;
-      if (!active || !active.closest('.player-controls')) {
+      if (
+        player.value.resumeOffer ||
+        player.value.nextEpisodeOffer ||
+        player.value.skipOffer ||
+        player.value.chaptersOpen ||
+        player.value.status === 'error' ||
+        hasDialog() ||
+        subSettingsOpenRef.current ||
+        introEditorOpenRef.current ||
+        !buttonsModeRef.current
+      ) return;
+      const pending = pendingBottomFocusRef.current;
+      if (pending) {
+        const target = pending();
+        const bottomBar = target?.closest('.player-bottom');
+        if (target && document.contains(target) && !target.hasAttribute('disabled') && (!bottomBar || bottomBar.classList.contains('visible'))) {
+          focusElement(target);
+          return;
+        }
+      }
+      const active = focusedElement() || (document.activeElement as HTMLElement | null);
+      if (!active || !document.contains(active) || !active.closest('.player-controls')) {
         const playBtn = bottomControlsRef.current?.querySelector<HTMLElement>('.pbutton.big');
         if (playBtn) focusElement(playBtn);
       }
@@ -468,11 +992,19 @@ export function PlayerLayer(): JSX.Element {
   }, [
     snapshot.open,
     snapshot.controls,
+    buttonsMode,
+    subSettingsOpen,
+    introEditorOpen,
+    dialogsOpen,
     snapshot.channelList,
+    snapshot.chaptersOpen,
     snapshot.info,
     snapshot.resumeOffer,
+    Boolean(snapshot.nextEpisodeOffer),
+    Boolean(snapshot.skipOffer),
     snapshot.status,
     snapshot.queue.length,
+    snapshot.queueIndex,
     snapshot.audioTracks.length,
     snapshot.subtitleTracks.length,
     snapshot.levels.length,
@@ -510,17 +1042,20 @@ export function PlayerLayer(): JSX.Element {
 
   useEffect(() => {
     if (!subSettingsOpen) return;
-    patchPlayer({ controls: false });
-    const raf = requestAnimationFrame(() => {
-      const first = getItems()[0];
-      if (first) focusElement(first);
-    });
+    const prevControls = player.value.controls;
+    patchPlayer({ controls: false, uiOverlayOpen: true });
+    setActiveScope('overlay', { focus: false });
     const getItems = (): HTMLElement[] =>
       subSettingsRef.current
         ? Array.from(subSettingsRef.current.querySelectorAll<HTMLElement>('[data-focusable]:not([disabled])'))
         : [];
+    const raf = requestAnimationFrame(() => {
+      if (hasDialog()) return;
+      const first = getItems()[0];
+      if (first) focusElement(first);
+    });
     const removeKey = pushKeyHandler((action) => {
-      if (!subSettingsOpenRef.current) return false;
+      if (!subSettingsOpenRef.current || hasDialog()) return false;
       if (action === 'back') {
         setSubSettingsOpen(false);
         return true;
@@ -552,6 +1087,12 @@ export function PlayerLayer(): JSX.Element {
     return () => {
       cancelAnimationFrame(raf);
       removeKey();
+      patchPlayer({ uiOverlayOpen: false });
+      if (player.value.open && !hasDialog()) {
+        focusSubtitlesButton();
+      } else if (prevControls) {
+        playerController.showControls();
+      }
     };
   }, [subSettingsOpen]);
 
@@ -575,7 +1116,11 @@ export function PlayerLayer(): JSX.Element {
           setSubSettingsOpen(true);
           return;
         }
-        playerController.setSubtitle(Number(value));
+        const nextIdx = Number(value);
+        playerController.setSubtitle(nextIdx);
+        if (nextIdx >= 0 || buttonsModeRef.current) {
+          focusSubtitlesButton();
+        }
       },
     });
   };
@@ -609,20 +1154,30 @@ export function PlayerLayer(): JSX.Element {
   const isAndroid = platformInfo().isAndroid;
 
   const controlsVisible =
-    snapshot.controls ||
-    snapshot.status === 'paused' ||
-    snapshot.status === 'buffering' ||
-    snapshot.status === 'error' ||
-    snapshot.channelList ||
-    snapshot.info;
+    !introEditorOpen &&
+    (snapshot.controls ||
+      snapshot.status === 'paused' ||
+      snapshot.status === 'buffering' ||
+      snapshot.status === 'error' ||
+      snapshot.channelList ||
+      snapshot.chaptersOpen ||
+      snapshot.info);
 
   const seekFocused =
     controlsVisible &&
     !buttonsMode &&
     !snapshot.error &&
     !snapshot.resumeOffer &&
+    !snapshot.nextEpisodeOffer &&
+    !snapshot.skipOffer &&
     !snapshot.channelList &&
+    !snapshot.chaptersOpen &&
     !snapshot.info;
+
+  const activeChapIdx =
+    !snapshot.live && snapshot.chapters.length > 1
+      ? activeChapterIndex(snapshot.chapters, snapshot.currentTime)
+      : -1;
 
   const progress = snapshot.duration > 0 ? Math.min(1, snapshot.currentTime / snapshot.duration) : 0;
   const buffer = snapshot.duration > 0 ? Math.min(1, (snapshot.currentTime + snapshot.buffered) / snapshot.duration) : 0;
@@ -674,7 +1229,8 @@ export function PlayerLayer(): JSX.Element {
     <div class={`player-layer ${buttonsMode ? 'buttons-mode' : ''}`} data-nav-scope="overlay">
       <video
         ref={videoRef}
-        class="player-video"
+        class={`player-video ${aspectClassName(snapshot.aspectMode)}`}
+        style={computeVideoAspectStyle(snapshot.aspectMode, snapshot.width, snapshot.height)}
         playsInline
         preload="auto"
         autoPlay
@@ -707,7 +1263,7 @@ export function PlayerLayer(): JSX.Element {
               <div class="player-title">{snapshot.item?.name || t('player.loading')}</div>
               <div class="player-subtitle">
                 {snapshot.live ? <span class="player-badge">{t('player.live')}</span> : null}
-                <span>{snapshot.sourceName}</span>
+                {snapshot.sourceName ? <span class="chip">{snapshot.sourceName}</span> : null}
                 {snapshot.engine ? <span class="chip">{snapshot.engine === 'hlsjs' ? 'hls.js' : snapshot.engine === 'mse-torrent' ? 'MSE' : 'native'}</span> : null}
                 {snapshot.width && snapshot.height ? (
                   <span class="chip">
@@ -757,8 +1313,8 @@ export function PlayerLayer(): JSX.Element {
               <Star size={14} /> {t('common.favorites')}
             </span>
           ) : null}
-          <button class="pbutton" data-focusable onClick={closePlayer} aria-label={t('player.close')}>
-            <X size={22} />
+          <button class="pbutton pbutton-close" data-focusable onClick={closePlayer} aria-label={t('player.close')}>
+            <X size={24} />
           </button>
         </div>
       </div>
@@ -841,6 +1397,31 @@ export function PlayerLayer(): JSX.Element {
                 </div>
               );
             })}
+          </div>
+        </div>
+      ) : null}
+
+      {snapshot.chaptersOpen && !snapshot.live && snapshot.chapters.length > 1 ? (
+        <div class="channel-drawer chapters-drawer" role="dialog" aria-label={t('player.chapters')}>
+          <div class="channel-drawer-head">
+            <span>
+              <ListOrdered size={18} /> {t('player.chapters')}
+            </span>
+            <span style={{ color: 'var(--text-3)', fontSize: '0.82rem' }}>{snapshot.chapters.length}</span>
+          </div>
+          <div class="channel-drawer-list" ref={chaptersDrawerRef}>
+            {snapshot.chapters.map((chapter, idx) => (
+              <div
+                key={`${idx}:${chapter.startSec}`}
+                data-focusable
+                class={`channel-drawer-row ${idx === snapshot.chapterSelection ? 'selected' : ''} ${idx === activeChapIdx ? 'current' : ''}`}
+                onClick={() => playerController.seekToChapter(idx)}
+              >
+                <span class="chapter-row-time">{formatTime(chapter.startSec * 1000)}</span>
+                <span class="chapter-row-title">{chapter.title}</span>
+                {idx === activeChapIdx ? <Play size={14} /> : null}
+              </div>
+            ))}
           </div>
         </div>
       ) : null}
@@ -931,6 +1512,10 @@ export function PlayerLayer(): JSX.Element {
             <b>{currentSubtitle ? currentSubtitle.name : t('player.off')}</b>
           </div>
           <div class="player-info-row">
+            <span>{t('player.aspect')}</span>
+            <b>{aspectLabel(snapshot.aspectMode)}</b>
+          </div>
+          <div class="player-info-row">
             <span>{t('player.bufferLabel')}</span>
             <b>{snapshot.buffered.toFixed(1)} s</b>
           </div>
@@ -955,53 +1540,75 @@ export function PlayerLayer(): JSX.Element {
             <span>{snapshot.buffered.toFixed(0)} s</span>
           </div>
         ) : (
-          <div class="player-timeline">
-            <span>{formatTime(snapshot.currentTime * 1000)}</span>
-            <div
-              class={`progress ${seekFocused ? 'seek-focused' : ''}`}
-              onClick={(event) => {
-                const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-                const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-                playerController.seekToRatio(ratio);
-              }}
-            >
-              <div class="progress-buffer" style={{ width: `${buffer * 100}%` }} />
-              <div class="progress-fill" style={{ width: `${progress * 100}%` }} />
-              <div class="progress-knob" style={{ left: `${progress * 100}%` }} />
+          <>
+            {!snapshot.live && activeChapIdx >= 0 && snapshot.chapters[activeChapIdx] ? (
+              <div class="player-chapter-label">
+                <span class="player-chapter-num">{`${activeChapIdx + 1}/${snapshot.chapters.length}`}</span>
+                <span class="player-chapter-name">{snapshot.chapters[activeChapIdx].title}</span>
+              </div>
+            ) : null}
+            <div class="player-timeline">
+              <span>{formatTime(snapshot.currentTime * 1000)}</span>
+              <div
+                class={`progress ${seekFocused ? 'seek-focused' : ''}`}
+                onClick={(event) => {
+                  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+                  const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+                  playerController.seekToRatio(ratio);
+                }}
+              >
+                <div class="progress-buffer" style={{ width: `${buffer * 100}%` }} />
+                <div class="progress-fill" style={{ width: `${progress * 100}%` }} />
+                {snapshot.duration > 0 && snapshot.chapters.length > 1
+                  ? snapshot.chapters.map((ch, idx) =>
+                      ch.startSec > 2 && ch.startSec < snapshot.duration - 2 ? (
+                        <span
+                          key={`chap-${idx}`}
+                          class="progress-chapter-tick"
+                          style={{ left: `${(ch.startSec / snapshot.duration) * 100}%` }}
+                        />
+                      ) : null,
+                    )
+                  : null}
+                <div class="progress-knob" style={{ left: `${progress * 100}%` }} />
+              </div>
+              <span>{formatTime(snapshot.duration * 1000)}</span>
             </div>
-            <span>{formatTime(snapshot.duration * 1000)}</span>
-          </div>
+          </>
         )}
 
         <div class="player-controls" ref={bottomControlsRef}>
-          <button
-            class="pbutton"
-            data-focusable
-            disabled={snapshot.queue.length <= 1}
-            data-disabled={snapshot.queue.length <= 1 ? 'true' : undefined}
-            onClick={() => playerController.zap(-1)}
-            aria-label={t('player.prevItem')}
-          >
-            <SkipBack size={20} />
-          </button>
+          {snapshot.queue.length > 1 && snapshot.queueIndex > 0 ? (
+            <button
+              class="pbutton"
+              data-focusable
+              onClick={() => playerController.zap(-1)}
+              aria-label={t('player.prevItem')}
+            >
+              <SkipBack size={26} />
+              <span class="pbutton-label">{t('player.btnPrev')}</span>
+            </button>
+          ) : null}
           <button
             class="pbutton big"
             data-focusable
             onClick={() => playerController.togglePlay()}
             aria-label={t('common.ok')}
           >
-            {snapshot.status === 'playing' ? <Pause size={24} /> : <Play size={24} />}
+            {snapshot.status === 'playing' ? <Pause size={26} /> : <Play size={26} />}
+            <span class="pbutton-label">{snapshot.status === 'playing' ? t('player.btnPause') : t('player.btnPlay')}</span>
           </button>
-          <button
-            class="pbutton"
-            data-focusable
-            disabled={snapshot.queue.length <= 1}
-            data-disabled={snapshot.queue.length <= 1 ? 'true' : undefined}
-            onClick={() => playerController.zap(1)}
-            aria-label={t('player.nextItem')}
-          >
-            <SkipForward size={20} />
-          </button>
+          {snapshot.queue.length > 1 && snapshot.queueIndex < snapshot.queue.length - 1 ? (
+            <button
+              class="pbutton"
+              data-focusable
+              onClick={() => playerController.zap(1)}
+              aria-label={t('player.nextItem')}
+            >
+              <SkipForward size={26} />
+              <span class="pbutton-label">{t('player.btnNext')}</span>
+            </button>
+          ) : null}
           {snapshot.queue.length > 1 ? (
             <button
               class="pbutton"
@@ -1009,35 +1616,82 @@ export function PlayerLayer(): JSX.Element {
               onClick={() => playerController.toggleChannelList()}
               aria-label={t('player.channels')}
             >
-              <ListVideo size={20} />
+              <ListVideo size={26} />
+              <span class="pbutton-label">{t('player.btnChannels')}</span>
+            </button>
+          ) : null}
+          {!snapshot.live && snapshot.chapters.length > 1 ? (
+            <button
+              ref={chaptersBtnRef}
+              class={`pbutton ${snapshot.chaptersOpen ? 'is-active' : ''}`}
+              data-focusable
+              onClick={() => playerController.toggleChapters()}
+              aria-label={t('player.chapters')}
+              title={t('player.chapters')}
+            >
+              <ListOrdered size={26} />
+              <span class="pbutton-label">{t('player.btnChapters')}</span>
+            </button>
+          ) : null}
+          {!snapshot.live && !snapshot.item?.noHistory ? (
+            <button
+              ref={introBtnRef}
+              class="pbutton"
+              data-focusable
+              onClick={openIntroEditor}
+              aria-label={t('player.btnIntro')}
+              title={t('player.btnIntro')}
+            >
+              <FastForward size={26} />
+              <span class="pbutton-label">{t('player.btnIntro')}</span>
             </button>
           ) : null}
           <button class="pbutton" data-focusable onClick={() => playerController.toggleInfo()} aria-label={t('player.info')}>
-            <Info size={20} />
+            <Info size={26} />
+            <span class="pbutton-label">{t('player.btnInfo')}</span>
           </button>
           {snapshot.audioTracks.length > 1 ? (
             <button class="pbutton" data-focusable onClick={openAudio} aria-label={t('player.audio')}>
-              <Volume2 size={20} />
+              <Volume2 size={26} />
+              <span class="pbutton-label">{t('player.btnAudio')}</span>
             </button>
           ) : null}
           {snapshot.subtitleTracks.length > 0 ? (
-            <button class="pbutton" data-focusable onClick={openSubtitles} aria-label={t('player.subtitles')}>
-              <Subtitles size={20} />
+            <button ref={subtitlesBtnRef} class="pbutton" data-focusable onClick={openSubtitles} aria-label={t('player.subtitles')}>
+              <Subtitles size={26} />
+              <span class="pbutton-label">{t('player.btnSubs')}</span>
             </button>
           ) : null}
           {snapshot.levels.length > 1 ? (
             <button class="pbutton" data-focusable onClick={openQuality} aria-label={t('player.quality')}>
-              <Gauge size={20} />
+              <Gauge size={26} />
+              <span class="pbutton-label">{t('player.btnQuality')}</span>
             </button>
           ) : null}
           <button
-            class={`pbutton ${snapshot.favorite ? 'is-fav' : ''}`}
+            class={`pbutton ${snapshot.aspectMode !== 'contain' ? 'is-active' : ''}`}
             data-focusable
-            onClick={() => playerController.toggleFavorite()}
-            aria-label={snapshot.favorite ? t('tv.favRemove') : t('tv.favAdd')}
+            onClick={() => {
+              const next = playerController.cycleAspectMode();
+              triggerActionPulse('aspect', aspectLabel(next));
+            }}
+            aria-label={`${t('player.aspect')}: ${aspectLabel(snapshot.aspectMode)}`}
+            title={`${t('player.aspect')}: ${aspectLabel(snapshot.aspectMode)}`}
           >
-            <Star size={20} fill={snapshot.favorite ? 'currentColor' : 'none'} />
+            <Maximize2 size={26} />
+            <span class="pbutton-label">{t('player.btnAspect')}</span>
           </button>
+          {!snapshot.item?.noHistory ? (
+            <button
+              class={`pbutton ${snapshot.favorite ? 'is-fav' : ''}`}
+              data-focusable
+              onClick={() => playerController.toggleFavorite()}
+              aria-label={snapshot.favorite ? t('tv.favRemove') : t('tv.favAdd')}
+            >
+              <Star size={26} fill={snapshot.favorite ? 'currentColor' : 'none'} />
+              <span class="pbutton-label">{t('player.btnFav')}</span>
+            </button>
+          ) : null}
           {isAndroid ? (
             <button
               class="pbutton"
@@ -1045,7 +1699,8 @@ export function PlayerLayer(): JSX.Element {
               onClick={() => playerController.openInExternalPlayer()}
               aria-label={t('player.externalPlayer')}
             >
-              <ExternalLink size={20} />
+              <ExternalLink size={26} />
+              <span class="pbutton-label">{t('player.btnExternal')}</span>
             </button>
           ) : null}
           <span class="spacer" />
@@ -1058,7 +1713,7 @@ export function PlayerLayer(): JSX.Element {
           class={`player-subtitles ${snapshot.controls && !subSettingsOpen ? 'with-controls' : ''}`}
           style={{
             bottom: snapshot.controls && !subSettingsOpen
-              ? `calc(${settings.value.subtitleBottomPct}vh + 6.4rem)`
+              ? `calc(${settings.value.subtitleBottomPct}vh + 7.8rem)`
               : `${settings.value.subtitleBottomPct}vh`,
           }}
           aria-live="polite"
@@ -1068,14 +1723,7 @@ export function PlayerLayer(): JSX.Element {
               fontSize: `${(1.65 * settings.value.subtitleFontScale) / 100}rem`,
               lineHeight: settings.value.subtitleLineHeight / 100,
               background: `rgba(0, 0, 0, ${settings.value.subtitleBgOpacity / 100})`,
-              color:
-                settings.value.subtitleColor === 'yellow'
-                  ? '#fde047'
-                  : settings.value.subtitleColor === 'cyan'
-                    ? '#67e8f9'
-                    : settings.value.subtitleColor === 'green'
-                      ? '#86efac'
-                      : '#ffffff',
+              color: SUBTITLE_COLOR_HEX[settings.value.subtitleColor] || '#ffffff',
             }}
           >
             {snapshot.subtitleText || t('player.subPreview')}
@@ -1088,7 +1736,7 @@ export function PlayerLayer(): JSX.Element {
           <div
             class="sub-settings-panel"
             ref={subSettingsRef}
-            data-nav-scope="modal"
+            data-nav-scope="overlay"
             onClick={(e) => e.stopPropagation()}
           >
             <div class="sub-settings-title">{t('player.subSettings')}</div>
@@ -1223,6 +1871,7 @@ export function PlayerLayer(): JSX.Element {
                     key={color}
                     type="button"
                     class={`detail-font-btn toolbar-action-btn ${settings.value.subtitleColor === color ? 'active' : ''}`}
+                    style={{ color: SUBTITLE_COLOR_HEX[color] }}
                     data-focusable
                     onClick={() => updateSettings({ subtitleColor: color })}
                   >
@@ -1260,15 +1909,20 @@ export function PlayerLayer(): JSX.Element {
 
       {actionPulse && snapshot.status !== 'loading' && snapshot.status !== 'buffering' ? (
         <div class="player-center">
-          <div key={actionPulse.seq} class="player-action-hud">
-            {actionPulse.kind === 'pause' ? (
-              <Pause size={44} />
-            ) : actionPulse.kind === 'play' ? (
-              <Play size={44} />
-            ) : (
-              <span class="player-action-rate">{actionPulse.label}</span>
-            )}
-          </div>
+          {actionPulse.kind === 'aspect' ? (
+            <div key={actionPulse.seq} class="player-action-hud is-banner">
+              <div class="player-action-kicker">{t('player.aspect')}</div>
+              <div class="player-action-banner-text">{actionPulse.label}</div>
+            </div>
+          ) : (
+            <div key={actionPulse.seq} class="player-action-hud is-pill">
+              {actionPulse.kind === 'pause'
+                ? t('player.btnPause')
+                : actionPulse.kind === 'play'
+                  ? t('player.btnPlay')
+                  : actionPulse.label}
+            </div>
+          )}
         </div>
       ) : null}
 
@@ -1314,6 +1968,70 @@ export function PlayerLayer(): JSX.Element {
         </div>
       ) : null}
 
+      {skipOfferVisible && snapshot.skipOffer ? (
+        <div
+          class={`player-skip-intro ${controlsVisible ? 'with-controls' : ''}`}
+          role="dialog"
+          aria-label={skipOfferTitle(snapshot.skipOffer.kind)}
+        >
+          <div class="player-next-up-head">
+            <span class="player-next-up-kicker">
+              {skipOfferTitle(snapshot.skipOffer.kind)}
+            </span>
+          </div>
+          <div class="player-skip-intro-actions">
+            <button
+              ref={skipBtnRef}
+              type="button"
+              class="btn btn-countdown"
+              data-focusable
+              data-autofocus
+              onClick={() => playerController.dismissSkipOffer()}
+            >
+              <span
+                class="btn-countdown-fill"
+                style={{ width: `${Math.round(snapshot.skipOffer.progress * 100)}%` }}
+                aria-hidden="true"
+              />
+              <span class="btn-countdown-label">{t('common.cancel')}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {nextEpisodeVisible && snapshot.nextEpisodeOffer ? (
+        <div
+          class={`player-next-up ${controlsVisible ? 'with-controls' : ''}`}
+          role="dialog"
+          aria-label={t('player.nextEpisodeLabel')}
+        >
+          <div class="player-next-up-head">
+            <span class="player-next-up-kicker">{t('player.nextEpisodeLabel')}</span>
+            <span class="player-next-up-timer">
+              {t('player.nextEpisodeCountdown', { sec: String(snapshot.nextEpisodeOffer.remainingSec) })}
+            </span>
+          </div>
+          <div class="player-next-up-title">{snapshot.nextEpisodeOffer.title}</div>
+          <div class="player-next-up-actions">
+            <button
+              ref={nextEpBtnRef}
+              type="button"
+              class="btn btn-countdown"
+              data-focusable
+              data-autofocus
+              onClick={() => playerController.dismissNextEpisode()}
+            >
+              <span
+                class="btn-countdown-fill"
+                style={{ width: `${Math.round(snapshot.nextEpisodeOffer.progress * 100)}%` }}
+                aria-hidden="true"
+              />
+              <span class="btn-countdown-label">{t('common.cancel')}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {snapshot.resumeOffer ? (
         <div class="player-resume-backdrop" data-nav-scope="overlay">
           <div class="player-resume" role="dialog" aria-label={t('player.resumeTitle')}>
@@ -1337,6 +2055,10 @@ export function PlayerLayer(): JSX.Element {
             </div>
           </div>
         </div>
+      ) : null}
+
+      {introEditorOpen ? (
+        <IntroEditorOverlay onClose={closeIntroEditor} />
       ) : null}
     </div>
   );

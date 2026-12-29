@@ -96,8 +96,19 @@ function settingGroups(defs: ModuleSettingDef[]): { title: string; defs: ModuleS
   return groups;
 }
 
-export function ModulesScreen({ moduleId }: { moduleId?: string } = {}): JSX.Element {
+let lastRootFocus: 'installed' | 'manage' = 'installed';
+let lastKindFocus = '';
+let lastManageFocus = '';
+
+export function ModulesScreen({
+  moduleId,
+  section,
+}: {
+  moduleId?: string;
+  section?: ModuleKind | 'manage' | 'installed';
+} = {}): JSX.Element {
   const records = moduleRecords.value;
+  const visibleRecords = records.filter((record) => record.id !== 'sp.updater');
   const sections = settingsSections.value;
   const menus = menuItems.value;
   // Module settings live in a plain cache (not a signal); bump this counter
@@ -105,10 +116,6 @@ export function ModulesScreen({ moduleId }: { moduleId?: string } = {}): JSX.Ele
   const [, setSettingsTick] = useState(0);
   // A module may rewrite its own settings (e.g. the Filmix auth status).
   void moduleSettingsVersion.value;
-  // Kind groups and the management section start collapsed; the page then only
-  // lists kinds until the user asks for one.
-  const [openKinds, setOpenKinds] = useState<Record<string, boolean>>({});
-  const [manageOpen, setManageOpen] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -217,16 +224,7 @@ export function ModulesScreen({ moduleId }: { moduleId?: string } = {}): JSX.Ele
         },
       });
     } else if (def.type === 'toggle') {
-      openDialog({
-        kind: 'select',
-        title,
-        options: [
-          { value: 'on', label: t('common.on') },
-          { value: 'off', label: t('common.off') },
-        ],
-        value: current === true ? 'on' : 'off',
-        onSelect: (value) => void saveSetting(section, def, value === 'on'),
-      });
+      void saveSetting(section, def, current !== true);
     } else if (def.type === 'select') {
       openDialog({
         kind: 'select',
@@ -292,10 +290,23 @@ export function ModulesScreen({ moduleId }: { moduleId?: string } = {}): JSX.Ele
     });
   };
 
+  const settingValueView = (section: SettingsSectionDef, def: ModuleSettingDef): JSX.Element | string => {
+    if (def.type === 'toggle') {
+      const enabled = moduleSettingValue(section.moduleId, def) === true;
+      return (
+        <span class={`toggle-indicator ${enabled ? 'is-on' : 'is-off'}`}>
+          <span class="status-dot" aria-hidden="true" />
+          {enabled ? t('common.enabled') : t('common.disabled')}
+        </span>
+      );
+    }
+    return settingValueLabel(section, def);
+  };
+
   if (moduleId) {
     const record = records.find((entry) => entry.id === moduleId);
     const moduleTitle = record ? localized(record.manifest.name, record.id) : moduleId;
-    const mine = sections.filter((section) => section.moduleId === moduleId);
+    const mine = sections.filter((sec) => sec.moduleId === moduleId);
     const items = menus.filter((item) => item.moduleId === moduleId);
 
     return (
@@ -304,7 +315,8 @@ export function ModulesScreen({ moduleId }: { moduleId?: string } = {}): JSX.Ele
           title={moduleTitle}
           subtitle={record ? `${kindLabel(record.manifest.kind)} · v${record.manifest.version}` : undefined}
           breadcrumbs={[
-            { label: t('modules.title'), onClick: () => goBack() },
+            { label: t('modules.title'), onClick: () => navigate({ name: 'modules' }, { replace: true }) },
+            { label: t('modules.manage'), onClick: () => goBack() },
             { label: moduleTitle },
           ]}
           actions={
@@ -329,13 +341,13 @@ export function ModulesScreen({ moduleId }: { moduleId?: string } = {}): JSX.Ele
         ) : (
           <section class="section">
             <div class="list">
-              {mine.map((section) => {
-                const sectionTitle = localized(section.title, section.id);
+              {mine.map((sec) => {
+                const sectionTitle = localized(sec.title, sec.id);
                 const showSectionTitle = mine.length > 1 || (sectionTitle && sectionTitle !== moduleTitle);
                 return (
-                  <Fragment key={`${section.moduleId}:${section.id}`}>
+                  <Fragment key={`${sec.moduleId}:${sec.id}`}>
                     {showSectionTitle ? <div class="settings-group-title">{sectionTitle}</div> : null}
-                    {settingGroups(section.settings).map((group) => (
+                    {settingGroups(sec.settings).map((group) => (
                       <Fragment key={group.title || 'general'}>
                         {group.title ? <div class="settings-group-title">{group.title}</div> : null}
                         {group.defs.map((def) => (
@@ -343,9 +355,9 @@ export function ModulesScreen({ moduleId }: { moduleId?: string } = {}): JSX.Ele
                             key={def.key}
                             icon={Settings2}
                             title={localized(def.label, def.key)}
-                            value={settingValueLabel(section, def)}
-                            chevron={!def.readonly}
-                            onClick={def.readonly ? undefined : () => openSettingEditor(section, def)}
+                            value={settingValueView(sec, def)}
+                            chevron={!def.readonly && def.type !== 'toggle'}
+                            onClick={def.readonly ? undefined : () => openSettingEditor(sec, def)}
                           />
                         ))}
                       </Fragment>
@@ -375,11 +387,189 @@ export function ModulesScreen({ moduleId }: { moduleId?: string } = {}): JSX.Ele
     );
   }
 
+  const configurableRecords = visibleRecords.filter(
+    (record) =>
+      sections.some((sec) => sec.moduleId === record.id) ||
+      menus.some((item) => item.moduleId === record.id),
+  );
+
+  if (section === 'manage') {
+    return (
+      <div class="screen">
+        <ScreenHeader
+          title={t('modules.manage')}
+          subtitle={t('modules.manageHint')}
+          breadcrumbs={[
+            { label: t('modules.title'), onClick: () => goBack() },
+            { label: t('modules.manage') },
+          ]}
+          actions={
+            <button
+              class="btn portal-footer-btn"
+              data-focusable
+              data-autofocus={!configurableRecords.length ? '' : undefined}
+              onClick={() => goBack()}
+              aria-label={t('common.back')}
+            >
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          }
+        />
+
+        {!configurableRecords.length ? (
+          <EmptyState icon={SlidersHorizontal} title={t('modules.manage')} text={t('modules.noModulesText')}>
+            <button class="btn portal-footer-btn" data-focusable data-autofocus onClick={() => goBack()}>
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          </EmptyState>
+        ) : (
+          <section class="section">
+            <div class="list">
+              {configurableRecords.map((record, idx) => {
+                const title = localized(record.manifest.name, record.id);
+                const matchesPrev = configurableRecords.some((entry) => entry.id === lastManageFocus);
+                return (
+                  <ListRow
+                    key={record.id}
+                    icon={KIND_ICONS[record.manifest.kind]}
+                    title={title}
+                    subtitle={`${kindLabel(record.manifest.kind)} · v${record.manifest.version}`}
+                    chevron
+                    dataId={record.id}
+                    autofocus={lastManageFocus === record.id || (!matchesPrev && idx === 0)}
+                    onClick={() => {
+                      lastManageFocus = record.id;
+                      navigate({ name: 'modules', moduleId: record.id });
+                    }}
+                  />
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  if (section === 'installed') {
+    const nonEmptyKinds = MODULE_KINDS.filter((kind) => visibleRecords.some((record) => record.manifest.kind === kind));
+    const kindMatchesPrev = nonEmptyKinds.some((kind) => kind === lastKindFocus);
+    return (
+      <div class="screen">
+        <ScreenHeader
+          title={t('modules.installed')}
+          subtitle={t('modules.installedHint')}
+          breadcrumbs={[
+            { label: t('modules.title'), onClick: () => goBack() },
+            { label: t('modules.installed') },
+          ]}
+          actions={
+            <button
+              class="btn portal-footer-btn"
+              data-focusable
+              data-autofocus={!nonEmptyKinds.length ? '' : undefined}
+              onClick={() => goBack()}
+              aria-label={t('common.back')}
+            >
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          }
+        />
+
+        {!nonEmptyKinds.length ? (
+          <EmptyState icon={Blocks} title={t('modules.noModules')} text={t('modules.noModulesText')}>
+            <button class="btn portal-footer-btn" data-focusable data-autofocus onClick={() => goBack()}>
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          </EmptyState>
+        ) : (
+          <section class="section">
+            <div class="list">
+              {nonEmptyKinds.map((kind, idx) => {
+                const count = visibleRecords.filter((record) => record.manifest.kind === kind).length;
+                return (
+                  <ListRow
+                    key={kind}
+                    icon={KIND_ICONS[kind]}
+                    title={kindGroupLabel(kind)}
+                    value={String(count)}
+                    chevron
+                    autofocus={lastKindFocus === kind || (!kindMatchesPrev && idx === 0)}
+                    onClick={() => {
+                      lastKindFocus = kind;
+                      navigate({ name: 'modules', section: kind });
+                    }}
+                  />
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  if (section) {
+    const list = visibleRecords.filter((record) => record.manifest.kind === section);
+    const groupTitle = kindGroupLabel(section);
+    return (
+      <div class="screen">
+        <ScreenHeader
+          title={groupTitle}
+          breadcrumbs={[
+            { label: t('modules.title'), onClick: () => navigate({ name: 'modules' }, { replace: true }) },
+            { label: t('modules.installed'), onClick: () => goBack() },
+            { label: groupTitle },
+          ]}
+          actions={
+            <button
+              class="btn portal-footer-btn"
+              data-focusable
+              data-autofocus={!list.length ? '' : undefined}
+              onClick={() => goBack()}
+              aria-label={t('common.back')}
+            >
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          }
+        />
+
+        {!list.length ? (
+          <EmptyState icon={KIND_ICONS[section]} title={groupTitle} text={t('modules.noModulesText')}>
+            <button class="btn portal-footer-btn" data-focusable data-autofocus onClick={() => goBack()}>
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          </EmptyState>
+        ) : (
+          <section class="section">
+            <div class="list">
+              {list.map((record, idx) => (
+                <ListRow
+                  key={record.id}
+                  icon={KIND_ICONS[record.manifest.kind]}
+                  title={localized(record.manifest.name, record.id)}
+                  subtitle={`${kindLabel(record.manifest.kind)} · v${record.manifest.version}${record.builtin ? ` · ${t('modules.builtin')}` : ''}`}
+                  value={moduleChip(record)}
+                  chevron
+                  dataId={record.id}
+                  autofocus={idx === 0}
+                  onClick={() => openModuleActions(record)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  const rootFocusManage = configurableRecords.length > 0 && lastRootFocus === 'manage';
+
   return (
     <div class="screen">
       <ScreenHeader title={t('modules.title')} subtitle={t('modules.subtitle')} />
 
-      {records.length === 0 ? (
+      {visibleRecords.length === 0 ? (
         <EmptyState icon={Blocks} title={t('modules.noModules')} text={t('modules.noModulesText')}>
           <button class="btn primary" data-focusable onClick={installFromUrl}>
             <Download size={18} /> {t('modules.installUrl')}
@@ -389,77 +579,37 @@ export function ModulesScreen({ moduleId }: { moduleId?: string } = {}): JSX.Ele
           </button>
         </EmptyState>
       ) : (
-        MODULE_KINDS.map((kind) => {
-          const list = records.filter((record) => record.manifest.kind === kind);
-          if (!list.length) return null;
-          const open = !!openKinds[kind];
-          return (
-            <section class="section" key={kind}>
-              <div class="list">
-                <ListRow
-                  icon={KIND_ICONS[kind]}
-                  title={kindGroupLabel(kind)}
-                  chevron
-                  selected={open}
-                  onClick={() => setOpenKinds({ ...openKinds, [kind]: !open })}
-                />
-                {open ? (
-                  <div class="module-panel">
-                    {list.map((record) => (
-                      <ListRow
-                        key={record.id}
-                        icon={KIND_ICONS[record.manifest.kind]}
-                        title={localized(record.manifest.name, record.id)}
-                        subtitle={`${kindLabel(record.manifest.kind)} · v${record.manifest.version}${record.builtin ? ` · ${t('modules.builtin')}` : ''}`}
-                        value={moduleChip(record)}
-                        chevron
-                        dataId={record.id}
-                        onClick={() => openModuleActions(record)}
-                      />
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            </section>
-          );
-        })
+        <section class="section">
+          <div class="list">
+            <ListRow
+              icon={Blocks}
+              title={t('modules.installed')}
+              subtitle={t('modules.installedHint')}
+              value={String(visibleRecords.length)}
+              chevron
+              autofocus={!rootFocusManage}
+              onClick={() => {
+                lastRootFocus = 'installed';
+                navigate({ name: 'modules', section: 'installed' });
+              }}
+            />
+            {configurableRecords.length > 0 ? (
+              <ListRow
+                icon={SlidersHorizontal}
+                title={t('modules.manage')}
+                subtitle={t('modules.manageHint')}
+                value={String(configurableRecords.length)}
+                chevron
+                autofocus={rootFocusManage}
+                onClick={() => {
+                  lastRootFocus = 'manage';
+                  navigate({ name: 'modules', section: 'manage' });
+                }}
+              />
+            ) : null}
+          </div>
+        </section>
       )}
-
-      <section class="section">
-        <div class="list">
-          <ListRow
-            icon={SlidersHorizontal}
-            title={t('modules.manage')}
-            subtitle={t('modules.manageHint')}
-            chevron
-            selected={manageOpen}
-            onClick={() => setManageOpen(!manageOpen)}
-          />
-          {manageOpen ? (
-            <div class="module-panel">
-              <div class="list">
-                {records.map((record) => {
-                  const mine = sections.filter((section) => section.moduleId === record.id);
-                  const items = menus.filter((item) => item.moduleId === record.id);
-                  if (!mine.length && !items.length) return null;
-                  const title = localized(record.manifest.name, record.id);
-                  return (
-                    <ListRow
-                      key={record.id}
-                      icon={KIND_ICONS[record.manifest.kind]}
-                      title={title}
-                      subtitle={`${kindLabel(record.manifest.kind)} · v${record.manifest.version}`}
-                      chevron
-                      dataId={record.id}
-                      onClick={() => navigate({ name: 'modules', moduleId: record.id })}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </section>
 
       <section class="section">
         <SectionHead title={t('modules.install')} />

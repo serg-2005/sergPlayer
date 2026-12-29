@@ -64,37 +64,133 @@ export class TsDemuxer implements Demuxer {
   onSegment?: (buffer: ArrayBuffer) => void;
   onError?: (reason: string) => void;
 
-  private transmuxer: Transmuxer | null;
+  private transmuxer: Transmuxer | null = null;
   private ready = false;
   private stopped = false;
   private fileSize = 0;
   private bytesPushed = 0;
   private pendingSinceFlush = 0;
   private mediaEndTicks = 0;
+  private originBytes = 0;
+  private originTicks = 0;
+  private lastBytesPerSec = 0;
+  private patPacket: Uint8Array | null = null;
+  private pmtPid = 0;
+  private pmtPacket: Uint8Array | null = null;
+  private awaitingOriginTicks = true;
   private readonly onTransmuxData = (segment: { initSegment: Uint8Array; data: Uint8Array }) => this.onData(segment);
-  private readonly onTransmuxTiming = (info: { end: { dts: number } }) => this.trackTiming(info);
+  private readonly onTransmuxTiming = (info: { start?: { dts: number }; end: { dts: number } }) => this.trackTiming(info);
 
   constructor() {
-    this.transmuxer = new muxjs.mp4.Transmuxer({ remux: true, keepOriginalTimestamps: false });
-    this.transmuxer.on('data', this.onTransmuxData);
-    this.transmuxer.on('videoSegmentTimingInfo', this.onTransmuxTiming);
-    this.transmuxer.on('audioSegmentTimingInfo', this.onTransmuxTiming);
+    this.transmuxer = this.createTransmuxer(0);
+  }
+
+  private createTransmuxer(baseMediaDecodeTime: number): Transmuxer {
+    const transmuxer = new muxjs.mp4.Transmuxer({ remux: true, keepOriginalTimestamps: false });
+    if (baseMediaDecodeTime > 0) {
+      // Must be set before any PAT/PMT packets are pushed so mux.js initializes
+      // track.timelineStartInfo.baseMediaDecodeTime to the target seek time.
+      transmuxer.setBaseMediaDecodeTime(baseMediaDecodeTime);
+    }
+    transmuxer.on('data', this.onTransmuxData);
+    transmuxer.on('videoSegmentTimingInfo', this.onTransmuxTiming);
+    transmuxer.on('audioSegmentTimingInfo', this.onTransmuxTiming);
+    return transmuxer;
+  }
+
+  private disposeTransmuxer(): void {
+    const transmuxer = this.transmuxer as (Transmuxer & {
+      off?: (event: string, listener: (...args: unknown[]) => void) => void;
+    }) | null;
+    this.transmuxer = null;
+    if (!transmuxer) return;
+    try {
+      transmuxer.off?.('data', this.onTransmuxData as (...args: unknown[]) => void);
+      transmuxer.off?.('videoSegmentTimingInfo', this.onTransmuxTiming as (...args: unknown[]) => void);
+      transmuxer.off?.('audioSegmentTimingInfo', this.onTransmuxTiming as (...args: unknown[]) => void);
+    } catch {
+      /* ignore */
+    }
+    try {
+      transmuxer.reset();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private parsePatPmtPid(packet: Uint8Array): number {
+    if (packet.length < 188 || packet[0] !== 0x47) return 0;
+    const pusi = (packet[1] & 0x40) !== 0;
+    if (!pusi) return 0;
+    const afc = (packet[3] >> 4) & 0x03;
+    let off = 4;
+    if (afc === 2) return 0;
+    if (afc === 3) {
+      off += 1 + packet[off];
+    }
+    if (off >= 188) return 0;
+    const pointer = packet[off];
+    off += 1 + pointer;
+    if (off + 8 > 188 || packet[off] !== 0x00) return 0;
+    const sectionLen = ((packet[off + 1] & 0x0f) << 8) | packet[off + 2];
+    const sectionEnd = Math.min(188, off + 3 + sectionLen - 4);
+    let pos = off + 8;
+    while (pos + 4 <= sectionEnd) {
+      const programNum = (packet[pos] << 8) | packet[pos + 1];
+      const pid = ((packet[pos + 2] & 0x1f) << 8) | packet[pos + 3];
+      if (programNum !== 0 && pid !== 0) return pid;
+      pos += 4;
+    }
+    return 0;
+  }
+
+  private capturePsi(data: Uint8Array): void {
+    if (this.patPacket && this.pmtPacket) return;
+    let start = -1;
+    for (let i = 0; i < data.length; i++) {
+      if (data[i] === 0x47 && (i + 188 >= data.length || data[i + 188] === 0x47)) {
+        start = i;
+        break;
+      }
+    }
+    if (start < 0) return;
+    for (let i = start; i + 188 <= data.length; i += 188) {
+      if (data[i] !== 0x47) continue;
+      const pid = ((data[i + 1] & 0x1f) << 8) | data[i + 2];
+      if (pid === 0 && !this.patPacket) {
+        const pkt = data.slice(i, i + 188);
+        this.patPacket = pkt;
+        this.pmtPid = this.parsePatPmtPid(pkt);
+      } else if (this.pmtPid > 0 && pid === this.pmtPid && !this.pmtPacket) {
+        this.pmtPacket = data.slice(i, i + 188);
+        if (this.patPacket) return;
+      }
+    }
   }
 
   setFileSize(size: number): void {
     this.fileSize = size;
   }
 
-  private trackTiming(info: { end: { dts: number } }): void {
+  private trackTiming(info: { start?: { dts: number }; end: { dts: number } }): void {
+    if (this.awaitingOriginTicks) {
+      const startDts = typeof info.start?.dts === 'number' ? info.start.dts : this.originTicks;
+      this.originTicks = startDts;
+      this.mediaEndTicks = Math.max(startDts, info.end.dts);
+      this.awaitingOriginTicks = false;
+      return;
+    }
     if (info.end.dts > this.mediaEndTicks) this.mediaEndTicks = info.end.dts;
   }
 
   appendBuffer(buf: ArrayBuffer & { fileStart: number }, isLast: boolean): number | undefined {
     if (this.stopped || !this.transmuxer) return undefined;
+    const chunk = new Uint8Array(buf);
+    this.capturePsi(chunk);
     this.bytesPushed += buf.byteLength;
     this.pendingSinceFlush += buf.byteLength;
     try {
-      this.transmuxer.push(new Uint8Array(buf));
+      this.transmuxer.push(chunk);
       if (this.pendingSinceFlush >= FLUSH_THRESHOLD || isLast) {
         this.transmuxer.flush();
         this.pendingSinceFlush = 0;
@@ -102,7 +198,6 @@ export class TsDemuxer implements Demuxer {
     } catch (error) {
       this.onError?.(`ts-transmux:${String(error)}`);
     }
-    if (isLast) this.flush();
     return undefined; // sequential
   }
 
@@ -138,10 +233,14 @@ export class TsDemuxer implements Demuxer {
   /** Estimate total duration from the average bitrate observed so far. */
   private estimateDuration(): number {
     if (this.fileSize <= 0) return 0;
-    const mediaSec = this.mediaEndTicks / TS_TIMESCALE;
-    if (mediaSec > 0.5 && this.bytesPushed > 0) {
-      const bytesPerSec = this.bytesPushed / mediaSec;
-      return this.fileSize / bytesPerSec;
+    const deltaBytes = this.bytesPushed - this.originBytes;
+    const deltaSec = (this.mediaEndTicks - this.originTicks) / TS_TIMESCALE;
+    if (deltaSec > 0.5 && deltaBytes > 0) {
+      this.lastBytesPerSec = deltaBytes / deltaSec;
+      return this.fileSize / this.lastBytesPerSec;
+    }
+    if (this.lastBytesPerSec > 0) {
+      return this.fileSize / this.lastBytesPerSec;
     }
     // Fallback: assume ~2 Mbps until enough media has been measured.
     return (this.fileSize * 8) / 2_000_000;
@@ -151,18 +250,29 @@ export class TsDemuxer implements Demuxer {
     const duration = this.estimateDuration();
     let offset = 0;
     if (this.fileSize > 0 && duration > 0) {
-      offset = Math.max(0, Math.floor((timeSec / duration) * this.fileSize) - 188 * 64);
+      const raw = Math.max(0, Math.floor((timeSec / duration) * this.fileSize) - 188 * 64);
+      offset = raw - (raw % 188);
     }
-    // Rebase the transmuxer timeline so the next segment starts at the target.
+    // Recreate the transmuxer so mux.js sets timelineStartInfo.baseMediaDecodeTime
+    // to targetTicks on the next segment (reset()/setBaseMediaDecodeTime leaves tfdt stale).
     const targetTicks = Math.max(0, Math.round(timeSec * TS_TIMESCALE));
-    try {
-      this.transmuxer?.reset();
-      this.transmuxer?.setBaseMediaDecodeTime(targetTicks);
-    } catch {
-      /* ignore */
+    this.disposeTransmuxer();
+    if (!this.stopped) {
+      this.transmuxer = this.createTransmuxer(targetTicks);
+      if (this.patPacket && this.pmtPacket) {
+        try {
+          this.transmuxer.push(this.patPacket);
+          this.transmuxer.push(this.pmtPacket);
+        } catch {
+          /* ignore */
+        }
+      }
     }
     this.pendingSinceFlush = 0;
+    this.originBytes = this.bytesPushed;
+    this.originTicks = targetTicks;
     this.mediaEndTicks = targetTicks;
+    this.awaitingOriginTicks = true;
     return offset;
   }
 
@@ -177,22 +287,6 @@ export class TsDemuxer implements Demuxer {
 
   stop(): void {
     this.stopped = true;
-    const transmuxer = this.transmuxer as (Transmuxer & {
-      off?: (event: string, listener: (...args: unknown[]) => void) => void;
-    }) | null;
-    this.transmuxer = null;
-    if (!transmuxer) return;
-    try {
-      transmuxer.off?.('data', this.onTransmuxData as (...args: unknown[]) => void);
-      transmuxer.off?.('videoSegmentTimingInfo', this.onTransmuxTiming as (...args: unknown[]) => void);
-      transmuxer.off?.('audioSegmentTimingInfo', this.onTransmuxTiming as (...args: unknown[]) => void);
-    } catch {
-      /* ignore */
-    }
-    try {
-      transmuxer.reset();
-    } catch {
-      /* ignore */
-    }
+    this.disposeTransmuxer();
   }
 }

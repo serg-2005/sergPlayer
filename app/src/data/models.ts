@@ -68,9 +68,13 @@ export interface MediaItem {
   audioNames?: string[];
   /** Prefer HLS.js over native playback to expose quality/audio track menus. */
   forceHlsjs?: boolean;
+  /** Prefer native `<video>` HLS over HLS.js (e.g. CORS-restricted trailer streams). */
+  forceNative?: boolean;
+  /** Skip watch history, resume prompts, and skip-intro lookups (e.g. trailers). */
+  noHistory?: boolean;
   /** Rating chip for catalog tiles (e.g. "КП 5.6"). */
   rating?: string;
-  /** Quality mark at the bottom of the tile poster (e.g. «Экранка»). */
+  /** Quality mark at the bottom of the tile poster (e.g. «TS» / «CAM»). */
   quality?: string;
   /** VOD length in seconds when known. */
   duration?: number;
@@ -225,7 +229,7 @@ export type Route =
   | { name: 'settings' }
   | { name: 'diagnostics' }
   | { name: 'dlna' }
-  | { name: 'modules'; moduleId?: string };
+  | { name: 'modules'; moduleId?: string; section?: 'engine' | 'parser' | 'plugin' | 'skin' | 'manage' | 'installed' };
 
 /** Release/file-list page an item was played from (a file inside a torrent
  *  release). Kept in history so reopening the entry can return to the file
@@ -241,6 +245,7 @@ export interface PlaybackListContext {
   /** Linked catalog card id (e.g. `series:хутор:2026`) for progress & new-episode tracking. */
   cardId?: string;
   kpId?: string;
+  imdbId?: string;
   seriesTitle?: string;
   totalEpisodes?: number;
   poster?: string;

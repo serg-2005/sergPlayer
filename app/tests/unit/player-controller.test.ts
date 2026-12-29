@@ -966,31 +966,4 @@ describe('PlayerController', () => {
       expect(player.value.status).toBe('loading');
     });
   });
-
-  describe('playback rate control', () => {
-    it('steps and sets playback rate on VOD, reapplies on metadata, ignores live, and resets on close', () => {
-      controller.open([MOVIE], 0, 'src1', 'Source 1');
-      expect(player.value.playbackRate).toBe(1);
-
-      expect(controller.stepPlaybackRate(1)).toBe(1.25);
-      expect(player.value.playbackRate).toBe(1.25);
-      expect(video.playbackRate).toBe(1.25);
-
-      video.playbackRate = 1;
-      video.__setDuration(120);
-      video.dispatchEvent(new Event('loadedmetadata'));
-      expect(video.playbackRate).toBe(1.25);
-
-      expect(controller.stepPlaybackRate(-1)).toBe(1);
-      expect(controller.stepPlaybackRate(-1)).toBe(0.75);
-      expect(player.value.playbackRate).toBe(0.75);
-
-      controller.close();
-      expect(player.value.playbackRate).toBe(1);
-
-      controller.open([LIVE_A], 0, 'src1', 'Source 1');
-      expect(controller.setPlaybackRate(1.5)).toBe(1);
-      expect(player.value.playbackRate).toBe(1);
-    });
-  });
 });

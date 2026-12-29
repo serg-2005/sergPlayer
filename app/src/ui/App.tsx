@@ -6,9 +6,8 @@ import { closeDialog, hasDialog, toast } from '../store/ui';
 import { activateAppWindow, exitApp } from '../core/platform';
 import { focusedElement, focusFirst, setActiveScope } from '../core/focus';
 import { installInput, pushKeyHandler, setActionHandler } from '../core/input';
-import { setDiagLog } from '../core/phone-service';
-import { installGlobalErrorHandlers, logger, setDebugMirror } from '../core/logger';
-import { installTheme, settings } from '../core/settings';
+import { installGlobalErrorHandlers, logger } from '../core/logger';
+import { installTheme } from '../core/settings';
 import { lang, localizeText, t } from '../core/i18n';
 import { goBack, route } from '../core/router';
 import { playerController } from '../media/player';
@@ -198,14 +197,6 @@ export function App(): JSX.Element {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
-
-  useEffect(() => {
-    setDebugMirror(settings.value.debugLog);
-  }, [settings.value.debugLog]);
-
-  useEffect(() => {
-    void setDiagLog(settings.value.diagLog);
-  }, [settings.value.diagLog]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => {

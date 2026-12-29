@@ -3,6 +3,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { strToU8, zipSync } from 'fflate';
 
 const require = createRequire(import.meta.url);
 const service = require('../../../service/phone-service.js') as {
@@ -11,6 +12,15 @@ const service = require('../../../service/phone-service.js') as {
   getToken: () => string;
   getPort: () => number;
   setProxyHosts: (hosts: string[]) => void;
+  _test: {
+    checkZipCentralDirectory: (buffer: Buffer, maxEntries: number, maxUnpacked: number) => string;
+    hasSensitiveRequestData: (
+      target: string,
+      extraHeaders?: Record<string, string>,
+      method?: string,
+      body?: string,
+    ) => boolean;
+  };
 };
 
 let port = 0;
@@ -83,7 +93,7 @@ const roomPath = (path: string): string =>
   `${path}${path.includes('?') ? '&' : '?'}room=${encodeURIComponent(room)}`;
 
 function zipBytes(payload: string): Buffer {
-  return Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from(payload, 'utf8')]);
+  return Buffer.from(zipSync({ 'data.txt': new Uint8Array(strToU8(payload)) }, { level: 0 }));
 }
 
 function uploadZip(name: string, bytes: Buffer, contentType = 'application/zip') {
@@ -734,5 +744,71 @@ describe('phone service eMMC & RAM guards', () => {
     expect(info.json.memTotalMb as number).toBeGreaterThan(0);
     expect(info.json.memFreeMb as number).toBeGreaterThanOrEqual(0);
     expect(info.json.memUsedMb as number).toBeGreaterThanOrEqual(0);
+  });
+
+  it('handles malformed percent encoding in /api/backup/:id with 404 instead of crashing', async () => {
+    const res = await raw('GET', roomPath('/api/backup/%E0%A4%A'));
+    expect(res.status).toBe(404);
+    const ping = await api('GET', roomPath('/api/sysinfo'));
+    expect(ping.status).toBe(200);
+  });
+
+  it('rejects ZIP bombs masked with a fake trailing EOCD comment and rejects ZIP-slip entries', async () => {
+    // 1. Real zip whose single uncompressed entry exceeds 25 MB (compressed is tiny zeros)
+    const big = new Uint8Array(26 * 1024 * 1024);
+    const realBomb = Buffer.from(zipSync({ 'bomb.bin': big }, { level: 6 }));
+    // Append a fake 22-byte EOCD (cdEntries = 0, commentLen = 0) inside a forged comment
+    const fakeEocd = Buffer.alloc(22);
+    fakeEocd.writeUInt32LE(0x06054b50, 0);
+    const forged = Buffer.concat([realBomb, fakeEocd]);
+    // Set real EOCD comment length to 22 so the buffer looks like a valid comment containing fake EOCD
+    forged.writeUInt16LE(22, realBomb.length - 2);
+    const bombRes = await uploadZip('bomb.zip', forged);
+    expect(bombRes.status).toBe(413);
+
+    // 2. ZIP-slip path traversal entry
+    const slip = Buffer.from(zipSync({ '../../evil.js': new Uint8Array([1, 2, 3]) }, { level: 0 }));
+    const slipRes = await uploadZip('slip.zip', slip);
+    expect(slipRes.status).toBe(400);
+
+    // 3. EOCD diskEntries !== totalEntries mismatch
+    const baseZip = zipBytes('ok');
+    const mismatched = Buffer.from(baseZip);
+    const eocdOff = mismatched.length - 22;
+    mismatched.writeUInt16LE(mismatched.readUInt16LE(eocdOff + 10) + 1, eocdOff + 8);
+    expect((await uploadZip('mismatch.zip', mismatched)).status).toBe(400);
+
+    // 4. Multi-disk ZIP (diskNum !== 0)
+    const multiDisk = Buffer.from(baseZip);
+    multiDisk.writeUInt16LE(1, multiDisk.length - 22 + 4);
+    expect((await uploadZip('multidisk.zip', multiDisk)).status).toBe(400);
+
+    // 5. >500 entries rejected with 413
+    const manyFiles: Record<string, Uint8Array> = {};
+    for (let i = 0; i < 501; i++) {
+      manyFiles[`f${i}.txt`] = new Uint8Array([1]);
+    }
+    const tooMany = Buffer.from(zipSync(manyFiles, { level: 0 }));
+    expect((await uploadZip('many.zip', tooMany)).status).toBe(413);
+
+    // 6. ZIP bomb (>50 MB unpacked) via /api/import rejected with 413
+    const importBig = new Uint8Array(51 * 1024 * 1024);
+    const importBombZip = Buffer.from(zipSync({ 'bomb.bin': importBig }, { level: 1 }));
+    const importBomb = await raw('POST', roomPath('/api/import?name=bomb.zip'), {
+      headers: { 'Content-Type': 'application/zip' },
+      body: importBombZip,
+    });
+    expect(importBomb.status).toBe(413);
+  }, 15000);
+
+  it('detects sensitive request data across headers, query keys, and body', () => {
+    const fn = service._test.hasSensitiveRequestData;
+    expect(fn('https://example.com/ok', { Cookie: 'sid=1' })).toBe(true);
+    expect(fn('https://example.com/ok', { Authorization: 'Bearer x' })).toBe(true);
+    expect(fn('https://example.com/api?login_password=1')).toBe(true);
+    expect(fn('https://example.com/api?access_token=abc')).toBe(true);
+    expect(fn('https://example.com/api?user[password]=x')).toBe(true);
+    expect(fn('https://example.com/api', undefined, 'POST', '{"access_token":"x"}')).toBe(true);
+    expect(fn('https://example.com/api?page=1', { Accept: 'application/json' }, 'GET')).toBe(false);
   });
 });

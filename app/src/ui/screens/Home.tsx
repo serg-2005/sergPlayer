@@ -19,6 +19,7 @@ import {
 import type { MediaItem } from '../../data/models';
 import { fetchText } from '../../data/fetch';
 import { fetchProxiedText } from '../../core/phone-service';
+import { LOW_QUALITY_RE, pickLowQualityTag, stripLowQualityFromBadge } from '../../core/text-patterns';
 import { moduleRecords } from '../../modules/registry';
 import { moduleSettingValue, moduleSettingsVersion } from '../../modules/host-api';
 import { sources, getSource } from '../../store/sources';
@@ -430,26 +431,8 @@ function formatRatingChip(item: CatalogItem): string | undefined {
   return undefined;
 }
 
-const LOW_QUALITY_RE = /(?:\b(?:cam|cam-?rip|hd-?cam(?:-?rip)?|ts|ts-?rip|hd-?ts(?:-?rip)?|super-?ts|s-?ts|tc|tc-?rip|hd-?tc(?:-?rip)?|telesynch?|telecine?|dvd-?scr|bd-?scr|hd-?scr|scr|scr-?rip|screen-?rip|screener|workprint)\b|экранк|камрип|тсрип|звук\s+с\s+(?:тс|ts|cam)|\[тс\]|\(тс\))/i;
 const REF_CODEC_KEY = 'sP4#n0v1nkI!r3fK3y_2026';
 const probedCatalogQuality = new Map<string, string>();
-
-function pickLowQualityTag(text: string): string {
-  if (/\b(?:hd-?ts(?:-?rip)?|ts|ts-?rip|super-?ts|s-?ts|telesynch?)\b|тсрип|\[тс\]|\(тс\)|звук\s+с\s+(?:тс|ts)/i.test(text)) return 'TS';
-  if (/\b(?:hd-?tc(?:-?rip)?|tc|tc-?rip|telecine?)\b/i.test(text)) return 'TC';
-  if (/\b(?:dvd-?scr|bd-?scr|hd-?scr|scr|scr-?rip|screen-?rip|screener|workprint)\b/i.test(text)) return 'SCR';
-  return 'CAM';
-}
-
-function stripLowQualityFromBadge(badge?: string): string | undefined {
-  if (!badge) return undefined;
-  const cleaned = badge
-    .split(/\s*·\s*/)
-    .map((s) => s.trim())
-    .filter((s) => s && !/^(?:cam|ts|tc|scr|экранка)$/i.test(s))
-    .join(' · ');
-  return cleaned || undefined;
-}
 
 function decodeCatalogToken(token?: string): Record<string, unknown> | null {
   const raw = String(token || '').trim();
@@ -776,7 +759,7 @@ const HomeSwimlaneRow = memo(function HomeSwimlaneRow({
           class="row-scroll home-row-scroll"
           onScroll={scheduleUpdateEdges}
         >
-          {preparedItems.map((entry) => {
+          {preparedItems.map((entry, entryIdx) => {
             const isFav =
               row.id !== 'local:favorites' &&
               ((entry.fKey ? favKeys.has(entry.fKey) : false) ||
@@ -792,6 +775,7 @@ const HomeSwimlaneRow = memo(function HomeSwimlaneRow({
                 mark={entry.item.localMark || entry.media.quality || entry.item.quality}
                 progress={entry.item.localProgress}
                 favorite={isFav}
+                autofocus={rowIndex === 0 && entryIdx === 0}
                 longPressOk={Boolean(entry.fKey)}
                 dataItemId={entry.fKey ? `${row.id}::${entry.item.id}` : undefined}
                 posterMeta={entry.sub || undefined}
@@ -952,6 +936,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
 
   const isHomeRoute = active;
   const reorderReturnFocus = useRef<HTMLElement | null>(null);
+  const initialCardFocusedRef = useRef(false);
 
   useEffect(() => {
     if (!isHomeRoute && reorderOpen) setReorderOpen(false);
@@ -1657,6 +1642,36 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
   }, [isPagedGrid, isHomeRoute, reorderOpen, focusRowTile]);
 
   useEffect(() => {
+    if (
+      !isHomeRoute ||
+      reorderOpen ||
+      hasDialog() ||
+      !orderedRows.length ||
+      initialCardFocusedRef.current
+    ) {
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      if (!isHomeRoute || reorderOpen || hasDialog() || initialCardFocusedRef.current) return;
+      const cur = focusedElement();
+      if (cur && (cur.closest('.home-rows-viewport') || cur.closest('.home-folders-list'))) {
+        initialCardFocusedRef.current = true;
+        return;
+      }
+      if (view === 'grid') {
+        if (focusRowTile(0)) initialCardFocusedRef.current = true;
+      } else {
+        const firstRow = document.querySelector<HTMLElement>('.home-folders-list [data-focusable]:not([disabled])');
+        if (firstRow) {
+          focusElement(firstRow);
+          initialCardFocusedRef.current = true;
+        }
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isHomeRoute, reorderOpen, orderedRows.length, view, focusRowTile]);
+
+  useEffect(() => {
     if (!isPagedGrid || !rowSignature) return;
     const sig = `${rowSignature}#${reloadTick}`;
     if (preloadedSigRef.current === sig) return;
@@ -1732,7 +1747,6 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
           <button
             class="btn portal-footer-btn"
             data-focusable
-            data-autofocus
             onClick={toggleView}
             title={view === 'grid' ? t('home.listTooltip') : t('home.gridTooltip')}
           >

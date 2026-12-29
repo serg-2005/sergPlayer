@@ -564,6 +564,23 @@ export async function setDiagLog(on: boolean): Promise<void> {
   await request('diag', { on });
 }
 
+const BUILTIN_METADATA_PROXY_HOSTS = [
+  'api.theintrodb.org',
+  'api.introdb.app',
+  'v3.sg.media-imdb.com',
+  'rutube.ru',
+];
+
+export function withBuiltinProxyHosts(hosts: string[]): string[] {
+  return Array.from(
+    new Set(
+      [...BUILTIN_METADATA_PROXY_HOSTS, ...(Array.isArray(hosts) ? hosts : [])]
+        .map((host) => String(host).trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+}
+
 export async function setPhoneProxyHosts(hosts: string[]): Promise<void> {
   if (!phoneServiceSupported()) return;
   const clean = Array.from(
@@ -592,7 +609,7 @@ export async function startPhoneServer(): Promise<PhoneServerInfo> {
   // Right after the server comes up, push the current module proxy whitelist.
   // Deferred import: core must not depend statically on the module system.
   try {
-    await setPhoneProxyHosts(collectProxyHosts());
+    await setPhoneProxyHosts(withBuiltinProxyHosts(collectProxyHosts()));
   } catch {
     /* module system unavailable — the whitelist stays as the service has it */
   }

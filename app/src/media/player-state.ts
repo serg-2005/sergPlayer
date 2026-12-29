@@ -16,6 +16,32 @@ export interface PlaybackIntentSnapshot {
 
 export type PlayerStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'error';
 
+export type VideoAspectMode = 'contain' | 'zoom' | 'cover' | 'fill' | '4:3';
+export const VIDEO_ASPECT_MODES: readonly VideoAspectMode[] = ['contain', 'zoom', 'cover', 'fill', '4:3'];
+
+export interface SkipOffer {
+  kind: 'intro' | 'recap' | 'preview' | 'recap_intro';
+  startSec: number;
+  endSec: number;
+  remainingSec: number;
+  /** 0..1 progress of the auto-skip Cancel button fill. */
+  progress: number;
+}
+
+export interface NextEpisodeOffer {
+  nextIndex: number;
+  title: string;
+  remainingSec: number;
+  /** 0..1 progress of the auto-advance Cancel button fill. */
+  progress: number;
+}
+
+export interface PlayerChapter {
+  startSec: number;
+  endSec?: number;
+  title: string;
+}
+
 export interface PlayerTrack {
   id: number | string;
   name: string;
@@ -74,7 +100,6 @@ export interface PlayerSnapshot {
   };
   queue: MediaItem[];
   queueIndex: number;
-  playbackRate: number;
   favorite: boolean;
   /**
    * Live buffering overlay data for the current stream, published by the
@@ -85,6 +110,20 @@ export interface PlayerSnapshot {
   preparing?: StreamInfo | null;
   /** Offer to continue a partially watched VOD. */
   resumeOffer?: { position: number; duration: number };
+  /** Active video aspect ratio / zoom mode. */
+  aspectMode: VideoAspectMode;
+  /** Floating prompt offering to play the next episode near the end of playback. */
+  nextEpisodeOffer?: NextEpisodeOffer;
+  /** Floating prompt offering to skip an active intro or recap segment. */
+  skipOffer?: SkipOffer;
+  /** Embedded container chapters (MKV) for timeline ticks and quick scene jumping. */
+  chapters: PlayerChapter[];
+  /** Whether the chapters side drawer is currently open. */
+  chaptersOpen: boolean;
+  /** Highlighted row index inside the chapters drawer. */
+  chapterSelection: number;
+  /** True when a local UI overlay inside PlayerLayer (e.g. subtitle settings) is open. */
+  uiOverlayOpen: boolean;
 }
 
 export const initialPlayerState: PlayerSnapshot = {
@@ -113,11 +152,17 @@ export const initialPlayerState: PlayerSnapshot = {
   sysInfo: undefined,
   queue: [],
   queueIndex: -1,
-  playbackRate: 1,
   favorite: false,
   streamInfo: undefined,
   preparing: undefined,
   resumeOffer: undefined,
+  aspectMode: 'contain',
+  nextEpisodeOffer: undefined,
+  skipOffer: undefined,
+  chapters: [],
+  chaptersOpen: false,
+  chapterSelection: 0,
+  uiOverlayOpen: false,
 };
 
 export const player = signal<PlayerSnapshot>({ ...initialPlayerState });

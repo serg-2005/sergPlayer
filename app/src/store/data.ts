@@ -22,7 +22,14 @@ export interface PlaylistRuntime {
 }
 
 export const runtimes = signal<Record<string, PlaylistRuntime>>({});
-const inflight = new Map<string, Promise<LoadedPlaylist | null>>();
+let runtimeEpoch = 0;
+const playlistGen = new Map<string, number>();
+const epgGen = new Map<string, number>();
+const inflight = new Map<string, { sig: string; gen: number; promise: Promise<LoadedPlaylist | null> }>();
+
+function sourceSig(source: SourceConfig): string {
+  return `${source.url}|${source.type}|${source.engine || ''}|${source.username || ''}|${source.password || ''}`;
+}
 
 function patchRuntime(sourceId: string, patch: Partial<PlaylistRuntime>): void {
   const previous = runtimes.value[sourceId];
@@ -53,12 +60,21 @@ export function ensurePlaylist(
   source: SourceConfig,
   options: { force?: boolean } = {},
 ): Promise<LoadedPlaylist | null> {
+  const sig = sourceSig(source);
+  const curGen = playlistGen.get(source.id) || 0;
+  const epoch = runtimeEpoch;
   const running = inflight.get(source.id);
-  if (running && !options.force) return running;
-  if (running && options.force) return running;
+  if (running && !options.force && running.sig === sig && running.gen === curGen) {
+    return running.promise;
+  }
+
+  const gen = curGen + 1;
+  playlistGen.set(source.id, gen);
+  const isCurrent = (): boolean => epoch === runtimeEpoch && playlistGen.get(source.id) === gen;
 
   const task = (async (): Promise<LoadedPlaylist | null> => {
     const cached = await readPlaylistCache(source.id);
+    if (!isCurrent()) return null;
     if (cached?.playlist) {
       patchRuntime(source.id, { state: 'ready', playlist: cached.playlist, stale: !isFresh(cached.savedAt), error: undefined });
     } else {
@@ -74,13 +90,16 @@ export function ensurePlaylist(
         includeVod: settings.value.includeVod,
         timeoutMs: settings.value.timeoutSec * 1000,
       });
+      if (!isCurrent()) return null;
       await writePlaylistCache(playlist);
+      if (!isCurrent()) return null;
       patchRuntime(source.id, { state: 'ready', playlist, error: undefined, stale: false });
       logger.info('playlist', `${source.name}: ${playlist.items.length} элементов за ${Math.round(performance.now() - started)} мс`, {
         warnings: playlist.warnings,
       });
       return playlist;
     } catch (error) {
+      if (!isCurrent()) return null;
       const message = errorMessage(error);
       logger.warn('playlist', `${source.name}: ${message}`, error);
       if (cached?.playlist) {
@@ -90,11 +109,13 @@ export function ensurePlaylist(
       patchRuntime(source.id, { state: 'error', error: message });
       return null;
     } finally {
-      inflight.delete(source.id);
+      if (inflight.get(source.id)?.gen === gen) {
+        inflight.delete(source.id);
+      }
     }
   })();
 
-  inflight.set(source.id, task);
+  inflight.set(source.id, { sig, gen, promise: task });
   return task;
 }
 
@@ -115,6 +136,10 @@ export async function ensureAllPlaylists(options: { force?: boolean } = {}): Pro
 }
 
 export function forgetSourceRuntime(sourceId: string): void {
+  playlistGen.set(sourceId, (playlistGen.get(sourceId) || 0) + 1);
+  epgGen.set(sourceId, (epgGen.get(sourceId) || 0) + 1);
+  inflight.delete(sourceId);
+  epgInflight.delete(sourceId);
   if (runtimes.value[sourceId]) {
     const next = { ...runtimes.value };
     delete next[sourceId];
@@ -128,6 +153,10 @@ export function forgetSourceRuntime(sourceId: string): void {
 }
 
 export function forgetAllRuntimes(): void {
+  runtimeEpoch += 1;
+  inflight.clear();
+  epgInflight.clear();
+  epgUrlInflight.clear();
   runtimes.value = {};
   epgRuntimes.value = {};
   epgMemory.clear();
@@ -165,7 +194,7 @@ export interface EpgRuntime {
 const EPG_TTL = 12 * 3600_000;
 
 export const epgRuntimes = signal<Record<string, EpgRuntime>>({});
-const epgInflight = new Map<string, Promise<EpgData | null>>();
+const epgInflight = new Map<string, { sig: string; gen: number; promise: Promise<EpgData | null> }>();
 const epgUrlInflight = new Map<string, Promise<EpgData>>();
 const epgMemory = new LruMap<string, { data: EpgData; savedAt: number }>(4);
 
@@ -321,6 +350,7 @@ function loadEpgUrl(
   const running = epgUrlInflight.get(url);
   if (running) return running;
 
+  const epoch = runtimeEpoch;
   const task = (async (): Promise<EpgData> => {
     const cacheKey = `epg:${hashString(url)}`;
     const cached = await readEpgCache(cacheKey);
@@ -328,7 +358,9 @@ function loadEpgUrl(
       // Show yesterday's guide while today's 50 MB download is running.
       onCached?.(cached.data);
       if (Date.now() - cached.savedAt < EPG_TTL) {
-        epgMemory.set(url, { data: cached.data, savedAt: cached.savedAt });
+        if (epoch === runtimeEpoch) {
+          epgMemory.set(url, { data: cached.data, savedAt: cached.savedAt });
+        }
         return cached.data;
       }
     }
@@ -336,14 +368,18 @@ function loadEpgUrl(
       const data = await fetchEpg(url, onProgress);
       // Let the UI draw the guide before the cache write blocks the thread.
       await pause();
+      if (epoch !== runtimeEpoch) return data;
       await writeEpgCache(cacheKey, data);
+      if (epoch !== runtimeEpoch) return data;
       epgMemory.set(url, { data, savedAt: Date.now() });
       return data;
     } catch (error) {
       if (cached?.data) return cached.data;
       throw error;
     }
-  })().finally(() => epgUrlInflight.delete(url));
+  })().finally(() => {
+    if (epgUrlInflight.get(url) === task) epgUrlInflight.delete(url);
+  });
 
   epgUrlInflight.set(url, task);
   return task;
@@ -352,11 +388,20 @@ function loadEpgUrl(
 export function ensureEpg(source: SourceConfig, playlist?: LoadedPlaylist): Promise<EpgData | null> {
   const urls = epgUrlList(source, playlist);
   if (!urls.length) {
+    epgGen.set(source.id, (epgGen.get(source.id) || 0) + 1);
+    epgInflight.delete(source.id);
     patchEpg(source.id, { state: 'idle', data: undefined, error: undefined, progress: undefined });
     return Promise.resolve(null);
   }
+  const sig = urls.join('\n');
+  const curGen = epgGen.get(source.id) || 0;
+  const epoch = runtimeEpoch;
   const running = epgInflight.get(source.id);
-  if (running) return running;
+  if (running && running.sig === sig && running.gen === curGen) return running.promise;
+
+  const gen = curGen + 1;
+  epgGen.set(source.id, gen);
+  const isCurrent = (): boolean => epoch === runtimeEpoch && epgGen.get(source.id) === gen;
 
   const task = (async (): Promise<EpgData | null> => {
     const started = performance.now();
@@ -366,6 +411,7 @@ export function ensureEpg(source: SourceConfig, playlist?: LoadedPlaylist): Prom
     // merge never starts in the middle of drawing or handling a key press.
     const publish = async (extra?: EpgData): Promise<void> => {
       await pause();
+      if (!isCurrent()) return;
       const all = extra ? [...parts, extra] : parts;
       const data = all.length === 1 ? all[0] : mergeEpg(all);
       patchEpg(source.id, { state: 'loading', data, progress: undefined });
@@ -376,6 +422,7 @@ export function ensureEpg(source: SourceConfig, playlist?: LoadedPlaylist): Prom
     let progressAt = 0;
     let progressPct = -2;
     const reportProgress = (loaded: number, total: number): void => {
+      if (!isCurrent()) return;
       const pct = total > 0 ? Math.min(100, Math.min(100, Math.floor((loaded / total) * 100))) : -1;
       const now = performance.now();
       if (pct !== 100 && now - progressAt < 500) return;
@@ -385,6 +432,7 @@ export function ensureEpg(source: SourceConfig, playlist?: LoadedPlaylist): Prom
       patchEpg(source.id, { progress: { loaded, total } });
     };
     for (const url of urls) {
+      if (!isCurrent()) return null;
       try {
         parts.push(
           await loadEpgUrl(
@@ -397,10 +445,12 @@ export function ensureEpg(source: SourceConfig, playlist?: LoadedPlaylist): Prom
         failure = errorMessage(error);
         logger.warn('epg', `EPG ${url} не загружен: ${failure}`);
       }
+      if (!isCurrent()) return null;
       // Publish after every guide: a small feed shows icons long before the
       // full 50 MB one arrives.
       await publish();
     }
+    if (!isCurrent()) return null;
     const data = epgRuntimes.value[source.id]?.data;
     if (!parts.length || !data) {
       patchEpg(source.id, { state: 'error', error: failure || t('data.epgEmpty'), progress: undefined });
@@ -409,9 +459,13 @@ export function ensureEpg(source: SourceConfig, playlist?: LoadedPlaylist): Prom
     patchEpg(source.id, { state: 'ready', error: failure || undefined, progress: undefined });
     logger.info('epg', `EPG: ${data.channels.length} каналов, ${data.programmes.length} передач за ${Math.round(performance.now() - started)} мс`);
     return data;
-  })().finally(() => epgInflight.delete(source.id));
+  })().finally(() => {
+    if (epgInflight.get(source.id)?.gen === gen) {
+      epgInflight.delete(source.id);
+    }
+  });
 
-  epgInflight.set(source.id, task);
+  epgInflight.set(source.id, { sig, gen, promise: task });
   return task;
 }
 

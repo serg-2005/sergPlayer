@@ -96,7 +96,7 @@ function ScreenForRoute({ route }: { route: Route }): JSX.Element {
     case 'dlna':
       return <DlnaScreen />;
     case 'modules':
-      return <ModulesScreen moduleId={route.moduleId} />;
+      return <ModulesScreen moduleId={route.moduleId} section={route.section} />;
     default:
       return <HomeScreen />;
   }

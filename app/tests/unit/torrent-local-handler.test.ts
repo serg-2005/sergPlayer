@@ -9,6 +9,12 @@ interface HandlerReg {
   open(url: string, ctx: { sourceId?: string; sourceName?: string }): Promise<boolean>;
 }
 
+interface InfoProviderReg {
+  id: string;
+  test(url: string): boolean;
+  getInfo(url: string, signal?: AbortSignal): Promise<{ progress?: number; detail?: string; status?: string } | null>;
+}
+
 const MAIN_JS_PATH = join(__dirname, '..', '..', '..', 'modules', 'torrent-local', 'main.js');
 const MANIFEST_PATH = join(__dirname, '..', '..', '..', 'modules', 'torrent-local', 'manifest.json');
 
@@ -24,11 +30,12 @@ function loadTorrentLocalModule(options: {
   };
   const code = readFileSync(MAIN_JS_PATH, 'utf8');
   let urlHandler: HandlerReg | null = null;
+  let infoProvider: InfoProviderReg | null = null;
   const sp = {
     moduleId: 'sp.torrent.local',
     apiVersion: 1,
     locale: () => 'ru' as const,
-    t(key: string, params?: Record<string, string | number>) {
+    t: vi.fn((key: string, params?: Record<string, string | number>) => {
       let text = manifest.strings.ru[key] ?? key;
       if (params) {
         for (const [k, v] of Object.entries(params)) {
@@ -36,7 +43,7 @@ function loadTorrentLocalModule(options: {
         }
       }
       return text;
-    },
+    }),
     settings: {
       get: <T,>(key: string, fallback: T) => {
         if (key === 'enabled') return true as unknown as T;
@@ -60,7 +67,7 @@ function loadTorrentLocalModule(options: {
     },
     http: {
       fetchText: vi.fn(async (url: string, opts?: { signal?: AbortSignal; timeoutMs?: number }) => {
-        if (url.includes('/torrent/echo')) return 'sergPlayer-local/1.62';
+        if (url.includes('/torrent/echo')) return 'sergPlayer-local/1.68';
         return options.fetchText(url, opts);
       }),
       fetchProxied: vi.fn(),
@@ -95,7 +102,9 @@ function loadTorrentLocalModule(options: {
     sources: { list: () => [] },
     registerEngine: vi.fn(),
     registerParser: vi.fn(),
-    registerInfoProvider: vi.fn(),
+    registerInfoProvider(def: InfoProviderReg) {
+      infoProvider = def;
+    },
     registerSettings: vi.fn(),
     registerMenu: vi.fn(),
     registerUrlHandler(def: HandlerReg) {
@@ -114,7 +123,7 @@ function loadTorrentLocalModule(options: {
   if (!captured) throw new Error('__spModuleRegister was not called');
   (captured as (api: typeof sp) => void)(sp);
   if (!urlHandler) throw new Error('urlHandler not registered');
-  return { urlHandler: urlHandler as HandlerReg, sp };
+  return { urlHandler: urlHandler as HandlerReg, infoProvider: infoProvider as InfoProviderReg | null, sp };
 }
 
 const SAMPLE_M3U = [
@@ -226,5 +235,42 @@ describe('sp.torrent.local urlHandler', () => {
     const body = String((confirm.mock.calls[0] as unknown[])?.[1] ?? '');
     expect(body).toContain('метаданные');
     expect(body).not.toContain('Служба торрентов не запустилась');
+  });
+
+  it('reports preload window progress and connected seeders in infoProvider.getInfo', async () => {
+    const statPayload = JSON.stringify({
+      hash: 'abc',
+      active_peers: 5,
+      total_peers: 12,
+      connected_seeders: 4,
+      download_speed: 2 * 1024 * 1024,
+      bytes_read: 2 * 1024 * 1024,
+      preload_ready: 2 * 1024 * 1024,
+      preload_target: 4 * 1024 * 1024,
+      file_stats: [
+        {
+          Id: 0,
+          Path: 'Movie.mkv',
+          Length: 2 * 1024 * 1024 * 1024,
+          PreloadBytes: 2 * 1024 * 1024,
+          PreloadSize: 2 * 1024 * 1024 * 1024,
+          Peers: 5,
+          Seeders: 4,
+          DownloadSpeed: 2 * 1024 * 1024,
+        },
+      ],
+    });
+    const { infoProvider, sp } = loadTorrentLocalModule({
+      fetchText: async (url) => (url.includes('stat') ? statPayload : SAMPLE_M3U),
+    });
+    expect(infoProvider).not.toBeNull();
+    // Wait for async init() to populate state.conn
+    await new Promise((r) => setTimeout(r, 20));
+    const info = await infoProvider!.getInfo('http://127.0.0.1:18090/torrent/stream/Movie.mkv?link=magnet:?xt=urn:btih:abc&index=0&play&room=tok');
+    expect(info).not.toBeNull();
+    expect(info!.progress).toBeCloseTo(0.5, 2);
+    expect(info!.detail).toContain('50%');
+    expect(sp.t).toHaveBeenCalledWith('player.torrentPeersTotal', { peers: 5, total: 12, seeders: 4 });
+    expect(sp.t).toHaveBeenCalledWith('player.torrentLoaded', { loaded: '2.0 МБ', total: '4.0 МБ' });
   });
 });

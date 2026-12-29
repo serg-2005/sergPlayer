@@ -307,7 +307,7 @@ export function BackupPanel(): JSX.Element {
         setBusyRestore(true);
         void (async () => {
           try {
-            const bytes = await fetchModuleZip(target);
+            const bytes = await fetchModuleZip(target, { maxBytes: 50 * 1024 * 1024 });
             await applyImport(bytesToBase64(bytes), async () => undefined);
           } catch (error) {
             toast(`${t('backup.restoreByUrl')}: ${messageOf(error)}`, 'error', 4500);

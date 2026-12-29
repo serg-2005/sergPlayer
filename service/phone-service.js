@@ -744,6 +744,71 @@ function isZipBytes(buffer) {
     buffer[2] === 0x03 && buffer[3] === 0x04;
 }
 
+/**
+ * Validates ZIP central directory entry count and cumulative uncompressed size
+ * without inflating any payload bytes. Returns '' when valid, 'too-large' when
+ * limits (or Zip64 markers) are exceeded, or 'bad-zip' when malformed.
+ */
+function checkZipCentralDirectory(buffer, maxEntries, maxUnpacked) {
+  if (!isZipBytes(buffer) || buffer.length < 22) return 'bad-zip';
+  var minPos = Math.max(0, buffer.length - 65557);
+  var eocd = -1;
+  var cdEntries = 0;
+  var cdSize = 0;
+  var cdOffset = 0;
+  for (var i = buffer.length - 22; i >= minPos; i--) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      var eocdCommentLen = buffer.readUInt16LE(i + 20);
+      if (i + 22 + eocdCommentLen !== buffer.length) continue;
+      var diskNum = buffer.readUInt16LE(i + 4);
+      var cdDisk = buffer.readUInt16LE(i + 6);
+      var diskEntries = buffer.readUInt16LE(i + 8);
+      var candEntries = buffer.readUInt16LE(i + 10);
+      var candSize = buffer.readUInt32LE(i + 12);
+      var candOffset = buffer.readUInt32LE(i + 16);
+      if (candEntries === 0xffff || candOffset === 0xffffffff || candSize === 0xffffffff) return 'too-large';
+      // Strict CD/EOCD contiguity intentionally rejects trailing archive extra data / digital signatures.
+      if (candOffset + candSize !== i) continue;
+      if (diskNum !== 0 || cdDisk !== 0 || diskEntries !== candEntries) return 'bad-zip';
+      eocd = i;
+      cdEntries = candEntries;
+      cdSize = candSize;
+      cdOffset = candOffset;
+      break;
+    }
+  }
+  if (eocd < 0) return 'bad-zip';
+  if (cdEntries > maxEntries) return 'too-large';
+  if (cdOffset + cdSize > buffer.length) return 'bad-zip';
+  var pos = cdOffset;
+  var end = cdOffset + cdSize;
+  var total = 0;
+  for (var n = 0; n < cdEntries; n++) {
+    if (pos + 46 > end || buffer.readUInt32LE(pos) !== 0x02014b50) return 'bad-zip';
+    var uncompSize = buffer.readUInt32LE(pos + 24);
+    var nameLen = buffer.readUInt16LE(pos + 28);
+    var extraLen = buffer.readUInt16LE(pos + 30);
+    var commentLen = buffer.readUInt16LE(pos + 32);
+    var entryEnd = pos + 46 + nameLen + extraLen + commentLen;
+    if (entryEnd > end) return 'bad-zip';
+    var entryName = buffer.toString('utf8', pos + 46, pos + 46 + nameLen);
+    if (
+      entryName.indexOf('\0') !== -1 ||
+      /^[\\/]/.test(entryName) ||
+      /^[a-zA-Z]:/.test(entryName) ||
+      /(?:^|[\\/])\.\.(?:$|[\\/])/.test(entryName)
+    ) {
+      return 'bad-zip';
+    }
+    if (uncompSize === 0xffffffff) return 'too-large';
+    total += uncompSize;
+    if (total > maxUnpacked) return 'too-large';
+    pos = entryEnd;
+  }
+  if (pos !== end) return 'bad-zip';
+  return '';
+}
+
 /** Strictly decodes a base64 string; rejects garbage and empty payloads. */
 function decodeBase64(value) {
   if (typeof value !== 'string') return null;
@@ -984,6 +1049,32 @@ function isCertificateError(error) {
   return /certificate|self signed|unable to verify/i.test(String(error.message || ''));
 }
 
+function hasSensitiveRequestData(target, extraHeaders, method, body) {
+  if (extraHeaders && typeof extraHeaders === 'object') {
+    var keys = Object.keys(extraHeaders);
+    for (var i = 0; i < keys.length; i++) {
+      if (/^(?:cookie|authorization|x-api-key|dle-api-token|x-auth-token)$/i.test(keys[i])) {
+        return true;
+      }
+    }
+  }
+  if (/\/\/[^/\s:@]+:[^/\s@]+@/.test(String(target || ''))) {
+    return true;
+  }
+  var parsedTarget = url.parse(String(target || ''), true);
+  var query = parsedTarget.query || {};
+  var qKeys = Object.keys(query);
+  for (var q = 0; q < qKeys.length; q++) {
+    if (/(?:pass|pwd|token|secret|login|auth|api[-_]?key)/i.test(qKeys[q])) {
+      return true;
+    }
+  }
+  if (body && /(?:pass|pwd|token|secret|login|auth|api[-_]?key)[^=&"'\s]*\s*["']?\s*[:=]/i.test(String(body))) {
+    return true;
+  }
+  return false;
+}
+
 function fetchProxiedText(target, callback, redirects, insecure, extraHeaders, method, body) {
   var parsed = url.parse(target);
   var transport = parsed.protocol === 'https:' ? https : http;
@@ -996,9 +1087,9 @@ function fetchProxiedText(target, callback, redirects, insecure, extraHeaders, m
   }
 
   function handleError(error) {
-    if (!insecure && parsed.protocol === 'https:' && isCertificateError(error)) {
+    if (!insecure && parsed.protocol === 'https:' && isCertificateError(error) && !hasSensitiveRequestData(target, extraHeaders, method, body)) {
       // Some TV firmware ships an old CA store. Retry once without certificate
-      // verification; safe because the proxy only reaches whitelisted hosts.
+      // verification only for non-sensitive requests to whitelisted hosts.
       done = true;
       fetchProxiedText(target, callback, redirects, true, extraHeaders, method, body);
       return;
@@ -1047,7 +1138,7 @@ function fetchProxiedText(target, callback, redirects, insecure, extraHeaders, m
           redirectTarget,
           callback,
           redirects + 1,
-          insecure,
+          false,
           sameHost ? extraHeaders : undefined,
           nextMethod,
           nextBody
@@ -1296,7 +1387,7 @@ function reachableLookup(port, timeoutMs) {
 }
 
 /** Like proxyFetch, but answers JSON with status, set-cookie headers and base64 body. */
-function proxyFetchRaw(target, response, extraHeaders, method, body, hop, lang) {
+function proxyFetchRaw(target, response, extraHeaders, method, body, hop, lang, insecure) {
   hop = hop || 0;
   var done = false;
   function finish(code, payload) {
@@ -1329,7 +1420,8 @@ function proxyFetchRaw(target, response, extraHeaders, method, body, hop, lang) 
     options.headers['Content-Length'] = Buffer.byteLength(postText);
   }
   if (parsed.protocol === 'https:') {
-    options.rejectUnauthorized = false;
+    options.rejectUnauthorized = !insecure;
+    if (!insecure && TLS_CA) options.ca = TLS_CA;
   }
   var request = transport.request(options, function (upstream) {
     var status = upstream.statusCode || 0;
@@ -1345,7 +1437,7 @@ function proxyFetchRaw(target, response, extraHeaders, method, body, hop, lang) 
       var nextMethod = (status === 307 || status === 308) ? method : 'GET';
       var nextBody = (status === 307 || status === 308) ? body : '';
       done = true;
-      proxyFetchRaw(nextTarget, response, sameHost ? extraHeaders : undefined, nextMethod, nextBody, hop + 1, lang);
+      proxyFetchRaw(nextTarget, response, sameHost ? extraHeaders : undefined, nextMethod, nextBody, hop + 1, lang, false);
       return;
     }
     var chunks = [];
@@ -1381,6 +1473,11 @@ function proxyFetchRaw(target, response, extraHeaders, method, body, hop, lang) 
     });
   });
   request.on('error', function (error) {
+    if (!insecure && parsed.protocol === 'https:' && isCertificateError(error) && !hasSensitiveRequestData(target, extraHeaders, method, body)) {
+      done = true;
+      proxyFetchRaw(target, response, extraHeaders, method, body, hop, lang, true);
+      return;
+    }
     fetchNote('raw error ' + ((error && error.code) || '') + ' ' + ((error && error.message) || ''));
     finish(502, { ok: false, error: String((error && error.message) || error) });
   });
@@ -1841,6 +1938,15 @@ function handle(request, response) {
         sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Это не ZIP-архив', 'Not a ZIP archive') });
         return;
       }
+      var modZipErr = checkZipCentralDirectory(buffer, 500, 25 * 1024 * 1024);
+      if (modZipErr === 'too-large') {
+        sendJson(response, 413, { ok: false, error: svcMsg(lang, 'Распакованный архив слишком большой', 'Unpacked archive is too large') });
+        return;
+      }
+      if (modZipErr) {
+        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Повреждённый ZIP-архив', 'Corrupt ZIP archive') });
+        return;
+      }
       var id = randomId();
       pendingModules.push({
         id: id,
@@ -2048,7 +2154,14 @@ function handle(request, response) {
       return;
     }
     var activeBackup = getLiveBackup();
-    if (!activeBackup || decodeURIComponent(backupMatch[1]) !== activeBackup.id) {
+    var reqBackupId = '';
+    try {
+      reqBackupId = decodeURIComponent(backupMatch[1]);
+    } catch (ignore) {
+      sendJson(response, 404, { ok: false, error: svcMsg(lang, 'Архив не найден', 'Archive not found') });
+      return;
+    }
+    if (!activeBackup || reqBackupId !== activeBackup.id) {
       sendJson(response, 404, { ok: false, error: svcMsg(lang, 'Архив не найден', 'Archive not found') });
       return;
     }
@@ -2086,6 +2199,15 @@ function handle(request, response) {
       }
       if (!isZipBytes(buffer)) {
         sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Это не ZIP-архив', 'Not a ZIP archive') });
+        return;
+      }
+      var impZipErr = checkZipCentralDirectory(buffer, 2000, 50 * 1024 * 1024);
+      if (impZipErr === 'too-large') {
+        sendJson(response, 413, { ok: false, error: svcMsg(lang, 'Распакованный архив слишком большой', 'Unpacked archive is too large') });
+        return;
+      }
+      if (impZipErr) {
+        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Повреждённый ZIP-архив', 'Corrupt ZIP archive') });
         return;
       }
       var id = randomId();
@@ -2905,6 +3027,10 @@ module.exports = {
   stopNodeEngine: stopNodeEngine,
   getActiveNodeEngine: function () {
     return activeNodeEngine ? activeNodeEngine.moduleId : null;
+  },
+  _test: {
+    checkZipCentralDirectory: checkZipCentralDirectory,
+    hasSensitiveRequestData: hasSensitiveRequestData
   }
 };
 

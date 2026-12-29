@@ -65,3 +65,13 @@ sergPlayer assets.
 The default EPG addresses (`http://epg.one/epg2.xml` and `http://epg.one/edem.xml.gz`) are public
 XMLTV guides operated by epg.one. They are fetched at runtime and not bundled with the
 application. The list can be changed or cleared in Settings → EPG addresses.
+
+## Skip-segment databases
+
+Intro, recap, preview, and credits timestamps are fetched on demand from open community APIs
+and are not bundled with the application:
+
+- **SkipDB** (`https://skipdb.tv`) — licensed under the **Open Database License (ODbL 1.0)**.
+- **TheIntroDB** (`https://theintrodb.org`) — open intro/credits timestamp API.
+- **IntroDB** (`https://introdb.app`) — open TV intro/outro timestamp API.
+- **AniSkip** (`https://aniskip.com`) — open anime opening/ending/recap timestamp API (resolved via **ARM** `https://arm.haglund.dev` and **Jikan** `https://jikan.moe`).

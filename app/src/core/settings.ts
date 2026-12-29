@@ -29,6 +29,16 @@ export interface Settings {
   timeoutSec: number;
   quality: 'auto' | '1080' | '720' | '480';
   autoplay: boolean;
+  /** Automatically skip intros/recaps using detected timestamps with a cancel countdown. */
+  skipIntroEnabled: boolean;
+  /** Automatically skip previews and "previously on" recaps (chained with intro when back-to-back). */
+  skipPreviewEnabled: boolean;
+  /** Seconds to fill the Cancel button before auto-skip / auto-next episode (3, 5, 6, 8, 10, 15). */
+  skipCountdownSec: number;
+  /** Ignore intros/recaps shorter than this duration in seconds (5, 8, 10, 15, 20, 30). */
+  skipMinIntroSec: number;
+  /** Triple the opening skip countdown on Episode 1 of Season 2+. */
+  skipSeasonPremiere3x: boolean;
   uiScale: 100 | 115 | 130;
   /** Show the A−/A+ buttons in the catalog description panel. */
   descriptionFontControls: boolean;
@@ -60,9 +70,6 @@ export interface Settings {
   epgUrl: string;
   refreshHours: number;
   includeVod: boolean;
-  debugLog: boolean;
-  /** Writes memory/load samples to the TV service directory (Settings toggle). */
-  diagLog: boolean;
   /** Sends anonymous technical logs on fatal playback errors (opt-in). */
   autoReportErrors: boolean;
   /** Automatically check for app updates on startup and open the update dialog. */
@@ -103,6 +110,11 @@ export const DEFAULT_SETTINGS: Settings = {
   timeoutSec: 25,
   quality: 'auto',
   autoplay: true,
+  skipIntroEnabled: true,
+  skipPreviewEnabled: true,
+  skipCountdownSec: 6,
+  skipMinIntroSec: 10,
+  skipSeasonPremiere3x: true,
   uiScale: 100,
   descriptionFontControls: true,
   nativeKeyboard: true,
@@ -116,14 +128,12 @@ export const DEFAULT_SETTINGS: Settings = {
   skin: 'default',
   customSkins: [],
   screensaverSec: 300,
-  animations: true,
+  animations: false,
   hideCursor: true,
   accent: 'blue',
   epgUrl: DEFAULT_EPG_URL,
   refreshHours: 12,
   includeVod: true,
-  debugLog: false,
-  diagLog: false,
   autoReportErrors: false,
   checkUpdatesOnStart: true,
   udpxyUrl: '',
@@ -149,13 +159,18 @@ function sanitise(input: Partial<Settings> | null | undefined): Settings {
   if (![100, 115, 130].includes(value.uiScale)) value.uiScale = DEFAULT_SETTINGS.uiScale;
   value.descriptionFontControls = value.descriptionFontControls !== false;
   value.nativeKeyboard = value.nativeKeyboard !== false;
-  // Boolean fields default true unless explicitly disabled; debugLog defaults false.
+  // Boolean fields default true unless explicitly disabled; autoReportErrors and animations default false.
   value.autoplay = value.autoplay !== false;
-  value.animations = value.animations !== false;
+  value.skipIntroEnabled = value.skipIntroEnabled !== false;
+  value.skipPreviewEnabled = value.skipPreviewEnabled !== false;
+  const sc = Number(value.skipCountdownSec);
+  value.skipCountdownSec = [3, 5, 6, 8, 10, 15].includes(sc) ? sc : DEFAULT_SETTINGS.skipCountdownSec;
+  const sm = Number(value.skipMinIntroSec);
+  value.skipMinIntroSec = [5, 8, 10, 15, 20, 30].includes(sm) ? sm : DEFAULT_SETTINGS.skipMinIntroSec;
+  value.skipSeasonPremiere3x = value.skipSeasonPremiere3x !== false;
+  value.animations = value.animations === true;
   value.hideCursor = value.hideCursor !== false;
   value.includeVod = value.includeVod !== false;
-  value.debugLog = value.debugLog === true;
-  value.diagLog = value.diagLog === true;
   value.autoReportErrors = value.autoReportErrors === true;
   value.checkUpdatesOnStart = value.checkUpdatesOnStart !== false;
   value.subtitleFontScale = Math.min(200, Math.max(60, Math.round((Number(value.subtitleFontScale) || 100) / 10) * 10));
@@ -213,6 +228,8 @@ function sanitise(input: Partial<Settings> | null | undefined): Settings {
   delete raw.deviceId;
   delete raw.userAgent;
   delete raw.proxyTemplate;
+  delete raw.debugLog;
+  delete raw.diagLog;
   return value;
 }
 

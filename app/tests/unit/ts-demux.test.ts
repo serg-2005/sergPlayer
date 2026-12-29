@@ -118,8 +118,64 @@ describe('TsDemuxer', () => {
     demuxer.appendBuffer(buf, false);
     const offset = demuxer.seek(5);
     expect(offset).not.toBeNull();
+    expect((offset ?? 0) % 188).toBe(0);
+    const offset2 = demuxer.seek(10);
+    expect(offset2).not.toBeNull();
+    expect((offset2 ?? 0) % 188).toBe(0);
+    expect((offset2 ?? 0)).toBeGreaterThanOrEqual(offset ?? 0);
     expect(sub.byteOffset).toBe(4);
     expect(segments.every((s) => s.byteLength > 0)).toBe(true);
+    demuxer.stop();
+  });
+
+  it('rebases post-seek tfdt baseMediaDecodeTime to targetTicks and updates duration after early seek', () => {
+    const parseTfdt = (seg: ArrayBuffer): number[] => {
+      const view = new DataView(seg);
+      const out: number[] = [];
+      for (let i = 0; i + 16 <= view.byteLength; i++) {
+        if (
+          view.getUint8(i) === 0x74 &&
+          view.getUint8(i + 1) === 0x66 &&
+          view.getUint8(i + 2) === 0x64 &&
+          view.getUint8(i + 3) === 0x74
+        ) {
+          const version = view.getUint8(i + 4);
+          if (version === 1 && i + 16 <= view.byteLength) {
+            out.push(view.getUint32(i + 8) * 0x100000000 + view.getUint32(i + 12));
+          } else if (version === 0 && i + 12 <= view.byteLength) {
+            out.push(view.getUint32(i + 8));
+          }
+        }
+      }
+      return out;
+    };
+
+    const demuxer = new TsDemuxer();
+    const postSeekTfdt: number[] = [];
+    let afterSeek = false;
+    demuxer.onSegment = (s) => {
+      if (afterSeek) postSeekTfdt.push(...parseTfdt(s));
+    };
+    demuxer.setFileSize(bytes.length * 4);
+    // Feed a small initial slice (<0.5s or minimal) containing PAT/PMT so PSI is cached.
+    const initSlice = bytes.slice(0, 64 * 1024);
+    const initBuf = initSlice.buffer as ArrayBuffer & { fileStart: number };
+    initBuf.fileStart = 0;
+    demuxer.appendBuffer(initBuf, false);
+
+    // Seek to 10s => 900,000 ticks at 90kHz.
+    afterSeek = true;
+    const seekOffset = demuxer.seek(10);
+    expect(seekOffset).not.toBeNull();
+    const bodyBuf = bytes.slice().buffer as ArrayBuffer & { fileStart: number };
+    bodyBuf.fileStart = 0;
+    demuxer.appendBuffer(bodyBuf, true);
+    demuxer.flush();
+
+    expect(postSeekTfdt.length).toBeGreaterThan(0);
+    // Video track uses 90 kHz timescale (10s = 900,000); audio track uses 22.05 kHz (10s = 220,500).
+    expect(postSeekTfdt).toContain(900_000);
+    expect(postSeekTfdt).toContain(220_500);
     demuxer.stop();
   });
 });

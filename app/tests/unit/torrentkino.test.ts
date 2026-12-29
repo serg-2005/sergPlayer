@@ -292,14 +292,21 @@ describe('torrentkino catalog', () => {
     expect(page.nextPageUrl).toBe('torrentkino://films?sort=premiere&page=2');
   });
 
-  it('reports the «Экранка» quality through loadItemInfo', async () => {
+  it('reports the exact low-quality tag (TS) through loadItemInfo', async () => {
     installFetch((url) =>
       url === 'https://torrentkino.org/films/matritsa-1999' ? htmlResponse(FILM_HTML_SINGLE) : null,
     );
     const info = await parserForUrl('torrentkino://film/matritsa-1999')!.loadItemInfo!(
       'torrentkino://film/matritsa-1999',
     );
-    expect(info?.quality).toBe('Экранка');
+    expect(info?.quality).toBe('TS');
+  });
+
+  it('parses catalog cards with /series/ hrefs', async () => {
+    const seriesHtml = `<a data-film-preview href="/series/test-show-2026"><h3>Тест-сериал (2026)</h3></a>`;
+    installFetch((url) => (url.startsWith('https://torrentkino.org/series') ? htmlResponse(seriesHtml) : null));
+    const page = await loadPage('torrentkino://series');
+    expect(page.items.map((i) => i.url)).toContain('torrentkino://film/test-show-2026');
   });
 
   it('reports no quality when a normal release sits next to the screener', async () => {

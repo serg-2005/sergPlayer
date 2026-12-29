@@ -6,6 +6,7 @@ import type { MediaItem } from '../../data/models';
 import { t } from '../../core/i18n';
 import { sanitizeNameHtml } from '../../core/html';
 import { tryImageEdgeFallback } from '../../core/edge-gateway';
+import { isBadQualityMark } from '../../core/text-patterns';
 import { resolveCachedPoster } from '../../data/poster-cache';
 
 export type IconComponent = LucideIcon;
@@ -206,7 +207,7 @@ export const Tile = memo(function Tile({
         ) : null}
         {badge ? <span class="tile-badge">{badge}</span> : null}
         {mark ? (
-          <span class={`tile-mark ${/^(?:cam|ts|tc|scr|экранка)$/i.test(mark.trim()) ? 'is-bad' : ''}`}>
+          <span class={`tile-mark ${isBadQualityMark(mark) ? 'is-bad' : ''}`}>
             {mark}
           </span>
         ) : null}

@@ -20,7 +20,8 @@ import { sanitizeSkin, type SkinDefinition } from '../core/skins';
 import { lang, localizeText, t } from '../core/i18n';
 import { toast } from '../store/ui';
 import { activeFavoriteEntries, favorites, sanitizeFavoriteEntry, setFavoriteEntries } from '../store/favorites';
-import { history } from '../store/history';
+import { deletePlaylistCache } from './cache';
+import { history, sanitizeSeriesProgressList, seriesProgress } from '../store/history';
 import { addSource, sources, updateSource } from '../store/sources';
 import { forgetAllRuntimes } from '../store/data';
 import { clearPortalCache } from './portal-service';
@@ -91,12 +92,30 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
   {
     id: 'general',
     labelKey: 'backup.settingsGroup.general',
-    keys: ['language', 'startScreen', 'defaultSourceId', 'autoplay'],
+    keys: ['language', 'startScreen', 'defaultSourceId', 'autoplay', 'checkUpdatesOnStart'],
   },
   {
     id: 'playback',
     labelKey: 'backup.settingsGroup.playback',
-    keys: ['playerEngine', 'bufferSec', 'timeoutSec', 'quality', 'includeVod'],
+    keys: [
+      'playerEngine',
+      'bufferSec',
+      'timeoutSec',
+      'quality',
+      'includeVod',
+      'skipIntroEnabled',
+      'skipPreviewEnabled',
+      'skipCountdownSec',
+      'skipMinIntroSec',
+      'skipSeasonPremiere3x',
+      'udpxyUrl',
+      'subtitleFontScale',
+      'subtitleBottomPct',
+      'subtitleDelaySec',
+      'subtitleBgOpacity',
+      'subtitleColor',
+      'subtitleLineHeight',
+    ],
   },
   {
     id: 'interface',
@@ -122,7 +141,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
   {
     id: 'data',
     labelKey: 'backup.settingsGroup.data',
-    keys: ['epgUrl', 'refreshHours', 'timezoneOffset', 'debugLog', 'diagLog'],
+    keys: ['epgUrl', 'refreshHours', 'timezoneOffset', 'autoReportErrors'],
   },
 ];
 
@@ -179,10 +198,27 @@ function moduleName(record: ModuleRecord): string {
 /** Unzips archive bytes; anything unreadable is «not a sergPlayer archive». */
 function unzip(bytes: Uint8Array): Record<string, Uint8Array> {
   let files: Record<string, Uint8Array>;
+  let entryCount = 0;
+  let declaredTotal = 0;
+  let limitError = '';
   try {
-    files = unzipSync(bytes);
+    files = unzipSync(bytes, {
+      filter(file) {
+        entryCount += 1;
+        if (entryCount > BACKUP_MAX_ENTRIES) {
+          limitError = t('data.backupTooManyFiles');
+          throw new Error(limitError);
+        }
+        declaredTotal += file.originalSize || 0;
+        if (declaredTotal > BACKUP_MAX_UNPACKED) {
+          limitError = t('data.backupTooLarge');
+          throw new Error(limitError);
+        }
+        return true;
+      },
+    });
   } catch {
-    throw new Error(NOT_A_BACKUP);
+    throw new Error(limitError || NOT_A_BACKUP);
   }
   const names = Object.keys(files);
   if (names.length > BACKUP_MAX_ENTRIES) {
@@ -333,7 +369,12 @@ export async function buildBackup(selection: BackupSelection): Promise<Uint8Arra
       files['favorite-items.json'] = encode(activeFavoriteEntries.value);
     }
   }
-  if (selection.history) files['history.json'] = encode(history.value);
+  if (selection.history) {
+    files['history.json'] = encode(history.value);
+    if (seriesProgress.value.length) {
+      files['series-progress.json'] = encode(seriesProgress.value);
+    }
+  }
 
   return zipSync(files, { level: 6 });
 }
@@ -395,44 +436,8 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
     history: false,
   };
 
-  // 1. Settings: only known groups and their declared keys are applied.
-  const groups = readSettingsGroups(files);
-  const patch: Partial<Settings> = {};
-  for (const group of SETTINGS_GROUPS) {
-    const raw = groups[group.id];
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-    for (const key of group.keys) {
-      if (raw[key] !== undefined) (patch as Record<string, unknown>)[key] = raw[key];
-    }
-  }
-  if (Object.keys(patch).length) {
-    updateSettings(patch);
-    result.settings = true;
-  }
-
-  // 2. Sources: update by id, add when unknown.
-  for (const raw of readJsonArray(files['sources.json'])) {
-    const source = normaliseSource(raw);
-    if (!source) continue;
-    const existing = sources.value.find((item) => item.id === source.id);
-    if (existing) {
-      const next: Partial<SourceConfig> = { ...source };
-      delete next.id;
-      delete next.createdAt;
-      delete next.updatedAt;
-      updateSource(existing.id, next);
-    } else {
-      addSource(source);
-    }
-    result.sources += 1;
-  }
-
-  // Restored URLs, credentials and provider identity make every cached
-  // playlist/runtime and every memoised catalog page stale.
-  clearPortalCache();
-  forgetAllRuntimes();
-
-  // 3. Skins: merge with the current custom skins, dedupe by id.
+  // 1. Skins BEFORE settings: otherwise updateSettings(patch) resets a restored
+  //    custom skin to 'default' because customSkins does not contain it yet.
   const restoredSkins: SkinDefinition[] = [];
   for (const raw of readJsonArray(files['custom-skins.json'])) {
     const skin = sanitizeSkin(raw);
@@ -447,6 +452,48 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
     }
     updateSettings({ customSkins: merged });
     result.skins = restoredSkins.length;
+  }
+
+  // 2. Settings: only known groups and their declared keys are applied.
+  const groups = readSettingsGroups(files);
+  const patch: Partial<Settings> = {};
+  for (const group of SETTINGS_GROUPS) {
+    const raw = groups[group.id];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    for (const key of group.keys) {
+      if (raw[key] !== undefined) (patch as Record<string, unknown>)[key] = raw[key];
+    }
+  }
+  if (Object.keys(patch).length) {
+    updateSettings(patch);
+    result.settings = true;
+  }
+
+  // 3. Sources: update by id, add when unknown, and drop stale IndexedDB cache.
+  const restoredSourceIds: string[] = [];
+  for (const raw of readJsonArray(files['sources.json'])) {
+    const source = normaliseSource(raw);
+    if (!source) continue;
+    const existing = sources.value.find((item) => item.id === source.id);
+    if (existing) {
+      const next: Partial<SourceConfig> = { ...source };
+      delete next.id;
+      delete next.createdAt;
+      delete next.updatedAt;
+      updateSource(existing.id, next);
+    } else {
+      addSource(source);
+    }
+    restoredSourceIds.push(source.id);
+    result.sources += 1;
+  }
+  // Invalidate in-flight playlist/runtime loads BEFORE awaiting IndexedDB
+  // cache deletes so no stale fetch can write old data back into cache.
+  clearPortalCache();
+  forgetAllRuntimes();
+
+  if (restoredSourceIds.length) {
+    await Promise.all(restoredSourceIds.map((id) => deletePlaylistCache(id).catch(() => undefined)));
   }
 
   // 4. Favorites / history replace the current signals and persist.
@@ -483,6 +530,22 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
       /* quota — the in-memory signal is still updated */
     }
     result.history = true;
+  }
+  if (files['series-progress.json']) {
+    const spList = sanitizeSeriesProgressList(readJsonArray(files['series-progress.json']));
+    seriesProgress.value = spList;
+    try {
+      localStorage.setItem('asp4.seriesProgress.v1', JSON.stringify(spList));
+    } catch {
+      /* quota — the in-memory signal is still updated */
+    }
+  } else if (files['history.json']) {
+    seriesProgress.value = [];
+    try {
+      localStorage.setItem('asp4.seriesProgress.v1', '[]');
+    } catch {
+      /* quota — the in-memory signal is still updated */
+    }
   }
 
   // 5. Modules: built-ins are skipped, the rest installed via installModuleRecord.

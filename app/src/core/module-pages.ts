@@ -82,6 +82,7 @@ export function openModuleItems(
     rememberCardOrigin(url, {
       cardId: safeIntent?.list?.cardId,
       kpId: safeIntent?.list?.kpId,
+      imdbId: safeIntent?.list?.imdbId,
       seriesTitle: resolvedTitle,
       poster,
       totalEpisodes: Math.max(items.length, safeIntent?.list?.totalEpisodes || 0) || undefined,

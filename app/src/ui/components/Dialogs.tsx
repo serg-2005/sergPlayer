@@ -2,14 +2,13 @@ import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Check, ChevronRight, Send, Smartphone } from 'lucide-preact';
 import type { SourceConfig, SourceType } from '../../data/models';
-import { activeScopeId, focusFirst, recoverFocusInScope, setActiveScope, type ScopeId } from '../../core/focus';
+import { activeScopeId, focusFirst, focusedElement, recoverFocusInScope, setActiveScope, type ScopeId } from '../../core/focus';
 import { t, lang, localizeText } from '../../core/i18n';
 import { pushKeyHandler } from '../../core/input';
 import {
   openDialog,
   closeDialog,
   dialogStack,
-  peekPendingRestore,
   type DialogRequest,
   type SelectOption,
 } from '../../store/ui';
@@ -983,24 +982,42 @@ export function DialogLayer(): JSX.Element | null {
 
   useEffect(() => {
     const length = stack.length;
+    let raf = 0;
+    let fallbackTimer = 0;
     if (length) {
       if (previousLength.current === 0) previousScope.current = activeScopeId();
       setActiveScope('overlay', { focus: false });
       if (length > previousLength.current) {
-        requestAnimationFrame(() => {
-          if (!focusFirst('overlay')) setTimeout(() => focusFirst('overlay'), 220);
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          if (!dialogStack.value.length) return;
+          if (!focusFirst('overlay')) {
+            fallbackTimer = window.setTimeout(() => {
+              fallbackTimer = 0;
+              if (!dialogStack.value.length) return;
+              focusFirst('overlay');
+            }, 220);
+          }
         });
       } else if (length < previousLength.current) {
-        requestAnimationFrame(() => recoverFocusInScope('overlay'));
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          if (dialogStack.value.length) recoverFocusInScope('overlay');
+        });
       }
     } else if (playerOpen.value) {
-      const pending = peekPendingRestore();
-      const fromPlayer = Boolean(pending && document.contains(pending) && pending.closest('.player-layer'));
-      setActiveScope('overlay', { focus: fromPlayer });
+      const cur = focusedElement();
+      if (!cur || !cur.closest('.player-layer')) {
+        setActiveScope('overlay', { focus: false });
+      }
     } else {
       setActiveScope(previousScope.current);
     }
     previousLength.current = length;
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+    };
   }, [stack.length]);
 
   useEffect(() => {

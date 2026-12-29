@@ -10,11 +10,19 @@ import { createFile } from 'mp4box';
 import { describeCodecs, type CodecLabels } from './codecs';
 import { detectContainer } from './demuxer';
 import { isTorrentStreamUrl } from './mse-torrent';
-import { parseMkvContainerInfo, parseMkvTracksElement, type MkvContainerInfo } from './mkv-subtitles';
+import {
+  parseMkvChaptersElement,
+  parseMkvContainerInfo,
+  parseMkvTracksElement,
+  peekMkvChaptersByteLength,
+  type MkvContainerInfo,
+} from './mkv-subtitles';
 
 const PROBE_BYTES = 256 * 1024;
 const PROBE_TIMEOUT_MS = 15000;
 const TRACKS_FETCH_BYTES = 512 * 1024;
+const CHAPTERS_FETCH_BYTES = 64 * 1024;
+const CHAPTERS_MAX_BYTES = 512 * 1024;
 
 export interface ContainerProbeResult {
   videoCodec?: string;
@@ -454,8 +462,46 @@ async function fetchRange(
     cache: 'no-store',
   });
   if (!response.ok && response.status !== 206) return null;
+  const total = totalSizeFromHeaders(response);
+  if (response.status === 200) {
+    if (from > 0) {
+      response.body?.cancel?.().catch(() => undefined);
+      return null;
+    }
+    const wanted = Math.max(0, to - from + 1);
+    const declaredLen = Number(response.headers.get('content-length')) || 0;
+    if (declaredLen > 0 && declaredLen <= wanted + 65536) {
+      const ab = await response.arrayBuffer();
+      return { bytes: new Uint8Array(ab), total };
+    }
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let got = 0;
+      try {
+        while (got < wanted) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          chunks.push(value);
+          got += value.byteLength;
+        }
+      } finally {
+        reader.cancel().catch(() => undefined);
+      }
+      const out = new Uint8Array(Math.min(got, wanted));
+      let offset = 0;
+      for (const chunk of chunks) {
+        const take = Math.min(chunk.byteLength, out.byteLength - offset);
+        if (take <= 0) break;
+        out.set(chunk.subarray(0, take), offset);
+        offset += take;
+      }
+      return { bytes: out, total };
+    }
+    return null;
+  }
   const ab = await response.arrayBuffer();
-  return { bytes: new Uint8Array(ab), total: totalSizeFromHeaders(response) };
+  return { bytes: new Uint8Array(ab), total };
 }
 
 /**
@@ -529,6 +575,42 @@ export async function probeTorrentStream(
             mkv.audioTracks = parsedTracks.audioTracks;
           }
           delete mkv.tracksIncomplete;
+        }
+      }
+      const needsChaptersFetch = Boolean(
+        mkv &&
+        mkv.chaptersPos &&
+        mkv.chaptersPos > 0 &&
+        (!mkv.chapters || mkv.chapters.length === 0) &&
+        (mkv.fileSize === 0 || mkv.chaptersPos < mkv.fileSize),
+      );
+      if (mkv && needsChaptersFetch && mkv.chaptersPos) {
+        try {
+          const chapEnd = mkv.fileSize > 0
+            ? Math.min(mkv.fileSize - 1, mkv.chaptersPos + CHAPTERS_FETCH_BYTES - 1)
+            : mkv.chaptersPos + CHAPTERS_FETCH_BYTES - 1;
+          let chaptersChunk = await fetchRange(url, mkv.chaptersPos, chapEnd, controller.signal, options.headers);
+          if (chaptersChunk && chaptersChunk.bytes.length > 0) {
+            const declaredLen = peekMkvChaptersByteLength(chaptersChunk.bytes);
+            if (declaredLen > chaptersChunk.bytes.length) {
+              const fullLen = Math.min(CHAPTERS_MAX_BYTES, declaredLen);
+              const fullEnd = mkv.fileSize > 0
+                ? Math.min(mkv.fileSize - 1, mkv.chaptersPos + fullLen - 1)
+                : mkv.chaptersPos + fullLen - 1;
+              if (fullEnd > chapEnd) {
+                const expanded = await fetchRange(url, mkv.chaptersPos, fullEnd, controller.signal, options.headers);
+                if (expanded && expanded.bytes.length > chaptersChunk.bytes.length) {
+                  chaptersChunk = expanded;
+                }
+              }
+            }
+            const parsedChapters = parseMkvChaptersElement(chaptersChunk.bytes);
+            if (parsedChapters.length) {
+              mkv.chapters = parsedChapters;
+            }
+          }
+        } catch {
+          /* chapters are optional — keep codecs and tracks */
         }
       }
     }
