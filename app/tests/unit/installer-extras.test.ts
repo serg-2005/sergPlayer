@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { zipSync } from 'fflate';
 import { createHostDeps } from '../../src/modules/deps';
 import { installModuleZip, setModuleEnabled, uninstallModule } from '../../src/modules/installer';
-import { settingsSections } from '../../src/modules/registry';
+import { settingsSections, moduleRecord } from '../../src/modules/registry';
 
 function zipOf(manifest: Record<string, unknown>, code?: string): Uint8Array {
   const files: Record<string, Uint8Array> = {
@@ -98,6 +98,24 @@ describe('manifest.settings auto-registration', () => {
     await setModuleEnabled(id, true, createHostDeps());
     expect(settingsSections.value.some((entry) => entry.moduleId === id)).toBe(true);
     await uninstallModule(id);
+  });
+
+  it('keeps a previously disabled module disabled on upgrade with preserveDisabled', async () => {
+    const upId = 'sp.test.preservedisabled';
+    await uninstallModule(upId);
+    const v1 = {
+      schema: 1, kind: 'plugin', id: upId, name: 'KeepOff',
+      version: '1.0.0', minApi: 1, entry: 'main.js',
+    };
+    const v2 = { ...v1, version: '1.1.0' };
+    expect((await installModuleZip(zipOf(v1, NOOP_CODE), createHostDeps())).ok).toBe(true);
+    expect((await setModuleEnabled(upId, false, createHostDeps())).ok).toBe(true);
+
+    const upgraded = await installModuleZip(zipOf(v2, NOOP_CODE), createHostDeps(), { preserveDisabled: true });
+    expect(upgraded.ok).toBe(true);
+    expect(moduleRecord(upId)?.manifest.version).toBe('1.1.0');
+    expect(moduleRecord(upId)?.enabled).toBe(false);
+    await uninstallModule(upId);
   });
 
   it('does not duplicate a section the code registered with the same id', async () => {

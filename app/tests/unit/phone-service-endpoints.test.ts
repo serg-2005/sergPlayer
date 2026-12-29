@@ -20,6 +20,10 @@ const service = require('../../../service/phone-service.js') as {
       method?: string,
       body?: string,
     ) => boolean;
+    wakeCompanionApp: (
+      opts: { appId?: string; returnAppId?: string; port?: number; path?: string; timeoutMs?: number },
+      cb: (result: Record<string, unknown>) => void,
+    ) => void;
   };
 };
 
@@ -810,5 +814,39 @@ describe('phone service eMMC & RAM guards', () => {
     expect(fn('https://example.com/api?user[password]=x')).toBe(true);
     expect(fn('https://example.com/api', undefined, 'POST', '{"access_token":"x"}')).toBe(true);
     expect(fn('https://example.com/api?page=1', { Accept: 'application/json' }, 'GET')).toBe(false);
+  });
+
+  it('validates wakeCompanionApp params and reports alreadyRunning for healthy loopback server', async () => {
+    const wake = service._test.wakeCompanionApp;
+    const badId = await new Promise<Record<string, unknown>>((resolve) =>
+      wake({ appId: 'bad id!', port: 7373 }, resolve),
+    );
+    expect(badId.returnValue).toBe(false);
+
+    const badPort = await new Promise<Record<string, unknown>>((resolve) =>
+      wake({ appId: 'io.seedpipe.webos', port: 0 }, resolve),
+    );
+    expect(badPort.returnValue).toBe(false);
+
+    const badPath = await new Promise<Record<string, unknown>>((resolve) =>
+      wake({ appId: 'io.seedpipe.webos', port: 7373, path: 'healthz' }, resolve),
+    );
+    expect(badPath.returnValue).toBe(false);
+
+    const httpMod = await import('node:http');
+    const mock = httpMod.createServer((_req, res) => {
+      res.writeHead(200);
+      res.end('ok');
+    });
+    await new Promise<void>((resolve) => mock.listen(0, '127.0.0.1', resolve));
+    const addr = mock.address() as { port: number };
+    try {
+      const ok = await new Promise<Record<string, unknown>>((resolve) =>
+        wake({ appId: 'io.seedpipe.webos', port: addr.port, path: '/healthz' }, resolve),
+      );
+      expect(ok).toEqual({ returnValue: true, ready: true, alreadyRunning: true });
+    } finally {
+      await new Promise<void>((resolve) => mock.close(() => resolve()));
+    }
   });
 });

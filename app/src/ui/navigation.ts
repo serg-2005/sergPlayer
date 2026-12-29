@@ -56,7 +56,7 @@ export function playItem(
       }
       playerController.setIntent?.(intent);
       try {
-        void handlers[i].open(item.url, { sourceId, sourceName }).then(
+        void handlers[i].open(item.url, { sourceId, sourceName, hasFallback: i + 1 < handlers.length }).then(
           (handled) => {
             if (!handled) tryNext(i + 1);
           },

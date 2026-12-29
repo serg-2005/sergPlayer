@@ -18,6 +18,15 @@ import type {
 import { openDialog, toast } from '../../store/ui';
 import { Chip, EmptyState, ListRow, ScreenHeader, SectionHead, type IconComponent } from '../components/common';
 import { openPhoneImportDialog } from '../components/Dialogs';
+import { settings } from '../../core/settings';
+import {
+  TORRENT_ENGINE_IDS,
+  formatTorrentPriority,
+  installedTorrentEngines,
+  openTorrentPriorityDialog,
+} from '../components/torrent-priority';
+
+const TORRENT_MODULE_SET = new Set<string>(TORRENT_ENGINE_IDS);
 
 const deps = createHostDeps();
 
@@ -105,7 +114,7 @@ export function ModulesScreen({
   section,
 }: {
   moduleId?: string;
-  section?: ModuleKind | 'manage' | 'installed';
+  section?: ModuleKind | 'manage' | 'installed' | 'torrents';
 } = {}): JSX.Element {
   const records = moduleRecords.value;
   const visibleRecords = records.filter((record) => record.id !== 'sp.updater');
@@ -309,16 +318,27 @@ export function ModulesScreen({
     const mine = sections.filter((sec) => sec.moduleId === moduleId);
     const items = menus.filter((item) => item.moduleId === moduleId);
 
+    const isTorrentModule = TORRENT_MODULE_SET.has(moduleId);
+
     return (
       <div class="screen">
         <ScreenHeader
           title={moduleTitle}
           subtitle={record ? `${kindLabel(record.manifest.kind)} · v${record.manifest.version}` : undefined}
-          breadcrumbs={[
-            { label: t('modules.title'), onClick: () => navigate({ name: 'modules' }, { replace: true }) },
-            { label: t('modules.manage'), onClick: () => goBack() },
-            { label: moduleTitle },
-          ]}
+          breadcrumbs={
+            isTorrentModule
+              ? [
+                  { label: t('modules.title'), onClick: () => navigate({ name: 'modules' }, { replace: true }) },
+                  { label: t('modules.manage'), onClick: () => navigate({ name: 'modules', section: 'manage' }, { replace: true }) },
+                  { label: t('modules.torrents'), onClick: () => goBack() },
+                  { label: moduleTitle },
+                ]
+              : [
+                  { label: t('modules.title'), onClick: () => navigate({ name: 'modules' }, { replace: true }) },
+                  { label: t('modules.manage'), onClick: () => goBack() },
+                  { label: moduleTitle },
+                ]
+          }
           actions={
             <button
               class="btn portal-footer-btn"
@@ -392,8 +412,103 @@ export function ModulesScreen({
       sections.some((sec) => sec.moduleId === record.id) ||
       menus.some((item) => item.moduleId === record.id),
   );
+  const priorityOrder = settings.value.torrentEnginePriority;
+  const torrentConfigurableRecords = configurableRecords
+    .filter((record) => TORRENT_MODULE_SET.has(record.id))
+    .slice()
+    .sort((a, b) => {
+      const ia = priorityOrder.indexOf(a.id as (typeof TORRENT_ENGINE_IDS)[number]);
+      const ib = priorityOrder.indexOf(b.id as (typeof TORRENT_ENGINE_IDS)[number]);
+      return (ia >= 0 ? ia : 99) - (ib >= 0 ? ib : 99);
+    });
+  const otherConfigurableRecords = configurableRecords.filter((record) => !TORRENT_MODULE_SET.has(record.id));
+
+  if (section === 'torrents') {
+    const showPriority = installedTorrentEngines(visibleRecords).length >= 2;
+    const renderTorrentEnabled = (record: ModuleRecord): JSX.Element | null => {
+      const sec = sections.find((entry) => entry.moduleId === record.id);
+      const enabledDef = sec?.settings.find((def) => def.key === 'enabled' && def.type === 'toggle');
+      if (!sec || !enabledDef) return null;
+      const isOn = moduleSettingValue(sec.moduleId, enabledDef) === true;
+      return (
+        <span class={`toggle-indicator ${isOn ? 'is-on' : 'is-off'}`}>
+          <span class="status-dot" aria-hidden="true" />
+          {isOn ? t('common.enabled') : t('common.disabled')}
+        </span>
+      );
+    };
+
+    return (
+      <div class="screen">
+        <ScreenHeader
+          title={t('modules.torrents')}
+          subtitle={t('modules.torrentsHint')}
+          breadcrumbs={[
+            { label: t('modules.title'), onClick: () => navigate({ name: 'modules' }, { replace: true }) },
+            { label: t('modules.manage'), onClick: () => goBack() },
+            { label: t('modules.torrents') },
+          ]}
+          actions={
+            <button
+              class="btn portal-footer-btn"
+              data-focusable
+              data-autofocus={!showPriority && !torrentConfigurableRecords.length ? '' : undefined}
+              onClick={() => goBack()}
+              aria-label={t('common.back')}
+            >
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          }
+        />
+
+        {!showPriority && !torrentConfigurableRecords.length ? (
+          <EmptyState icon={Magnet} title={t('modules.torrents')} text={t('modules.noModulesText')}>
+            <button class="btn portal-footer-btn" data-focusable data-autofocus onClick={() => goBack()}>
+              <ArrowLeft size={19} /> {t('common.back')}
+            </button>
+          </EmptyState>
+        ) : (
+          <section class="section">
+            <div class="list">
+              {showPriority ? (
+                <ListRow
+                  icon={Magnet}
+                  title={t('settings.torrentPriority')}
+                  subtitle={t('settings.torrentPriorityDesc')}
+                  value={formatTorrentPriority(settings.value.torrentEnginePriority, visibleRecords)}
+                  chevron
+                  autofocus
+                  onClick={() => openTorrentPriorityDialog(visibleRecords)}
+                />
+              ) : null}
+              {torrentConfigurableRecords.map((record, idx) => {
+                const title = localized(record.manifest.name, record.id);
+                return (
+                  <ListRow
+                    key={record.id}
+                    icon={Magnet}
+                    title={title}
+                    subtitle={`v${record.manifest.version}`}
+                    value={renderTorrentEnabled(record)}
+                    chevron
+                    dataId={record.id}
+                    autofocus={!showPriority && idx === 0}
+                    onClick={() => navigate({ name: 'modules', moduleId: record.id })}
+                  />
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
 
   if (section === 'manage') {
+    const hasTorrents = torrentConfigurableRecords.length > 0;
+    const matchesPrev =
+      (lastManageFocus === '__torrents__' && hasTorrents) ||
+      otherConfigurableRecords.some((entry) => entry.id === lastManageFocus);
     return (
       <div class="screen">
         <ScreenHeader
@@ -425,9 +540,23 @@ export function ModulesScreen({
         ) : (
           <section class="section">
             <div class="list">
-              {configurableRecords.map((record, idx) => {
+              {hasTorrents ? (
+                <ListRow
+                  icon={Magnet}
+                  title={t('modules.torrents')}
+                  subtitle={t('modules.torrentsHint')}
+                  value={String(torrentConfigurableRecords.length)}
+                  chevron
+                  dataId="__torrents__"
+                  autofocus={lastManageFocus === '__torrents__' || !matchesPrev}
+                  onClick={() => {
+                    lastManageFocus = '__torrents__';
+                    navigate({ name: 'modules', section: 'torrents' });
+                  }}
+                />
+              ) : null}
+              {otherConfigurableRecords.map((record, idx) => {
                 const title = localized(record.manifest.name, record.id);
-                const matchesPrev = configurableRecords.some((entry) => entry.id === lastManageFocus);
                 return (
                   <ListRow
                     key={record.id}
@@ -436,7 +565,7 @@ export function ModulesScreen({
                     subtitle={`${kindLabel(record.manifest.kind)} · v${record.manifest.version}`}
                     chevron
                     dataId={record.id}
-                    autofocus={lastManageFocus === record.id || (!matchesPrev && idx === 0)}
+                    autofocus={lastManageFocus === record.id || (!hasTorrents && !matchesPrev && idx === 0)}
                     onClick={() => {
                       lastManageFocus = record.id;
                       navigate({ name: 'modules', moduleId: record.id });

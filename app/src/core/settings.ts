@@ -13,6 +13,12 @@ import {
 export type Language = 'ru' | 'en';
 export type StartScreen = 'playlist' | 'tv' | 'sources';
 export type PlayerEngine = 'auto' | 'native' | 'hlsjs' | 'mse';
+export type TorrentEngineId = 'sp.seedpipe' | 'sp.torrent.local' | 'sp.torrserve';
+export const DEFAULT_TORRENT_ENGINE_PRIORITY: TorrentEngineId[] = [
+  'sp.seedpipe',
+  'sp.torrent.local',
+  'sp.torrserve',
+];
 export type Accent = 'blue' | 'violet' | 'green' | 'amber';
 export type SubtitleColor = 'white' | 'yellow' | 'cyan' | 'green';
 
@@ -25,6 +31,8 @@ export interface Settings {
   /** Hours relative to UTC, -12…+14. */
   timezoneOffset: number;
   playerEngine: PlayerEngine;
+  /** Priority order for torrent engines (`sp.seedpipe`, `sp.torrent.local`, `sp.torrserve`). */
+  torrentEnginePriority: TorrentEngineId[];
   bufferSec: number;
   timeoutSec: number;
   quality: 'auto' | '1080' | '720' | '480';
@@ -106,6 +114,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultSourceId: '',
   timezoneOffset: 0,
   playerEngine: 'auto',
+  torrentEnginePriority: [...DEFAULT_TORRENT_ENGINE_PRIORITY],
   bufferSec: 30,
   timeoutSec: 25,
   quality: 'auto',
@@ -155,6 +164,21 @@ function sanitise(input: Partial<Settings> | null | undefined): Settings {
   if (!['playlist', 'sources'].includes(value.startScreen)) value.startScreen = DEFAULT_SETTINGS.startScreen;
   value.defaultSourceId = String(value.defaultSourceId || '').trim().slice(0, 80);
   if (!['auto', 'native', 'hlsjs', 'mse'].includes(value.playerEngine)) value.playerEngine = DEFAULT_SETTINGS.playerEngine;
+  {
+    const valid = Array.isArray(input?.torrentEnginePriority)
+      ? input!.torrentEnginePriority.filter((id): id is TorrentEngineId =>
+          DEFAULT_TORRENT_ENGINE_PRIORITY.includes(id as TorrentEngineId),
+        )
+      : [];
+    const deduped: TorrentEngineId[] = [];
+    for (const id of valid) {
+      if (!deduped.includes(id)) deduped.push(id);
+    }
+    for (const id of DEFAULT_TORRENT_ENGINE_PRIORITY) {
+      if (!deduped.includes(id)) deduped.push(id);
+    }
+    value.torrentEnginePriority = deduped;
+  }
   if (!['auto', '1080', '720', '480'].includes(value.quality as string)) value.quality = DEFAULT_SETTINGS.quality;
   if (![100, 115, 130].includes(value.uiScale)) value.uiScale = DEFAULT_SETTINGS.uiScale;
   value.descriptionFontControls = value.descriptionFontControls !== false;

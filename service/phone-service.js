@@ -2698,6 +2698,13 @@ if (service) {
       message.respond({ returnValue: true });
     });
   });
+
+  service.register('wakeCompanion', function (message) {
+    var params = message.payload || {};
+    wakeCompanionApp(params, function (result) {
+      message.respond(result);
+    });
+  });
 }
 
 function isPrivateLanHost(host) {
@@ -3000,6 +3007,127 @@ function browseDlnaContainer(controlUrl, objectId, cb) {
   );
 }
 
+var APP_ID_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/i;
+
+function probeLoopbackHttp(port, path, timeoutMs, cb) {
+  var finished = false;
+  var req = null;
+  function done(ok) {
+    if (finished) return;
+    finished = true;
+    cb(ok);
+  }
+  try {
+    req = http.get({ hostname: '127.0.0.1', port: port, path: path, timeout: timeoutMs }, function (res) {
+      var code = res && res.statusCode ? res.statusCode : 0;
+      try { res.resume(); } catch (ignore) {}
+      try { res.destroy(); } catch (ignore) {}
+      done(code >= 200 && code < 300);
+    });
+    req.on('error', function () {
+      done(false);
+    });
+    req.on('timeout', function () {
+      try { req.destroy(); } catch (ignore) {}
+      done(false);
+    });
+  } catch (ignore) {
+    done(false);
+  }
+}
+
+function callLunaAppLaunch(appId, cb) {
+  if (!service || typeof service.call !== 'function') {
+    cb(false);
+    return;
+  }
+  var params = { id: appId };
+  try {
+    service.call('luna://com.webos.applicationManager/launch', params, function (res) {
+      if (res && res.payload && res.payload.returnValue !== false) {
+        cb(true);
+        return;
+      }
+      try {
+        service.call('luna://com.webos.service.applicationManager/launch', params, function (res2) {
+          cb(!!(res2 && res2.payload && res2.payload.returnValue !== false));
+        });
+      } catch (ignore2) {
+        cb(false);
+      }
+    });
+  } catch (ignore) {
+    cb(false);
+  }
+}
+
+function wakeCompanionApp(opts, cb) {
+  var appId = opts && typeof opts.appId === 'string' ? opts.appId.trim() : '';
+  var returnAppId = opts && typeof opts.returnAppId === 'string' ? opts.returnAppId.trim() : '';
+  var port = opts ? parseInt(opts.port, 10) : 0;
+  var path = opts && typeof opts.path === 'string' && opts.path ? opts.path : '/healthz';
+  var timeoutMs = opts && Number(opts.timeoutMs) ? Number(opts.timeoutMs) : 15000;
+  if (timeoutMs < 2000) timeoutMs = 2000;
+  if (timeoutMs > 25000) timeoutMs = 25000;
+
+  if (!APP_ID_RE.test(appId)) {
+    cb({ returnValue: false, errorText: 'invalid appId' });
+    return;
+  }
+  if (returnAppId && !APP_ID_RE.test(returnAppId)) {
+    cb({ returnValue: false, errorText: 'invalid returnAppId' });
+    return;
+  }
+  if (!port || port < 1 || port > 65535) {
+    cb({ returnValue: false, errorText: 'invalid port' });
+    return;
+  }
+  if (path.charAt(0) !== '/' || /\s/.test(path)) {
+    cb({ returnValue: false, errorText: 'invalid path' });
+    return;
+  }
+
+  probeLoopbackHttp(port, path, 1200, function (alreadyUp) {
+    if (alreadyUp) {
+      cb({ returnValue: true, ready: true, alreadyRunning: true });
+      return;
+    }
+    callLunaAppLaunch(appId, function (launched) {
+      if (!launched) {
+        cb({ returnValue: true, ready: false, launched: false });
+        return;
+      }
+      var deadline = Date.now() + timeoutMs;
+      function finish(isReady) {
+        if (!returnAppId) {
+          cb({ returnValue: true, ready: isReady, launched: true });
+          return;
+        }
+        var delayMs = isReady ? 250 : 0;
+        setTimeout(function () {
+          callLunaAppLaunch(returnAppId, function () {
+            cb({ returnValue: true, ready: isReady, launched: true, returned: true });
+          });
+        }, delayMs);
+      }
+      function poll() {
+        probeLoopbackHttp(port, path, 1200, function (ok) {
+          if (ok) {
+            finish(true);
+            return;
+          }
+          if (Date.now() >= deadline) {
+            finish(false);
+            return;
+          }
+          setTimeout(poll, 300);
+        });
+      }
+      setTimeout(poll, 300);
+    });
+  });
+}
+
 module.exports = {
   startServer: startServer,
   stopServer: stopServer,
@@ -3030,7 +3158,8 @@ module.exports = {
   },
   _test: {
     checkZipCentralDirectory: checkZipCentralDirectory,
-    hasSensitiveRequestData: hasSensitiveRequestData
+    hasSensitiveRequestData: hasSensitiveRequestData,
+    wakeCompanionApp: wakeCompanionApp
   }
 };
 

@@ -1,8 +1,8 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Check, ChevronRight, Send, Smartphone } from 'lucide-preact';
+import { ArrowDown, ArrowUp, Check, ChevronRight, RotateCcw, Send, Smartphone } from 'lucide-preact';
 import type { SourceConfig, SourceType } from '../../data/models';
-import { activeScopeId, focusFirst, focusedElement, recoverFocusInScope, setActiveScope, type ScopeId } from '../../core/focus';
+import { activeScopeId, focusElement, focusFirst, focusedElement, recoverFocusInScope, setActiveScope, type ScopeId } from '../../core/focus';
 import { t, lang, localizeText } from '../../core/i18n';
 import { pushKeyHandler } from '../../core/input';
 import {
@@ -10,6 +10,7 @@ import {
   closeDialog,
   dialogStack,
   type DialogRequest,
+  type ReorderItem,
   type SelectOption,
 } from '../../store/ui';
 import { playerOpen } from '../../media/player-state';
@@ -151,6 +152,104 @@ function SelectDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: '
                 </span>
               ) : null}
             </button>
+          );
+        })}
+      </div>
+    </DialogShell>
+  );
+}
+
+function ReorderDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'reorder' }> }): JSX.Element {
+  const [items, setItems] = useState<ReorderItem[]>(() => dialog.items);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const move = (index: number, delta: -1 | 1): void => {
+    const target = index + delta;
+    if (target < 0 || target >= items.length) return;
+    const next = [...items];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    setItems(next);
+    dialog.onChange(next.map((item) => item.id));
+    const preferDir = delta === -1 ? (target > 0 ? 'up' : 'down') : (target < next.length - 1 ? 'down' : 'up');
+    const fallbackDir = preferDir === 'up' ? 'down' : 'up';
+    requestAnimationFrame(() => {
+      const root = listRef.current;
+      if (!root) return;
+      const escapedId = moved.id.replace(/"/g, '\\"');
+      const primary = root.querySelector<HTMLButtonElement>(`button[data-reorder-btn="${escapedId}:${preferDir}"]:not([disabled])`);
+      const secondary = root.querySelector<HTMLButtonElement>(`button[data-reorder-btn="${escapedId}:${fallbackDir}"]:not([disabled])`);
+      const btn = primary || secondary || root.querySelector<HTMLButtonElement>('button[data-reorder-btn]:not([disabled])');
+      if (btn) focusElement(btn);
+    });
+  };
+
+  const reset = (): void => {
+    if (!dialog.onReset) return;
+    const next = dialog.onReset();
+    setItems(next);
+    dialog.onChange(next.map((item) => item.id));
+  };
+
+  return (
+    <DialogShell
+      title={dialog.title}
+      foot={
+        <>
+          {dialog.onReset ? (
+            <button class="btn" data-focusable onClick={reset}>
+              <RotateCcw size={16} /> {t('home.reset')}
+            </button>
+          ) : null}
+          <button
+            class="btn primary"
+            data-focusable
+            data-autofocus={items.length <= 1 ? '' : undefined}
+            onClick={() => closeDialog()}
+          >
+            {t('common.done')}
+          </button>
+        </>
+      }
+    >
+      {dialog.subtitle ? <div class="dialog-text" style={{ padding: '0 0 0.8rem' }}>{dialog.subtitle}</div> : null}
+      <div class="row-order-list" ref={listRef}>
+        {items.map((item, index) => {
+          const isFirst = index === 0;
+          const isLast = index === items.length - 1;
+          return (
+            <div class="row-order-item" key={item.id}>
+              <span class="row-order-num">{index + 1}</span>
+              <span class="row-order-label">
+                {item.label}
+                {item.detail ? <span class="list-sub" style={{ display: 'block', fontWeight: 400 }}>{item.detail}</span> : null}
+              </span>
+              <div class="row-order-actions">
+                <button
+                  class="btn"
+                  data-focusable
+                  data-reorder-btn={`${item.id}:up`}
+                  data-disabled={isFirst ? 'true' : undefined}
+                  disabled={isFirst}
+                  onClick={() => move(index, -1)}
+                  aria-label={t('home.moveUp', { label: item.label })}
+                >
+                  <ArrowUp size={16} />
+                </button>
+                <button
+                  class="btn"
+                  data-focusable
+                  data-reorder-btn={`${item.id}:down`}
+                  data-autofocus={index === 0 && items.length > 1 ? '' : undefined}
+                  data-disabled={isLast ? 'true' : undefined}
+                  disabled={isLast}
+                  onClick={() => move(index, 1)}
+                  aria-label={t('home.moveDown', { label: item.label })}
+                >
+                  <ArrowDown size={16} />
+                </button>
+              </div>
+            </div>
           );
         })}
       </div>
@@ -949,12 +1048,56 @@ function UpdateDialogView({ info }: { info: UpdateInfo }): JSX.Element {
   );
 }
 
+function QrDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'qr' }> }): JSX.Element {
+  return (
+    <DialogShell
+      wide
+      title={dialog.title}
+      foot={
+        <button class="btn" data-focusable data-autofocus onClick={() => closeDialog()}>
+          {dialog.cancelLabel || t('common.cancel')}
+        </button>
+      }
+    >
+      <div class={`qr-dialog ${dialog.qrUrl ? '' : 'no-qr'}`}>
+        {dialog.qrUrl ? (
+          <div class="phone-add-code">
+            <QrCode value={dialog.qrUrl} label={dialog.qrLabel || dialog.title} />
+          </div>
+        ) : null}
+        <div class="qr-dialog-copy">
+          {dialog.code ? (
+            <div class="qr-dialog-pin-wrap">
+              {dialog.codeLabel ? <div class="qr-dialog-pin-label">{dialog.codeLabel}</div> : null}
+              <div class="qr-dialog-pin">{dialog.code}</div>
+            </div>
+          ) : null}
+          <div class="qr-dialog-text">{dialog.text}</div>
+          {dialog.url ? (
+            <div class="phone-add-url" title={dialog.url}>
+              {dialog.url}
+            </div>
+          ) : null}
+          {dialog.statusText ? (
+            <div class="phone-add-status">
+              {settings.value.animations ? <Spinner label="" /> : null}
+              <span>{dialog.statusText}</span>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </DialogShell>
+  );
+}
+
 function renderDialog(dialog: DialogRequest): JSX.Element {
   switch (dialog.kind) {
     case 'confirm':
       return <ConfirmDialogView dialog={dialog} />;
     case 'select':
       return <SelectDialogView dialog={dialog} />;
+    case 'reorder':
+      return <ReorderDialogView dialog={dialog} />;
     case 'input':
       return <InputDialogView dialog={dialog} />;
     case 'info':
@@ -969,6 +1112,8 @@ function renderDialog(dialog: DialogRequest): JSX.Element {
       return <FeedbackDialogView />;
     case 'update':
       return <UpdateDialogView info={dialog.info} />;
+    case 'qr':
+      return <QrDialogView dialog={dialog} />;
     default:
       return <div />;
   }

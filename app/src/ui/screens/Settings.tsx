@@ -9,6 +9,7 @@ import {
   Info,
   Keyboard,
   Languages,
+  Magnet,
   MessageCircle,
   Monitor,
   Paintbrush,
@@ -39,6 +40,8 @@ import { openFeedbackDialog, openUpdateDialog } from '../components/Dialogs';
 import { availableUpdate, checkForUpdates, updateChecking } from '../../core/updates';
 import { STORE_SHELL } from '../../core/build';
 import { BackupPanel } from '../components/BackupPanel';
+import { moduleRecords } from '../../modules/registry';
+import { formatTorrentPriority, openTorrentPriorityDialog } from '../components/torrent-priority';
 
 type Category = 'general' | 'playback' | 'interface' | 'data' | 'about';
 
@@ -289,6 +292,14 @@ export function SettingsScreen(): JSX.Element {
 
         {category === 'playback' ? (
           <div class="list">
+            <ListRow
+              icon={Magnet}
+              title={t('settings.torrentPriority')}
+              subtitle={t('settings.torrentPriorityDesc')}
+              value={formatTorrentPriority(current.torrentEnginePriority, moduleRecords.value)}
+              onClick={() => openTorrentPriorityDialog(moduleRecords.value)}
+              chevron
+            />
             <ListRow
               icon={FastForward}
               title={t('settings.skipIntro')}

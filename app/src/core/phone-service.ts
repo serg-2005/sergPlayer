@@ -65,7 +65,7 @@ function errorText(error: unknown): string {
   return typeof error === 'string' ? error : t('phone.err.unavailable');
 }
 
-function request(method: string, parameters: Record<string, unknown>): Promise<ServiceReply> {
+function request(method: string, parameters: Record<string, unknown>, timeoutMs = 10_000): Promise<ServiceReply> {
   const current = host();
   if (typeof current.AndroidHost?.serviceRequest === 'function') {
     return Promise.resolve().then(() => {
@@ -88,7 +88,7 @@ function request(method: string, parameters: Record<string, unknown>): Promise<S
         if (settled) return;
         settled = true;
         resolve({ ok: false, error: t('phone.err.noReply') });
-      }, 10_000);
+      }, timeoutMs);
       try {
         current.webOS!.service!.request(SERVICE, {
           method,
@@ -117,7 +117,7 @@ function request(method: string, parameters: Record<string, unknown>): Promise<S
   if (current.PalmServiceBridge) {
     return new Promise((resolve) => {
       const bridge = new current.PalmServiceBridge!();
-      const timer = setTimeout(() => resolve({ ok: false, error: t('phone.err.noReply') }), 8000);
+      const timer = setTimeout(() => resolve({ ok: false, error: t('phone.err.noReply') }), timeoutMs);
       bridge.onservicecallback = (response) => {
         clearTimeout(timer);
         try {
@@ -140,6 +140,40 @@ function request(method: string, parameters: Record<string, unknown>): Promise<S
     });
   }
   return Promise.resolve({ ok: false, error: t('phone.err.webosOnly') });
+}
+
+export interface WakeCompanionOptions {
+  appId: string;
+  returnAppId?: string;
+  port: number;
+  path?: string;
+  timeoutMs?: number;
+}
+
+export interface WakeCompanionResult {
+  ready: boolean;
+  launched?: boolean;
+  alreadyRunning?: boolean;
+}
+
+/**
+ * Launches a companion webOS app via our background Node service, waits for
+ * its loopback HTTP health endpoint to respond (without freezing when the
+ * webview is suspended), and brings `returnAppId` back to the foreground.
+ */
+export async function wakeCompanionApp(opts: WakeCompanionOptions): Promise<WakeCompanionResult | null> {
+  if (!phoneServiceSupported()) return null;
+  const reply = await request(
+    'wakeCompanion',
+    { ...opts },
+    Math.max(12_000, (opts.timeoutMs ?? 15_000) + 6_000),
+  );
+  if (!reply.ok || !reply.data) return null;
+  return {
+    ready: reply.data.ready === true,
+    launched: reply.data.launched === true,
+    alreadyRunning: reply.data.alreadyRunning === true,
+  };
 }
 
 export interface PhoneSourceSummary {

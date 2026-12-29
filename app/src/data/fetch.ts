@@ -1,6 +1,7 @@
 import { unzipSync } from 'fflate';
 import type { SourceConfig } from './models';
 import { t } from '../core/i18n';
+import { stripUrlCredentials } from '../core/utils';
 
 function detectCharset(bytes: Uint8Array, contentType: string | null): string {
   // BOM wins over a lying HTTP header (common on legacy PHP portals).
@@ -99,8 +100,10 @@ export class FetchError extends Error {
 export async function fetchText(url: string, options: FetchOptions = {}): Promise<string> {
   if (options.signal?.aborted) throw new FetchError('aborted', t('data.fetchAborted'));
   const { timeoutMs = 20_000, headers: extraHeaders = {}, maxBytes = 24 * 1024 * 1024, signal } = options;
-  const targetUrl = url;
-  const headers = extraHeaders;
+  const { cleanUrl, authHeader } = stripUrlCredentials(url);
+  const targetUrl = cleanUrl;
+  const hasAuthHeader = Object.keys(extraHeaders).some((key) => key.toLowerCase() === 'authorization');
+  const headers = authHeader && !hasAuthHeader ? { ...extraHeaders, Authorization: authHeader } : extraHeaders;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const onAbort = () => controller.abort();

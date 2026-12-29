@@ -185,7 +185,7 @@ export async function installEmbeddedModules(): Promise<void> {
       }
       defaultsChanged = true;
     }
-    const result = await installModuleZip(bytes, deps);
+    const result = await installModuleZip(bytes, deps, { preserveDisabled: true });
     if (result.ok) installed += 1;
     else retry.push({ name, bytes });
   }

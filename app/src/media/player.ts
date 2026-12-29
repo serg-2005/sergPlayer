@@ -31,7 +31,7 @@ import {
   type MkvContainerInfo,
   type MkvSubtitleTrackInfo,
 } from './mkv-subtitles';
-import { MseTorrentFeeder, isMseStreamableUrl } from './mse-torrent';
+import { MseTorrentFeeder, isMseStreamableUrl, isSeedpipeStreamUrl } from './mse-torrent';
 import {
   VIDEO_ASPECT_MODES,
   initialPlayerState,
@@ -2639,7 +2639,7 @@ export class PlayerController {
   /** Local torrent streams buffer from a P2P swarm and need a longer leash. */
   private isLocalTorrent(): boolean {
     const url = this.item?.url || '';
-    return /\/torrent\/stream\//.test(url) || /^https?:\/\/127\.0\.0\.1/.test(url);
+    return /\/torrent\/stream\//.test(url) || isSeedpipeStreamUrl(url) || /^https?:\/\/127\.0\.0\.1/.test(url);
   }
 
   private deadlineMs(): number {

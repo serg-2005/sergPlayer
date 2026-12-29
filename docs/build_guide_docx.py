@@ -1,7 +1,8 @@
-"""Build the plain-language Russian sergPlayer user guide in DOCX format."""
+"""Build the plain-language Russian sergPlayer v4.7.0 user guide in DOCX and PDF formats."""
 from pathlib import Path
-from PIL import Image as PilImage
+from xml.sax.saxutils import escape as xml_escape
 
+from PIL import Image as PilImage
 from docx import Document
 from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -9,11 +10,32 @@ from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 from docx.shared import Mm, Pt, RGBColor
 
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm as rl_mm
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (
+    Image as RLImage,
+    KeepTogether,
+    PageBreak as RLPageBreak,
+    Paragraph as RLParagraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table as RLTable,
+    TableStyle as RLTableStyle,
+)
+
 ROOT = Path(__file__).resolve().parent.parent
-SHOTS_NEW = ROOT / "docs" / "screenshots" / "guide-v4.6.43"
+SHOTS_NEW = ROOT / "docs" / "screenshots" / "guide-v4.7.0"
+SHOTS_PREV = ROOT / "docs" / "screenshots" / "guide-v4.6.43"
 SHOTS_OLD = ROOT / "docs" / "screenshots" / "guide"
 ICON_PATH = ROOT / "app" / "public" / "app-icon-film-xl.png"
-OUT = ROOT / "docs" / "sergPlayer_rukovodstvo_v4.6.43_full.docx"
+OUT_DOCX = ROOT / "docs" / "sergPlayer_rukovodstvo_v4.7.0_full.docx"
+OUT_PDF = ROOT / "docs" / "sergPlayer_rukovodstvo_v4.7.0_user.pdf"
 
 ACCENT_HEX = "24738E"
 ACCENT_SOFT_HEX = "E6F2F6"
@@ -25,8 +47,36 @@ TEXT = RGBColor(0x1B, 0x1D, 0x1E)
 MUTED = RGBColor(0x68, 0x71, 0x78)
 WHITE = RGBColor(0xFF, 0xFF, 0xFF)
 
+RL_ACCENT = colors.HexColor(f"#{ACCENT_HEX}")
+RL_ACCENT_SOFT = colors.HexColor(f"#{ACCENT_SOFT_HEX}")
+RL_SURFACE = colors.HexColor(f"#{SURFACE_HEX}")
+RL_BORDER = colors.HexColor(f"#{BORDER_HEX}")
+RL_TEXT = colors.HexColor("#1B1D1E")
+RL_MUTED = colors.HexColor("#687178")
+
 CONTENT_W_MM = 174.0
 
+FONTS_DIR = Path("C:/Windows/Fonts")
+pdfmetrics.registerFont(TTFont("GuideSans", str(FONTS_DIR / "segoeui.ttf")))
+pdfmetrics.registerFont(TTFont("GuideSans-Bold", str(FONTS_DIR / "segoeuib.ttf")))
+pdfmetrics.registerFont(TTFont("GuideSans-Italic", str(FONTS_DIR / "segoeuii.ttf")))
+pdfmetrics.registerFontFamily(
+    "GuideSans",
+    normal="GuideSans",
+    bold="GuideSans-Bold",
+    italic="GuideSans-Italic",
+)
+
+
+def resolve_shot(name: str) -> Path:
+    for folder in (SHOTS_NEW, SHOTS_PREV, SHOTS_OLD):
+        candidate = folder / name
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(f"Screenshot not found: {name}")
+
+
+# ── DOCX helpers ──────────────────────────────────────────────────────────────
 
 def set_cell_shading(cell, fill_hex: str) -> None:
     shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{fill_hex}"/>')
@@ -63,9 +113,9 @@ def set_callout_borders(table) -> None:
     tblPr = table._tbl.tblPr
     borders = parse_xml(
         f'<w:tblBorders {nsdecls("w")}>'
-        f'<w:top w:val="none"/>'
-        f'<w:bottom w:val="none"/>'
-        f'<w:right w:val="none"/>'
+        '<w:top w:val="none"/>'
+        '<w:bottom w:val="none"/>'
+        '<w:right w:val="none"/>'
         f'<w:left w:val="single" w:sz="18" w:space="0" w:color="{ACCENT_HEX}"/>'
         "</w:tblBorders>"
     )
@@ -85,696 +135,848 @@ def set_borderless(table) -> None:
 
 
 def set_repeat_header(row) -> None:
-    trPr = row._tr.get_or_add_trPr()
-    trPr.append(OxmlElement("w:tblHeader"))
+    row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
 
 
 def prevent_row_split(row) -> None:
-    trPr = row._tr.get_or_add_trPr()
-    trPr.append(OxmlElement("w:cantSplit"))
+    row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
 
 
 def add_page_number_field(run) -> None:
-    fldChar1 = parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="begin"/>')
-    instrText = parse_xml(f'<w:instrText {nsdecls("w")} xml:space="preserve"> PAGE </w:instrText>')
-    fldChar2 = parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="separate"/>')
-    fldChar3 = parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="end"/>')
-    run._r.append(fldChar1)
-    run._r.append(instrText)
-    run._r.append(fldChar2)
-    run._r.append(fldChar3)
+    run._r.append(parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="begin"/>'))
+    run._r.append(parse_xml(f'<w:instrText {nsdecls("w")} xml:space="preserve"> PAGE </w:instrText>'))
+    run._r.append(parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="separate"/>'))
+    run._r.append(parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="end"/>'))
 
 
-def resolve_shot(name: str) -> Path:
-    p_new = SHOTS_NEW / name
-    if p_new.exists():
-        return p_new
-    p_old = SHOTS_OLD / name
-    if p_old.exists():
-        return p_old
-    raise FileNotFoundError(f"Screenshot not found: {name}")
+# ── Dual DOCX + PDF builder ───────────────────────────────────────────────────
 
+class GuideBuilder:
+    def __init__(self) -> None:
+        # DOCX setup
+        self.doc = Document()
+        sec = self.doc.sections[0]
+        sec.page_width = Mm(210)
+        sec.page_height = Mm(297)
+        sec.left_margin = Mm(18)
+        sec.right_margin = Mm(18)
+        sec.top_margin = Mm(18)
+        sec.bottom_margin = Mm(18)
+        sec.different_first_page_header_footer = True
 
-def init_document() -> Document:
-    doc = Document()
-    sec = doc.sections[0]
-    sec.page_width = Mm(210)
-    sec.page_height = Mm(297)
-    sec.left_margin = Mm(18)
-    sec.right_margin = Mm(18)
-    sec.top_margin = Mm(18)
-    sec.bottom_margin = Mm(18)
-    sec.different_first_page_header_footer = True
+        normal = self.doc.styles["Normal"]
+        normal.font.name = "Segoe UI"
+        normal.font.size = Pt(9.8)
+        normal.font.color.rgb = TEXT
+        normal.paragraph_format.space_after = Pt(4.5)
+        normal.paragraph_format.line_spacing = 1.18
 
-    normal = doc.styles["Normal"]
-    normal.font.name = "Segoe UI"
-    normal.font.size = Pt(10)
-    normal.font.color.rgb = TEXT
-    normal.paragraph_format.space_after = Pt(5)
-    normal.paragraph_format.line_spacing = 1.18
+        hdr = sec.header.paragraphs[0]
+        hdr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        r_h = hdr.add_run("sergPlayer v4.7.0 · Руководство пользователя")
+        r_h.font.name = "Segoe UI"
+        r_h.font.size = Pt(8)
+        r_h.font.color.rgb = MUTED
 
-    hdr = sec.header.paragraphs[0]
-    hdr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    r_h = hdr.add_run("sergPlayer · Руководство пользователя")
-    r_h.font.name = "Segoe UI"
-    r_h.font.size = Pt(8)
-    r_h.font.color.rgb = MUTED
+        ftr = sec.footer.paragraphs[0]
+        ftr.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        r_f1 = ftr.add_run("Стр. ")
+        r_f1.font.name = "Segoe UI"
+        r_f1.font.size = Pt(8.5)
+        r_f1.font.color.rgb = MUTED
+        r_pg = ftr.add_run()
+        r_pg.font.name = "Segoe UI"
+        r_pg.font.size = Pt(8.5)
+        r_pg.font.color.rgb = MUTED
+        add_page_number_field(r_pg)
 
-    ftr = sec.footer.paragraphs[0]
-    ftr.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r_f1 = ftr.add_run("Стр. ")
-    r_f1.font.name = "Segoe UI"
-    r_f1.font.size = Pt(8.5)
-    r_f1.font.color.rgb = MUTED
-    r_pg = ftr.add_run()
-    r_pg.font.name = "Segoe UI"
-    r_pg.font.size = Pt(8.5)
-    r_pg.font.color.rgb = MUTED
-    add_page_number_field(r_pg)
+        self.doc.core_properties.title = "sergPlayer v4.7.0 — Руководство пользователя"
+        self.doc.core_properties.author = "sergPlayer"
+        self.doc.core_properties.subject = "Руководство пользователя для LG Smart TV (webOS)"
 
-    doc.core_properties.title = "sergPlayer — Руководство пользователя"
-    doc.core_properties.author = "sergPlayer"
-    doc.core_properties.subject = "Руководство пользователя для Smart TV"
-    return doc
+        # ReportLab setup
+        self.story = []
+        self.rl_normal = ParagraphStyle(
+            "rl_normal", fontName="GuideSans", fontSize=9.5, leading=13.2, textColor=RL_TEXT, spaceAfter=4
+        )
+        self.rl_kicker = ParagraphStyle(
+            "rl_kicker", fontName="GuideSans-Bold", fontSize=7.8, leading=10, textColor=RL_ACCENT, spaceBefore=3, spaceAfter=1
+        )
+        self.rl_h1 = ParagraphStyle(
+            "rl_h1", fontName="GuideSans-Bold", fontSize=17.5, leading=21.5, textColor=RL_TEXT, spaceAfter=6
+        )
+        self.rl_h2 = ParagraphStyle(
+            "rl_h2", fontName="GuideSans-Bold", fontSize=12, leading=15, textColor=RL_ACCENT, spaceBefore=9, spaceAfter=3.5
+        )
+        self.rl_bullet = ParagraphStyle(
+            "rl_bullet", parent=self.rl_normal, leftIndent=14, firstLineIndent=-9, spaceAfter=2.5
+        )
+        self.rl_note_title = ParagraphStyle(
+            "rl_note_title", fontName="GuideSans-Bold", fontSize=9.6, leading=12.5, textColor=RL_ACCENT, spaceAfter=2.5
+        )
+        self.rl_note_item = ParagraphStyle(
+            "rl_note_item", fontName="GuideSans", fontSize=8.9, leading=12, textColor=RL_TEXT, leftIndent=10, firstLineIndent=-7, spaceAfter=1.8
+        )
+        self.rl_th = ParagraphStyle(
+            "rl_th", fontName="GuideSans-Bold", fontSize=8.6, leading=11, textColor=colors.white, alignment=TA_LEFT
+        )
+        self.rl_td = ParagraphStyle(
+            "rl_td", fontName="GuideSans", fontSize=8.4, leading=11.1, textColor=RL_TEXT, alignment=TA_LEFT
+        )
+        self.rl_td_bold = ParagraphStyle(
+            "rl_td_bold", parent=self.rl_td, fontName="GuideSans-Bold"
+        )
+        self.rl_cap = ParagraphStyle(
+            "rl_cap", fontName="GuideSans-Italic", fontSize=8.0, leading=10.2, textColor=RL_MUTED, alignment=TA_CENTER, spaceAfter=5
+        )
+        self.rl_brand = ParagraphStyle(
+            "rl_brand", fontName="GuideSans-Bold", fontSize=16, leading=19, textColor=RL_TEXT, spaceAfter=1
+        )
+        self.rl_tag = ParagraphStyle(
+            "rl_tag", fontName="GuideSans-Bold", fontSize=8.3, leading=10.5, textColor=RL_ACCENT
+        )
+        self.rl_cover_title = ParagraphStyle(
+            "rl_cover_title", fontName="GuideSans-Bold", fontSize=27, leading=32, textColor=RL_TEXT, spaceAfter=4
+        )
+        self.rl_cover_sub = ParagraphStyle(
+            "rl_cover_sub", fontName="GuideSans", fontSize=12.5, leading=16.5, textColor=RL_ACCENT, spaceAfter=9
+        )
+        self.rl_cover_foot = ParagraphStyle(
+            "rl_cover_foot", fontName="GuideSans", fontSize=8.3, leading=11, textColor=RL_MUTED, alignment=TA_CENTER
+        )
 
+    def _rl_rich(self, item) -> str:
+        if isinstance(item, tuple):
+            return f"<b>{xml_escape(item[0])}</b>{xml_escape(item[1])}"
+        return xml_escape(item)
 
-def add_kicker(doc: Document, text: str):
-    p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(4)
-    p.paragraph_format.space_after = Pt(1)
-    p.paragraph_format.keep_with_next = True
-    r = p.add_run(text.upper())
-    r.font.name = "Segoe UI"
-    r.font.size = Pt(8)
-    r.font.bold = True
-    r.font.color.rgb = ACCENT
-    return p
+    def _rl_img(self, path: Path, width_mm: float, max_h_mm: float = 135.0) -> RLImage:
+        with PilImage.open(path) as im:
+            iw, ih = im.size
+        eff_w = width_mm
+        if eff_w * ih / iw > max_h_mm:
+            eff_w = max_h_mm * iw / ih
+        eff_h = eff_w * ih / iw
+        return RLImage(str(path), width=eff_w * rl_mm, height=eff_h * rl_mm)
 
-
-def add_h1(doc: Document, kicker: str, title: str):
-    add_kicker(doc, kicker)
-    p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(0)
-    p.paragraph_format.space_after = Pt(6)
-    p.paragraph_format.keep_with_next = True
-    r = p.add_run(title)
-    r.font.name = "Segoe UI"
-    r.font.size = Pt(18)
-    r.font.bold = True
-    r.font.color.rgb = TEXT
-    return p
-
-
-def add_h2(doc: Document, title: str):
-    p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(10)
-    p.paragraph_format.space_after = Pt(4)
-    p.paragraph_format.keep_with_next = True
-    r = p.add_run(title)
-    r.font.name = "Segoe UI"
-    r.font.size = Pt(12.5)
-    r.font.bold = True
-    r.font.color.rgb = ACCENT
-    return p
-
-
-def add_para(doc: Document, text: str, bold_prefix: str = "", space_after: float = 5):
-    p = doc.add_paragraph()
-    p.paragraph_format.space_after = Pt(space_after)
-    if bold_prefix:
-        rb = p.add_run(bold_prefix)
+    def cover(self) -> None:
+        # DOCX cover
+        hdr_tbl = self.doc.add_table(rows=1, cols=2)
+        hdr_tbl.autofit = False
+        set_borderless(hdr_tbl)
+        c0, c1 = hdr_tbl.cell(0, 0), hdr_tbl.cell(0, 1)
+        c0.width = Mm(24)
+        c1.width = Mm(150)
+        c0.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+        c1.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+        p_ico = c0.paragraphs[0]
+        p_ico.paragraph_format.space_after = Pt(0)
+        if ICON_PATH.exists():
+            p_ico.add_run().add_picture(str(ICON_PATH), width=Mm(19))
+        p_brand = c1.paragraphs[0]
+        p_brand.paragraph_format.space_after = Pt(1)
+        rb = p_brand.add_run("sergPlayer")
+        rb.font.size = Pt(16)
         rb.font.bold = True
         rb.font.color.rgb = TEXT
-    r = p.add_run(text)
-    r.font.color.rgb = TEXT
-    return p
+        p_tag = c1.add_paragraph()
+        p_tag.paragraph_format.space_after = Pt(0)
+        rt_tag = p_tag.add_run("LG SMART TV (webOS) · ПОЛНАЯ ВЕРСИЯ 4.7.0")
+        rt_tag.font.size = Pt(8.5)
+        rt_tag.font.bold = True
+        rt_tag.font.color.rgb = ACCENT
 
+        self.doc.add_paragraph().paragraph_format.space_after = Pt(6)
+        p_title = self.doc.add_paragraph()
+        p_title.paragraph_format.space_after = Pt(4)
+        rt = p_title.add_run("Руководство пользователя")
+        rt.font.size = Pt(28)
+        rt.font.bold = True
+        rt.font.color.rgb = TEXT
 
-def add_bullets(doc: Document, items):
-    for item in items:
-        p = doc.add_paragraph()
-        p.paragraph_format.left_indent = Mm(6)
-        p.paragraph_format.first_line_indent = Mm(-3.5)
-        p.paragraph_format.space_after = Pt(3)
-        rb = p.add_run("•  ")
-        rb.font.bold = True
-        rb.font.color.rgb = ACCENT
-        if isinstance(item, tuple):
-            lead, rest = item
-            rl = p.add_run(lead)
-            rl.font.bold = True
-            rl.font.color.rgb = TEXT
-            rr = p.add_run(rest)
-            rr.font.color.rgb = TEXT
-        else:
-            rr = p.add_run(item)
-            rr.font.color.rgb = TEXT
+        p_sub = self.doc.add_paragraph()
+        p_sub.paragraph_format.space_after = Pt(9)
+        rs = p_sub.add_run("Фильмы, сериалы, телевидение, поиск, умный пропуск заставок и торренты")
+        rs.font.size = Pt(12.5)
+        rs.font.color.rgb = ACCENT
 
+        # PDF cover header
+        icon_flow = self._rl_img(ICON_PATH, 18.0, 18.0) if ICON_PATH.exists() else RLParagraph("", self.rl_normal)
+        brand_block = [
+            RLParagraph("sergPlayer", self.rl_brand),
+            RLParagraph("LG SMART TV (webOS) · ПОЛНАЯ ВЕРСИЯ 4.7.0", self.rl_tag),
+        ]
+        t_hdr = RLTable([[icon_flow, brand_block]], colWidths=[23 * rl_mm, 151 * rl_mm])
+        t_hdr.setStyle(RLTableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+        ]))
+        self.story.append(t_hdr)
+        self.story.append(Spacer(1, 7 * rl_mm))
+        self.story.append(RLParagraph("Руководство пользователя", self.rl_cover_title))
+        self.story.append(RLParagraph("Фильмы, сериалы, телевидение, поиск, умный пропуск заставок и торренты", self.rl_cover_sub))
 
-def add_note_box(doc: Document, title: str, items):
-    tbl = doc.add_table(rows=1, cols=1)
-    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-    tbl.autofit = False
-    tbl.columns[0].width = Mm(CONTENT_W_MM)
-    cell = tbl.cell(0, 0)
-    cell.width = Mm(CONTENT_W_MM)
-    set_cell_shading(cell, ACCENT_SOFT_HEX)
-    set_cell_margins(cell, top=110, bottom=110, left=180, right=140)
-    set_callout_borders(tbl)
-    prevent_row_split(tbl.rows[0])
+        self.para(
+            "sergPlayer объединяет в одном удобном интерфейсе для телевизоров LG Smart TV витрину свежих "
+            "фильмов и сериалов с трейлерами, ваши списки телеканалов с программой передач, серверы DLNA, "
+            "сквозной поиск, умный пропуск заставок и превью, избранное и встроенное воспроизведение торрентов. "
+            "Полная версия готова к работе сразу после установки.",
+            space_after=7,
+        )
 
-    p0 = cell.paragraphs[0]
-    p0.paragraph_format.space_after = Pt(3)
-    rt = p0.add_run(title)
-    rt.font.bold = True
-    rt.font.size = Pt(10)
-    rt.font.color.rgb = ACCENT
+        self.note_box(
+            "Что нового и ключевые возможности версии 4.7.0",
+            [
+                ("Умный пропуск заставок и превью: ", "автоматический пропуск заставок, повторов и титров с переходом к следующей серии плюс встроенный редактор таймкодов прямо в плеере."),
+                ("Трейлеры и главы: ", "просмотр трейлера прямо из карточки фильма (с приоритетом русского языка) и быстрый переход по главам видео."),
+                ("Верхнее меню и быстрый интерфейс: ", "навигация перенесена в верхнюю панель; переключатели настроек работают в одно нажатие, а анимации по умолчанию выключены."),
+                ("Встроенные торренты и поиск: ", "просмотр торрентов без внешних серверов, обновлённый движок и сквозной поиск через JacRed и Jackett."),
+                ("Телевидение, DLNA и телефон: ", "плейлисты M3U / Xtream с программой передач, локальные медиасерверы DLNA, QR-код для телефона и перенос резервной копии."),
+            ],
+        )
 
-    for idx, item in enumerate(items):
-        p = cell.add_paragraph()
-        p.paragraph_format.left_indent = Mm(4.5)
-        p.paragraph_format.first_line_indent = Mm(-3)
-        p.paragraph_format.space_after = Pt(2 if idx < len(items) - 1 else 0)
-        r1 = p.add_run("• ")
-        r1.font.bold = True
-        r1.font.size = Pt(9.2)
-        r1.font.color.rgb = ACCENT
-        if isinstance(item, tuple):
-            r_l = p.add_run(item[0])
-            r_l.font.bold = True
-            r_l.font.size = Pt(9.2)
-            r_l.font.color.rgb = TEXT
-            r_r = p.add_run(item[1])
-            r_r.font.size = Pt(9.2)
-            r_r.font.color.rgb = TEXT
-        else:
-            r2 = p.add_run(item)
-            r2.font.size = Pt(9.2)
-            r2.font.color.rgb = TEXT
+        self.shot("home.jpg", "Главный экран sergPlayer 4.7.0: верхняя панель навигации и подборки новинок с постерами", 162.0, 108.0)
 
-    sp = doc.add_paragraph()
-    sp.paragraph_format.space_after = Pt(4)
+        p_foot = self.doc.add_paragraph()
+        p_foot.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_foot.paragraph_format.space_before = Pt(2)
+        rf = p_foot.add_run("LG Smart TV (webOS 4.0+) · обычный пульт ДУ, Magic Remote (аэромышь и голос) и смартфон")
+        rf.font.size = Pt(8.5)
+        rf.font.color.rgb = MUTED
+        self.story.append(Spacer(1, 2 * rl_mm))
+        self.story.append(RLParagraph("LG Smart TV (webOS 4.0+) · обычный пульт ДУ, Magic Remote (аэромышь и голос) и смартфон", self.rl_cover_foot))
 
+        self.page_break()
 
-def add_table(doc: Document, headers, rows, widths_mm):
-    tbl = doc.add_table(rows=len(rows) + 1, cols=len(headers))
-    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-    tbl.autofit = False
-    set_table_borders(tbl)
+    def h1(self, kicker: str, title: str) -> None:
+        pk = self.doc.add_paragraph()
+        pk.paragraph_format.space_before = Pt(2)
+        pk.paragraph_format.space_after = Pt(1)
+        pk.paragraph_format.keep_with_next = True
+        rk = pk.add_run(kicker.upper())
+        rk.font.name = "Segoe UI"
+        rk.font.size = Pt(8)
+        rk.font.bold = True
+        rk.font.color.rgb = ACCENT
 
-    hdr_row = tbl.rows[0]
-    set_repeat_header(hdr_row)
-    prevent_row_split(hdr_row)
-    for col_idx, text in enumerate(headers):
-        c = hdr_row.cells[col_idx]
-        c.width = Mm(widths_mm[col_idx])
-        c.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
-        set_cell_shading(c, ACCENT_HEX)
-        set_cell_margins(c, top=90, bottom=90, left=120, right=120)
-        p = c.paragraphs[0]
-        p.paragraph_format.space_after = Pt(0)
-        r = p.add_run(text)
+        p = self.doc.add_paragraph()
+        p.paragraph_format.space_before = Pt(0)
+        p.paragraph_format.space_after = Pt(5)
+        p.paragraph_format.keep_with_next = True
+        r = p.add_run(title)
+        r.font.name = "Segoe UI"
+        r.font.size = Pt(17.5)
         r.font.bold = True
-        r.font.size = Pt(9)
-        r.font.color.rgb = WHITE
+        r.font.color.rgb = TEXT
 
-    for r_idx, row_data in enumerate(rows):
-        row = tbl.rows[r_idx + 1]
-        prevent_row_split(row)
-        bg = SURFACE_HEX if r_idx % 2 == 1 else "FFFFFF"
-        for col_idx, val in enumerate(row_data):
-            c = row.cells[col_idx]
+        self.story.append(RLParagraph(xml_escape(kicker.upper()), self.rl_kicker))
+        self.story.append(RLParagraph(xml_escape(title), self.rl_h1))
+
+    def h2(self, title: str) -> None:
+        p = self.doc.add_paragraph()
+        p.paragraph_format.space_before = Pt(8)
+        p.paragraph_format.space_after = Pt(3)
+        p.paragraph_format.keep_with_next = True
+        r = p.add_run(title)
+        r.font.name = "Segoe UI"
+        r.font.size = Pt(12)
+        r.font.bold = True
+        r.font.color.rgb = ACCENT
+
+        self.story.append(RLParagraph(xml_escape(title), self.rl_h2))
+
+    def para(self, text: str, bold_prefix: str = "", space_after: float = 4.5) -> None:
+        p = self.doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(space_after)
+        if bold_prefix:
+            rb = p.add_run(bold_prefix)
+            rb.font.bold = True
+            rb.font.color.rgb = TEXT
+        p.add_run(text).font.color.rgb = TEXT
+
+        rich = f"<b>{xml_escape(bold_prefix)}</b>{xml_escape(text)}" if bold_prefix else xml_escape(text)
+        st = ParagraphStyle("rl_p_tmp", parent=self.rl_normal, spaceAfter=space_after)
+        self.story.append(RLParagraph(rich, st))
+
+    def bullets(self, items) -> None:
+        for item in items:
+            p = self.doc.add_paragraph()
+            p.paragraph_format.left_indent = Mm(6)
+            p.paragraph_format.first_line_indent = Mm(-3.5)
+            p.paragraph_format.space_after = Pt(2.5)
+            rb = p.add_run("•  ")
+            rb.font.bold = True
+            rb.font.color.rgb = ACCENT
+            if isinstance(item, tuple):
+                lead, rest = item
+                rl = p.add_run(lead)
+                rl.font.bold = True
+                rl.font.color.rgb = TEXT
+                p.add_run(rest).font.color.rgb = TEXT
+            else:
+                p.add_run(item).font.color.rgb = TEXT
+
+            self.story.append(RLParagraph(f'<font color="#{ACCENT_HEX}"><b>•</b></font>  {self._rl_rich(item)}', self.rl_bullet))
+
+    def note_box(self, title: str, items) -> None:
+        # DOCX
+        tbl = self.doc.add_table(rows=1, cols=1)
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        tbl.autofit = False
+        tbl.columns[0].width = Mm(CONTENT_W_MM)
+        cell = tbl.cell(0, 0)
+        cell.width = Mm(CONTENT_W_MM)
+        set_cell_shading(cell, ACCENT_SOFT_HEX)
+        set_cell_margins(cell, top=95, bottom=95, left=160, right=130)
+        set_callout_borders(tbl)
+        prevent_row_split(tbl.rows[0])
+
+        p0 = cell.paragraphs[0]
+        p0.paragraph_format.space_after = Pt(2.5)
+        rt = p0.add_run(title)
+        rt.font.bold = True
+        rt.font.size = Pt(9.8)
+        rt.font.color.rgb = ACCENT
+
+        rl_items = [RLParagraph(xml_escape(title), self.rl_note_title)]
+        for idx, item in enumerate(items):
+            p = cell.add_paragraph()
+            p.paragraph_format.left_indent = Mm(4.5)
+            p.paragraph_format.first_line_indent = Mm(-3)
+            p.paragraph_format.space_after = Pt(1.8 if idx < len(items) - 1 else 0)
+            r1 = p.add_run("• ")
+            r1.font.bold = True
+            r1.font.size = Pt(9)
+            r1.font.color.rgb = ACCENT
+            if isinstance(item, tuple):
+                r_l = p.add_run(item[0])
+                r_l.font.bold = True
+                r_l.font.size = Pt(9)
+                r_l.font.color.rgb = TEXT
+                r_r = p.add_run(item[1])
+                r_r.font.size = Pt(9)
+                r_r.font.color.rgb = TEXT
+            else:
+                r2 = p.add_run(item)
+                r2.font.size = Pt(9)
+                r2.font.color.rgb = TEXT
+            rl_items.append(RLParagraph(f'<font color="#{ACCENT_HEX}"><b>•</b></font> {self._rl_rich(item)}', self.rl_note_item))
+
+        self.doc.add_paragraph().paragraph_format.space_after = Pt(3)
+
+        rl_tbl = RLTable([[rl_items]], colWidths=[CONTENT_W_MM * rl_mm])
+        rl_tbl.setStyle(RLTableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), RL_ACCENT_SOFT),
+            ("LINEBEFORE", (0, 0), (0, -1), 2.5, RL_ACCENT),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+            ("TOPPADDING", (0, 0), (-1, -1), 7),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ]))
+        self.story.append(KeepTogether([rl_tbl, Spacer(1, 3 * rl_mm)]))
+
+    def table(self, headers, rows, widths_mm) -> None:
+        # DOCX
+        tbl = self.doc.add_table(rows=len(rows) + 1, cols=len(headers))
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        tbl.autofit = False
+        set_table_borders(tbl)
+
+        hdr_row = tbl.rows[0]
+        set_repeat_header(hdr_row)
+        prevent_row_split(hdr_row)
+        for col_idx, text in enumerate(headers):
+            c = hdr_row.cells[col_idx]
             c.width = Mm(widths_mm[col_idx])
-            c.vertical_alignment = WD_ALIGN_VERTICAL.TOP
-            set_cell_shading(c, bg)
-            set_cell_margins(c, top=80, bottom=80, left=120, right=120)
+            c.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+            set_cell_shading(c, ACCENT_HEX)
+            set_cell_margins(c, top=80, bottom=80, left=110, right=110)
             p = c.paragraphs[0]
             p.paragraph_format.space_after = Pt(0)
-            p.paragraph_format.line_spacing = 1.15
-            if isinstance(val, tuple):
-                rl = p.add_run(val[0])
-                rl.font.bold = True
-                rl.font.size = Pt(8.8)
-                rl.font.color.rgb = TEXT
-                rr = p.add_run(val[1])
-                rr.font.size = Pt(8.8)
-                rr.font.color.rgb = TEXT
-            else:
-                r = p.add_run(val)
-                r.font.size = Pt(8.8)
-                if col_idx == 0:
-                    r.font.bold = True
-                r.font.color.rgb = TEXT
+            r = p.add_run(text)
+            r.font.bold = True
+            r.font.size = Pt(8.8)
+            r.font.color.rgb = WHITE
 
-    sp = doc.add_paragraph()
-    sp.paragraph_format.space_after = Pt(4)
+        rl_rows = [[RLParagraph(xml_escape(h), self.rl_th) for h in headers]]
+        for r_idx, row_data in enumerate(rows):
+            row = tbl.rows[r_idx + 1]
+            prevent_row_split(row)
+            bg = SURFACE_HEX if r_idx % 2 == 1 else "FFFFFF"
+            rl_row = []
+            for col_idx, val in enumerate(row_data):
+                c = row.cells[col_idx]
+                c.width = Mm(widths_mm[col_idx])
+                c.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+                set_cell_shading(c, bg)
+                set_cell_margins(c, top=70, bottom=70, left=110, right=110)
+                p = c.paragraphs[0]
+                p.paragraph_format.space_after = Pt(0)
+                p.paragraph_format.line_spacing = 1.15
+                if isinstance(val, tuple):
+                    rl = p.add_run(val[0])
+                    rl.font.bold = True
+                    rl.font.size = Pt(8.6)
+                    rl.font.color.rgb = TEXT
+                    rr = p.add_run(val[1])
+                    rr.font.size = Pt(8.6)
+                    rr.font.color.rgb = TEXT
+                    rl_row.append(RLParagraph(self._rl_rich(val), self.rl_td))
+                else:
+                    r = p.add_run(val)
+                    r.font.size = Pt(8.6)
+                    if col_idx == 0:
+                        r.font.bold = True
+                    r.font.color.rgb = TEXT
+                    rl_row.append(RLParagraph(xml_escape(val), self.rl_td_bold if col_idx == 0 else self.rl_td))
+            rl_rows.append(rl_row)
 
+        self.doc.add_paragraph().paragraph_format.space_after = Pt(3)
 
-def add_shot(doc: Document, filename: str, caption: str, width_mm: float = 164.0):
-    img_path = resolve_shot(filename)
-    with PilImage.open(img_path) as im:
-        iw, ih = im.size
-    eff_w = width_mm
-    max_h_mm = 165.0
-    if eff_w * ih / iw > max_h_mm:
-        eff_w = max_h_mm * iw / ih
+        rl_tbl = RLTable(rl_rows, colWidths=[w * rl_mm for w in widths_mm], repeatRows=1)
+        style_cmds = [
+            ("BACKGROUND", (0, 0), (-1, 0), RL_ACCENT),
+            ("GRID", (0, 0), (-1, -1), 0.5, RL_BORDER),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 4.5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+        ]
+        for r_idx in range(len(rows)):
+            if r_idx % 2 == 1:
+                style_cmds.append(("BACKGROUND", (0, r_idx + 1), (-1, r_idx + 1), RL_SURFACE))
+        rl_tbl.setStyle(RLTableStyle(style_cmds))
+        self.story.append(rl_tbl)
+        self.story.append(Spacer(1, 3 * rl_mm))
 
-    p_img = doc.add_paragraph()
-    p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_img.paragraph_format.space_before = Pt(3)
-    p_img.paragraph_format.space_after = Pt(2)
-    p_img.paragraph_format.keep_with_next = True
-    run_img = p_img.add_run()
-    run_img.add_picture(str(img_path), width=Mm(eff_w))
+    def shot(self, filename: str, caption: str, width_mm: float = 160.0, max_h_mm: float = 128.0) -> None:
+        img_path = resolve_shot(filename)
+        with PilImage.open(img_path) as im:
+            iw, ih = im.size
+        eff_w = width_mm
+        if eff_w * ih / iw > max_h_mm:
+            eff_w = max_h_mm * iw / ih
 
-    p_cap = doc.add_paragraph()
-    p_cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_cap.paragraph_format.space_after = Pt(6)
-    rc = p_cap.add_run(caption)
-    rc.font.italic = True
-    rc.font.size = Pt(8.5)
-    rc.font.color.rgb = MUTED
+        p_img = self.doc.add_paragraph()
+        p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_img.paragraph_format.space_before = Pt(2)
+        p_img.paragraph_format.space_after = Pt(2)
+        p_img.paragraph_format.keep_with_next = True
+        p_img.add_run().add_picture(str(img_path), width=Mm(eff_w))
 
-
-def add_shot_pair(doc: Document, left_file: str, left_cap: str, right_file: str, right_cap: str):
-    tbl = doc.add_table(rows=2, cols=2)
-    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-    tbl.autofit = False
-    set_borderless(tbl)
-    col_w = 85.0
-    pic_w = 82.0
-    for row in tbl.rows:
-        prevent_row_split(row)
-    for col_idx, (fname, cap) in enumerate(((left_file, left_cap), (right_file, right_cap))):
-        p_cell = tbl.cell(0, col_idx)
-        p_cell.width = Mm(col_w)
-        set_cell_margins(p_cell, top=20, bottom=20, left=30, right=30)
-        p = p_cell.paragraphs[0]
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p.paragraph_format.space_after = Pt(0)
-        p.add_run().add_picture(str(resolve_shot(fname)), width=Mm(pic_w))
-
-        c_cell = tbl.cell(1, col_idx)
-        c_cell.width = Mm(col_w)
-        set_cell_margins(c_cell, top=10, bottom=40, left=30, right=30)
-        cp = c_cell.paragraphs[0]
-        cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        cp.paragraph_format.space_after = Pt(0)
-        rc = cp.add_run(cap)
+        p_cap = self.doc.add_paragraph()
+        p_cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_cap.paragraph_format.space_after = Pt(5)
+        rc = p_cap.add_run(caption)
         rc.font.italic = True
-        rc.font.size = Pt(8.2)
+        rc.font.size = Pt(8.3)
         rc.font.color.rgb = MUTED
 
-    sp = doc.add_paragraph()
-    sp.paragraph_format.space_after = Pt(4)
+        rl_img = self._rl_img(img_path, width_mm, max_h_mm)
+        rl_img.hAlign = "CENTER"
+        self.story.append(KeepTogether([Spacer(1, 1.5 * rl_mm), rl_img, Spacer(1, 1 * rl_mm), RLParagraph(xml_escape(caption), self.rl_cap)]))
+
+    def shot_pair(self, left_file: str, left_cap: str, right_file: str, right_cap: str, max_h_mm: float = 72.0) -> None:
+        tbl = self.doc.add_table(rows=2, cols=2)
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        tbl.autofit = False
+        set_borderless(tbl)
+        col_w = 85.0
+        pic_w = 82.0
+        for row in tbl.rows:
+            prevent_row_split(row)
+        rl_imgs = []
+        rl_caps = []
+        for col_idx, (fname, cap) in enumerate(((left_file, left_cap), (right_file, right_cap))):
+            fpath = resolve_shot(fname)
+            p_cell = tbl.cell(0, col_idx)
+            p_cell.width = Mm(col_w)
+            set_cell_margins(p_cell, top=20, bottom=20, left=30, right=30)
+            p = p_cell.paragraphs[0]
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.paragraph_format.space_after = Pt(0)
+            p.add_run().add_picture(str(fpath), width=Mm(pic_w))
+
+            c_cell = tbl.cell(1, col_idx)
+            c_cell.width = Mm(col_w)
+            set_cell_margins(c_cell, top=10, bottom=30, left=30, right=30)
+            cp = c_cell.paragraphs[0]
+            cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            cp.paragraph_format.space_after = Pt(0)
+            rc = cp.add_run(cap)
+            rc.font.italic = True
+            rc.font.size = Pt(8.0)
+            rc.font.color.rgb = MUTED
+
+            img_rl = self._rl_img(fpath, pic_w, max_h_mm)
+            img_rl.hAlign = "CENTER"
+            rl_imgs.append(img_rl)
+            rl_caps.append(RLParagraph(xml_escape(cap), self.rl_cap))
+
+        self.doc.add_paragraph().paragraph_format.space_after = Pt(3)
+
+        rl_tbl = RLTable([rl_imgs, rl_caps], colWidths=[87 * rl_mm, 87 * rl_mm])
+        rl_tbl.setStyle(RLTableStyle([
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
+            ("VALIGN", (0, 1), (-1, 1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 1),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+        ]))
+        self.story.append(KeepTogether([rl_tbl, Spacer(1, 2 * rl_mm)]))
+
+    def page_break(self) -> None:
+        self.doc.add_page_break()
+        self.story.append(RLPageBreak())
+
+    def _pdf_page_chrome(self, canvas, doc_obj) -> None:
+        if doc_obj.page == 1:
+            return
+        canvas.saveState()
+        w, h = A4
+        canvas.setFont("GuideSans", 8)
+        canvas.setFillColor(RL_MUTED)
+        canvas.drawRightString(w - 18 * rl_mm, h - 11 * rl_mm, "sergPlayer v4.7.0 · Руководство пользователя")
+        canvas.setFont("GuideSans", 8.2)
+        canvas.drawCentredString(w / 2.0, 10 * rl_mm, f"Стр. {doc_obj.page}")
+        canvas.restoreState()
+
+    def save(self) -> None:
+        OUT_DOCX.parent.mkdir(parents=True, exist_ok=True)
+        docx_target = OUT_DOCX
+        try:
+            self.doc.save(str(docx_target))
+        except PermissionError:
+            docx_target = ROOT / "docs" / "sergPlayer_rukovodstvo_v4.7.0_user.docx"
+            self.doc.save(str(docx_target))
+        print(f"Saved DOCX: {docx_target} ({docx_target.stat().st_size // 1024} KB)")
+
+        pdf_doc = SimpleDocTemplate(
+            str(OUT_PDF),
+            pagesize=A4,
+            leftMargin=18 * rl_mm,
+            rightMargin=18 * rl_mm,
+            topMargin=18 * rl_mm,
+            bottomMargin=17 * rl_mm,
+            title="sergPlayer v4.7.0 — Руководство пользователя",
+            author="sergPlayer",
+            subject="Руководство пользователя для LG Smart TV (webOS)",
+        )
+        pdf_doc.build(self.story, onFirstPage=self._pdf_page_chrome, onLaterPages=self._pdf_page_chrome)
+        print(f"Saved PDF:  {OUT_PDF} ({OUT_PDF.stat().st_size // 1024} KB)")
 
 
-def build_cover(doc: Document) -> None:
-    hdr_tbl = doc.add_table(rows=1, cols=2)
-    hdr_tbl.autofit = False
-    set_borderless(hdr_tbl)
-    c0 = hdr_tbl.cell(0, 0)
-    c1 = hdr_tbl.cell(0, 1)
-    c0.width = Mm(24)
-    c1.width = Mm(150)
-    c0.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
-    c1.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+def build_guide() -> None:
+    g = GuideBuilder()
+    g.cover()
 
-    p_ico = c0.paragraphs[0]
-    p_ico.paragraph_format.space_after = Pt(0)
-    if ICON_PATH.exists():
-        p_ico.add_run().add_picture(str(ICON_PATH), width=Mm(19))
-
-    p_brand = c1.paragraphs[0]
-    p_brand.paragraph_format.space_after = Pt(1)
-    r_b = p_brand.add_run("sergPlayer")
-    r_b.font.size = Pt(16)
-    r_b.font.bold = True
-    r_b.font.color.rgb = TEXT
-    p_tag = c1.add_paragraph()
-    p_tag.paragraph_format.space_after = Pt(0)
-    r_t = p_tag.add_run("SMART TV · ПОЛНАЯ ВЕРСИЯ 4.6.43")
-    r_t.font.size = Pt(8.5)
-    r_t.font.bold = True
-    r_t.font.color.rgb = ACCENT
-
-    p_sp = doc.add_paragraph()
-    p_sp.paragraph_format.space_after = Pt(8)
-
-    p_title = doc.add_paragraph()
-    p_title.paragraph_format.space_after = Pt(4)
-    rt = p_title.add_run("Руководство пользователя")
-    rt.font.size = Pt(28)
-    rt.font.bold = True
-    rt.font.color.rgb = TEXT
-
-    p_sub = doc.add_paragraph()
-    p_sub.paragraph_format.space_after = Pt(10)
-    rs = p_sub.add_run("Фильмы, сериалы, телевидение, поиск и торренты на экране телевизора")
-    rs.font.size = Pt(13)
-    rs.font.color.rgb = ACCENT
-
-    add_para(
-        doc,
-        "sergPlayer объединяет в одном удобном интерфейсе для телевизора витрину свежих фильмов и сериалов, "
-        "ваши списки телеканалов с программой передач, сквозной поиск, избранное и встроенное воспроизведение "
-        "торрентов. Сразу после установки приложение готово к работе, а управлять им легко как обычным "
-        "пультом, так и со смартфона.",
-        space_after=8,
+    # 1. Возможности приложения
+    g.h1("1. Возможности приложения", "Всё для кино, сериалов и ТВ в одном месте")
+    g.para(
+        "sergPlayer создан специально для большого экрана LG Smart TV: крупные постеры, чёткий текст, "
+        "быстрая навигация стрелками пульта и минимум лишних нажатий. В полной сборке уже встроены все "
+        "основные модули — они устанавливаются автоматически при первом запуске.",
     )
+    g.bullets([
+        ("Свежие фильмы и сериалы: ", "стартовая витрина регулярно обновляется и распределяет новинки по жанрам и подборкам."),
+        ("Трейлеры прямо из карточки: ", "можно быстро посмотреть ролик перед запуском фильма во встроенном плеере."),
+        ("Умный пропуск заставок и главы: ", "автоматический пропуск заставок, повторов и титров с переходом к следующей серии, а также удобный редактор таймкодов."),
+        ("Выбор озвучки, субтитров и качества: ", "плеер запоминает предпочтительную дорожку и субтитры для каждого сериала."),
+        ("Телеканалы и домашние серверы: ", "поддержка плейлистов M3U / Xtream с программой передач и просмотр медиатеки с DLNA-серверов."),
+        ("Избранное везде: ", "карточки из избранного помечаются звёздочкой в любых каталогах и в разделе «Вы смотрели»."),
+    ])
+    g.shot("catalog-grid.jpg", "Плиточный вид каталога: постеры, оценки, качество видео и настройка масштаба", 160.0)
+    g.page_break()
 
-    add_note_box(
-        doc,
-        "Основные возможности",
+    # 2. Установка и обновление
+    g.h1("2. Установка и обновление", "Как установить sergPlayer на телевизор LG")
+    g.para(
+        "Приложение устанавливается в виде файла .ipk (в официальном магазине LG Content Store его нет). "
+        "Есть два удобных способа — через Homebrew Channel (с автоматическими обновлениями) или через "
+        "режим разработчика LG.",
+    )
+    g.h2("Способ 1 — через Homebrew Channel (рекомендуется)")
+    g.bullets([
+        ("1. ", "Откройте Homebrew Channel → Settings → Add Repository."),
+        ("2. ", "Введите адрес репозитория: https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/repo.json (или короткую ссылку https://goo.su/ONR0guz — перед guz цифра ноль)."),
+        ("3. ", "Сохраните изменения — sergPlayer появится в каталоге и будет обновляться автоматически."),
+    ])
+    g.h2("Способ 2 — через режим разработчика LG")
+    g.bullets([
+        ("1. Учётная запись LG. ", "Создайте бесплатный аккаунт на сайте разработчиков LG (webostv.developer.lge.com) и подтвердите почту."),
+        ("2. Developer Mode на ТВ. ", "Установите приложение Developer Mode из магазина LG, войдите в него, включите Dev Mode Status (ТВ перезагрузится), затем снова откройте его и включите Key Server."),
+        ("3. Установка через ПК. ", "Установите webOS Dev Manager, добавьте телевизор по IP-адресу (passphrase указан на экране Developer Mode) и установите файл .ipk."),
+        ("4. Первый запуск. ", "Примите соглашение — полная версия сама установит встроенные модули и откроет главный экран."),
+    ])
+    g.note_box(
+        "Обновления и срок действия Developer Mode",
         [
-            ("Готовая витрина новинок: ", "подборки фильмов, сериалов, мультфильмов, телешоу и юмора на стартовом экране."),
-            ("Телевидение и программа передач: ", "добавление любых своих плейлистов с папками каналов и телегидом."),
-            ("Просмотр без лишних устройств: ", "встроенное воспроизведение торрентов прямо на телевизоре."),
-            ("Свой поиск торрентов: ", "возможность подключить личные поисковые серверы JacRed и Jackett."),
-            ("Удобство с телефона: ", "отправка плейлистов, резервное копирование и ввод текста по QR-коду."),
+            "Приложение умеет само проверять новые версии при запуске (можно отключить в разделе «Настройки → О приложении») и показывать QR-код для скачивания или кнопку Homebrew Channel.",
+            "Если вы ставили приложение через режим разработчика LG, раз в месяц открывайте Developer Mode на ТВ и нажимайте кнопку продления (EXTEND), чтобы телевизор не удалил программу по истечении таймера.",
+            "Сам файл .ipk нельзя загрузить через экран «С телефона» — телефон используется только для плейлистов, модулей и резервных копий.",
         ],
     )
-
-    add_shot(doc, "home.jpg", "Главный экран sergPlayer: подборки новинок с постерами и быстрый доступ к разделам", 164.0)
-
-    p_foot = doc.add_paragraph()
-    p_foot.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_foot.paragraph_format.space_before = Pt(2)
-    rf = p_foot.add_run("LG Smart TV (webOS 22+) · управление обычным пультом, аэромышью и с телефона")
-    rf.font.size = Pt(8.5)
-    rf.font.color.rgb = MUTED
-
-    doc.add_page_break()
-
-
-def build_doc() -> None:
-    doc = init_document()
-    build_cover(doc)
-
-    # 1. Возможности
-    add_h1(doc, "1. Возможности приложения", "Всё для кино и ТВ в одном месте")
-    add_para(
-        doc,
-        "sergPlayer разработан специально для большого экрана телевизора: крупные обложки, читаемые шрифты, "
-        "продуманная навигация стрелками пульта и минимум лишних нажатий. В полной версии уже встроены все "
-        "необходимые компоненты — вам не нужно искать и устанавливать дополнения вручную.",
-    )
-    add_bullets(doc, [
-        ("Свежие фильмы и сериалы: ", "стартовый каталог регулярно обновляется и сортирует новинки по жанрам и рубрикам."),
-        ("Несколько вариантов просмотра: ", "в карточке фильма можно выбрать качество видео, нужную озвучку или подходящую раздачу."),
-        ("Актёры и фильмография: ", "рядом с описанием показаны актёры с фотографиями — нажатие по актёру сразу найдёт другие фильмы с его участием."),
-        ("Телеканалы с телепрограммой: ", "добавляйте свои плейлисты и смотрите, какая передача идёт прямо сейчас и что будет дальше."),
-        ("Забота о конфиденциальности: ", "приложение не собирает и не передаёт аппаратные идентификаторы вашего телевизора."),
-    ])
-    add_shot(doc, "catalog-grid.jpg", "Плиточный вид каталога: постеры, оценки, качество видео и настройка масштаба", 162.0)
-    doc.add_page_break()
-
-    # 2. Установка и первый запуск
-    add_h1(doc, "2. Установка и старт", "Как установить приложение на телевизор")
-    add_para(
-        doc,
-        "Полная версия поставляется единым файлом установки для телевизоров LG Smart TV. Поскольку пакет "
-        "содержит встроенные расширения и поддержку торрентов, установка выполняется через режим разработчика LG.",
-    )
-    add_h2(doc, "Порядок установки")
-    add_bullets(doc, [
-        ("1. Учётная запись разработчика LG. ", "Создайте бесплатный аккаунт на сайте разработчиков LG (webostv.developer.lge.com) и подтвердите электронную почту."),
-        ("2. Включение режима разработчика на ТВ. ", "Установите на телевизор приложение Developer Mode из стандартного магазина LG, войдите под тем же аккаунтом, включите режим разработчика (телевизор перезагрузится), затем снова откройте Developer Mode и включите сервер ключей."),
-        ("3. Загрузка файла на ТВ. ", "Откройте на компьютере программу webOS Dev Manager, добавьте телевизор по его домашнему IP-адресу и введите код с экрана Developer Mode. Выберите файл установки sergPlayer — приложение появится на главном экране телевизора. При обновлении поверх старой версии все ваши плейлисты, избранное и настройки сохраняются."),
-        ("4. Первый запуск. ", "При первом входе ознакомьтесь с пользовательским соглашением и нажмите кнопку принятия. Приложение автоматически подготовит встроенные модули и сразу откроет главный экран с новинками."),
-    ])
-    add_note_box(
-        doc,
-        "Как не потерять приложение после установки",
-        [
-            "Режим разработчика LG действует ограниченное время (до 1000 часов, примерно 41 день). Если таймер истечёт, телевизор скроет или удалит вручную установленные программы.",
-            "Раз в месяц заходите в приложение Developer Mode на телевизоре и нажимайте кнопку продления (EXTEND) — счётчик обновится, а все данные останутся на месте.",
-            "Передавать файл установки самого приложения через экран телефона нельзя: телефон нужен только для плейлистов, дополнительных модулей и резервных копий.",
-        ],
-    )
-    doc.add_page_break()
+    g.page_break()
 
     # 3. Главный экран и каталоги
-    add_h1(doc, "3. Главный экран и каталоги", "Рубрики, плитка, список и настройка вида")
-    add_para(
-        doc,
-        "На главном экране фильмы и передачи распределены по удобным горизонтальным рядам: новинки кино, "
-        "российские и зарубежные сериалы, мультфильмы, аниме, телешоу, юмор и популярные подборки. "
-        "В самом конце страницы расположены ваши личные ряды — «Избранное» и «Вы смотрели».",
+    g.h1("3. Главный экран и каталоги", "Верхняя панель меню, категории и режимы вида")
+    g.para(
+        "Начиная с версии 4.7.0 основное меню перенесено в верхнюю панель — так на экране остаётся больше "
+        "места для постеров, а переключение разделов стало быстрее. В верхней панели доступны разделы "
+        "«Главная», «Источники», «Поиск», «Настройки» и «Модули», а справа отображаются индикатор сети "
+        "(«● Онлайн» / «● Офлайн»), дата и часы.",
     )
-    add_h2(doc, "Настройка отображения под ваш экран")
-    add_bullets(doc, [
-        ("Порядок категорий: ", "кнопка «Категории» в верхней части главного экрана позволяет скрыть ненужные ряды, поменять их местами или добавить собственные подборки."),
-        ("Плитка и список: ", "по умолчанию каталоги открываются в виде плитки с постерами. Переключатель в шапке экрана мгновенно меняет плитку на подробный список и обратно."),
-        ("Размер постеров и шрифта: ", "кнопки A− и A+ позволяют отдельно настроить размер плиток (от 25% до 150%) и размер текста (от 75% до 175%). Выбранный масштаб запоминается."),
-        ("Отметка избранного: ", "если вы добавили фильм или сериал в избранное, в любом каталоге под оценкой на его постере появится золотая звёздочка."),
+    g.bullets([
+        ("Ряды на Главной: ", "новинки кино, российские и зарубежные сериалы, мультфильмы, аниме, телешоу, юмор и подборки. В конце страницы всегда находятся «Избранное» и «Вы смотрели» (отдельный пункт «История» из меню убран)."),
+        ("Переход ко всей категории: ", "в конце каждого горизонтального ряда добавлена карточка перехода — нажмите на неё, чтобы раскрыть все фильмы выбранной категории на одном экране."),
+        ("Настройка порядка категорий: ", "кнопка «Категории» позволяет скрыть лишние ряды, поменять их местами или добавить свои подборки."),
+        ("Плитка и список: ", "переключатель в верхней части каталога меняет режим отображения между плитками с постерами и подробным списком."),
+        ("Масштаб постеров и текста: ", "кнопки A− и A+ позволяют отдельно регулировать размер плиток и шрифта; настройки запоминаются."),
+        ("Звёздочка избранного: ", "каждый добавленный в избранное фильм или сериал помечается звёздочкой в любых каталогах и в «Вы смотрели»."),
     ])
-    add_h2(doc, "Боковое меню разделов")
-    add_para(
-        doc,
-        "Сдвиньте фокус влево (или нажмите кнопку меню на экране), чтобы открыть быстрый переход между "
-        "разделами: «Главная», «Источники», «Поиск», «История», «Настройки» и «Модули».",
+    g.note_box(
+        "Навигация с пульта на Главной",
+        [
+            "При загрузке витрины фокус сразу встаёт на первую карточку.",
+            "Нажмите ↑ в верхнем ряду, чтобы перейти к верхней панели меню, или ←/→ для перемещения по рядам.",
+        ],
     )
-    doc.add_page_break()
+    g.page_break()
 
-    # 4. Карточка фильма
-    add_h1(doc, "4. Карточка фильма и серии", "Выбор варианта просмотра, фильтр и актёры")
-    add_para(
-        doc,
-        "При выборе фильма или сериала открывается подробная карточка. В левой части собран список доступных "
-        "вариантов просмотра (разное качество, озвучки и серии), а в правой — обложка, рейтинг, длительность, "
-        "единое описание сюжета и актёрский состав.",
+    # 4. Карточка фильма, трейлеры и серии
+    g.h1("4. Карточка фильма и серии", "Выбор раздачи, фильтр источников, трейлеры и актёры")
+    g.para(
+        "При открытии фильма или сериала слева отображается список доступных вариантов просмотра (серии, "
+        "качество, озвучки), а справа — постер, рейтинги, длительность, единое описание сюжета и актёры.",
     )
-    add_shot(doc, "catalog-detail.jpg", "Карточка фильма: список вариантов слева, описание, фильтр источников и актёры с фото", 164.0)
-    add_bullets(doc, [
-        ("Единое описание и детали варианта: ", "описание фильма всегда остаётся единым, а верхняя плашка над ним показывает качество, размер файла и данные выбранной слева строки."),
-        ("Фильтр и сортировка списка: ", "кнопка «Найдено в источниках» помогает оставить варианты только из нужного источника, а кнопка [↑ ↓] меняет порядок сортировки списка."),
-        ("Настройка шрифта и обновление: ", "над списком и над описанием на одном уровне расположены кнопки A−/A+ для чтения без напряжения глаз и кнопка обновления карточки."),
-        ("Актёры с фотографиями: ", "под описанием отображаются карточки актёров. Выберите любого актёра и нажмите ОК — откроется поиск всех фильмов и передач с его участием."),
-        ("Дополнительный поиск: ", "в нижней части экрана закреплены кнопки «Найти ещё» (ищет дополнительные варианты просмотра) и «Похожие раздачи» (для телешоу и юмора — подбирает выпуски за текущий и прошлые годы)."),
-        ("Отметки прогресса: ", "на просмотренных файлах и сериях сразу видна полоска прогресса или значок завершения."),
+    g.shot("catalog-detail.jpg", "Карточка фильма: список раздач слева, «Трейлер», фильтр «Найдено в источниках» и актёры", 160.0)
+    g.bullets([
+        ("Кнопка «Трейлер»: ", "запускает трейлер фильма или сериала прямо во встроенном плеере с приоритетом русскоязычных роликов."),
+        ("Фильтр «Найдено в источниках»: ", "удобная выпадающая кнопка позволяет оставить варианты только из нужного источника, не сдвигая описание вниз."),
+        ("Сортировка раздач: ", "список автоматически сортируется так, чтобы более живые раздачи (с большим числом сидов) были выше."),
+        ("Шрифт описания: ", "панели A− / A+ расположены на одном уровне над списком и над описанием; количество найденных элементов показано ниже."),
+        ("Актёры с фото: ", "нажмите ОК на любом актёре, чтобы найти другие фильмы и сериалы с его участием."),
+        ("Кнопка «Найти ещё»: ", "выполняет дополнительный поиск вариантов через подключённые поисковые модули, включая JacRed и Jackett."),
     ])
-    doc.add_page_break()
+    g.page_break()
 
-    # 5. Телевидение и плейлисты
-    add_h1(doc, "5. Телевидение и свои плейлисты", "Каналы, папки групп и программа передач")
-    add_para(
-        doc,
-        "В разделе «Источники» собраны ваши телеканалы и все доступные каталоги. Чтобы добавить свой список "
-        "телеканалов или видео, нажмите «Добавить источник», укажите название и ссылку на плейлист (или "
-        "воспользуйтесь загрузкой файла с телефона).",
+    # 5. Телевидение, плейлисты и DLNA
+    g.h1("5. Телевидение, плейлисты и DLNA", "Каналы, папки групп, программа передач и домашняя сеть")
+    g.para(
+        "В разделе «Источники» собраны ваши плейлисты, каталоги и быстрый переход к локальным медиасерверам "
+        "DLNA (NAS, ПК, роутер в той же домашней сети). Чтобы добавить свой список каналов, нажмите "
+        "«Добавить источник» или отправьте файл с телефона.",
     )
-    add_shot(doc, "add-source.jpg", "Добавление нового плейлиста: название, адрес списка и программа передач", 136.0)
-    add_shot_pair(
-        doc,
+    g.shot("add-source.jpg", "Добавление нового источника: название, адрес плейлиста и программа передач", 132.0, 92.0)
+    g.shot_pair(
         "catalog-folders.jpg", "Группы каналов отображаются в виде папок",
         "catalog-split.jpg", "Список каналов с программой передач «Сейчас и далее»",
+        max_h_mm=66.0,
     )
-    add_bullets(doc, [
-        ("Удобная сортировка по папкам: ", "если в плейлисте каналы разделены по тематикам (Кино, Новости, Спорт, Детские), на первом экране появятся соответствующие папки."),
-        ("Телепрограмма наглядно: ", "при наличии программы передач рядом с названием канала показывается текущая передача и время до её окончания."),
-        ("Стартовый плейлист: ", "на карточке источника можно открыть меню действий (кнопка Menu или долгое удержание ОК) и выбрать «Сделать по умолчанию». Также здесь доступны обновление и удаление (Зелёная и Красная кнопки пульта)."),
+    g.bullets([
+        ("Группы каналов: ", "если в плейлисте есть категории (Кино, Новости, Спорт, Детские), они автоматически отображаются папками."),
+        ("Телепрограмма (EPG): ", "при наличии гида рядом с каналом показываются текущая и следующая передачи."),
+        ("Локальные серверы DLNA: ", "кнопка DLNA находит медиасерверы в домашней сети и позволяет смотреть файлы напрямую с компьютера или NAS."),
+        ("Управление источниками: ", "удерживайте ОК или нажмите Menu на карточке источника, чтобы сделать его стартовым; Зелёная кнопка обновляет список, Красная — удаляет."),
     ])
-    doc.add_page_break()
+    g.page_break()
 
-    # 6. Поиск, избранное, история
-    add_h1(doc, "6. Поиск, избранное и история", "Быстрый доступ к любимым фильмам")
-    add_para(
-        doc,
-        "Раздел «Поиск» ищет совпадения сразу по всем подключённым каталогам и вашим плейлистам. "
-        "Наберите название на экранной клавиатуре или отправьте запрос со смартфона — последние 10 запросов "
-        "сохраняются под строкой поиска для быстрого повтора.",
+    # 6. Поиск, избранное и «Вы смотрели»
+    g.h1("6. Поиск, избранное и «Вы смотрели»", "Сквозной поиск, постеры в выдаче и история")
+    g.para(
+        "Раздел «Поиск» ищет фильмы, сериалы и каналы сразу по подключённым источникам, каталогам и "
+        "серверам JacRed. Выдача оформлена в едином стиле с постерами и компактной панелью инструментов "
+        "над результатами.",
     )
-    add_shot(doc, "search.jpg", "Экран поиска: быстрый ввод названия на ТВ или с телефона и история запросов", 158.0)
-    add_bullets(doc, [
-        ("Поиск со смартфона: ", "нажмите «Поиск с телефона», отсканируйте QR-код и введите сложное название на обычной клавиатуре смартфона — поиск на ТВ запустится сам."),
-        ("Избранное без лишних шагов: ", "удерживайте кнопку ОК на любой карточке в каталоге (или нажмите значок звезды прямо в плеере), чтобы добавить фильм или канал в избранное."),
-        ("История и продолжение просмотра: ", "в разделе «История» хранятся недавно открытые фильмы, каналы и сериалы. Если вы остановили просмотр на середине, при следующем открытии плеер предложит продолжить с того же места или начать сначала."),
+    g.shot("search.jpg", "Экран поиска: единый стиль выдачи, постеры, фильтр источников и масштаб шрифта", 158.0, 108.0)
+    g.bullets([
+        ("Панель над результатами: ", "позволяет переключать вид (плитка / список), фильтровать по источнику через раскрывающийся список (по умолчанию «Все») и менять размер шрифта."),
+        ("Голосовой ввод и телефон: ", "нажмите кнопку микрофона для голосового поиска с Magic Remote либо кнопку «С телефона», чтобы набрать длинное название на смартфоне."),
+        ("Настоящая история запросов: ", "под строкой поиска хранятся только ваши реальные последние запросы — их можно повторить в одно нажатие."),
+        ("«Избранное» и «Вы смотрели»: ", "оба ряда находятся внизу Главной. В «Вы смотрели» сохраняется прогресс сериалов, а карточки из избранного отмечены звёздочкой."),
     ])
-    doc.add_page_break()
+    g.page_break()
 
-    # 7. Управление с телефона
-    add_h1(doc, "7. Управление с телефона", "Загрузка файлов, поиск и резервная копия")
-    add_para(
-        doc,
-        "Нажмите кнопку «С телефона» в разделах «Источники», «Поиск» или «Модули». Телевизор покажет "
-        "QR-код — наведите на него камеру смартфона (телефон и телевизор должны быть подключены к одному Wi-Fi). "
-        "На открывшейся странице доступны три вкладки без установки лишних программ на смартфон.",
+    # 7. Управление с телефона и резервная копия
+    g.h1("7. Управление с телефона и резервная копия", "Передача файлов и перенос настроек по QR-коду")
+    g.para(
+        "В разделах «Источники», «Поиск» и «Модули» доступна кнопка «С телефона». Отсканируйте QR-код "
+        "камерой смартфона (телефон и телевизор должны быть в одной Wi-Fi сети) — откроется удобная "
+        "веб-страница без установки дополнительных приложений на телефон.",
     )
-    add_shot(doc, "phone-page.jpg", "Страница для смартфона: поиск на ТВ, добавление плейлистов, модулей и резервная копия", 76.0)
-    add_table(
-        doc,
+    g.shot("phone-page.jpg", "Страница для смартфона: поиск, плейлисты, модули и резервная копия", 70.0, 86.0)
+    g.table(
         ["Вкладка на телефоне", "Что можно сделать"],
         [
-            ("Плейлисты и поиск", "Ввести запрос для поиска на телевизоре, вставить ссылку на плейлист или выбрать готовый файл с телефона — тип файла определится автоматически."),
-            ("Модули", "Отправить на телевизор дополнительные модули или файлы оформления (скины)."),
-            ("Резервная копия", "Сохранить архив со всеми настройками, плейлистами, избранным и историей на смартфон или восстановить всё на другом телевизоре."),
+            ("Плейлисты и поиск", "Отправить поисковый запрос на экран ТВ, вставить ссылку на плейлист или загрузить готовый файл с телефона."),
+            ("Модули", "Установить дополнительные модули (.zip) или темы оформления."),
+            ("Резервная копия", "Сохранить и восстановить настройки (включая пропуск заставок и субтитры), источники, избранное, историю, прогресс сериалов и свои скины."),
         ],
         [52.0, 122.0],
     )
-    add_note_box(
-        doc,
+    g.note_box(
         "Полезно знать",
         [
             "Страница с телефона работает только пока на экране телевизора открыто окно с QR-кодом.",
-            "Если вы часто тестируете новые настройки или обновляете телевизор, заранее сохраните резервную копию на телефон — восстановление занимает несколько секунд.",
+            "Перед переустановкой приложения или переходом на другой телевизор сохраните резервную копию на смартфон — восстановление займёт несколько секунд.",
         ],
     )
-    doc.add_page_break()
+    g.page_break()
 
-    # 8. Плеер, озвучка и субтитры
-    add_h1(doc, "8. Плеер, звук и субтитры", "Управление просмотром, дорожки и торренты")
-    add_para(
-        doc,
-        "Во время просмотра интерфейс скрывается, чтобы ничего не отвлекало от экрана. Нажмите любую стрелку "
-        "или ОК на пульте, чтобы показать полосу времени и панель кнопок. Ненужные кнопки (например, выбор "
-        "качества или субтитров, если в фильме только одна дорожка) автоматически скрываются.",
+    # 8. Плеер, главы, озвучка и субтитры
+    g.h1("8. Плеер, главы, звук и субтитры", "Обновлённое управление просмотром и торренты")
+    g.para(
+        "В версии 4.7.0 кнопки управления плеером стали крупнее и получили понятные подписи. Панель "
+        "автоматически скрывает кнопки, которые не нужны для текущего видео (например, «Пред.» / «След.» "
+        "для одиночного фильма, «Главы» при отсутствии глав, «Аудио» или «Субтитры» без доп. дорожек).",
     )
-    add_shot(doc, "player.jpg", "Плеер: панель управления, полоса перемотки и отображение субтитров поверх видео", 162.0)
-    add_h2(doc, "Понятный выбор озвучки и субтитров")
-    add_para(
-        doc,
-        "Меню выбора звука показывает понятные названия дорожек: язык, студию озвучки, формат и число каналов "
-        "(например, 5.1 или стерео). Плеер также умеет показывать встроенные субтитры даже в тех форматах "
-        "видеофайлов, где стандартный плеер телевизора их не видит.",
-    )
-    add_shot_pair(
-        doc,
-        "player-audio-dialog.jpg", "Меню аудиодорожек с языком, студией и параметрами звука",
+    g.shot("player.jpg", "Обновлённый плеер: крупные кнопки с подписями, «Главы», «Заставка» и бейдж источника", 158.0, 92.0)
+    g.shot_pair(
+        "player-audio-dialog.jpg", "Меню аудиодорожек с форматом и каналами",
         "player-subtitles-dialog.jpg", "Меню субтитров с разделением на форсированные и полные",
+        max_h_mm=60.0,
     )
-    add_bullets(doc, [
-        ("Форсированные и полные субтитры: ", "дорожки с пометкой «форсированные (только надписи)» переводят лишь титры, вывески и иностранную речь и молчат во время обычных диалогов. Чтобы видеть все диалоги, выбирайте дорожки ниже по списку (полные или SDH)."),
-        ("Торренты без лишних серверов: ", "встроенный механизм воспроизводит торрент-раздачи прямо на телевизоре. Перед началом показа отображаются прогресс подготовки, скорость и число доступных источников (сидов)."),
-        ("Инфо-панель (кнопка «i» или Info): ", "показывает параметры видео, режим воспроизведения и текущую нагрузку на телевизор."),
+    g.bullets([
+        ("Главы и режимы экрана: ", "кнопка «Главы» открывает быстрый переход по главам файла; кнопка «Формат» переключает режимы масштабирования, включая просмотр без чёрных полос."),
+        ("Индикация действий: ", "при паузе и запуске на экране на 2 секунды появляется текстовая плашка «Пауза» / «Пуск»."),
+        ("Запоминание дорожек: ", "выбранная озвучка и субтитры автоматически запоминаются для следующих серий этого сериала."),
+        ("Встроенные торренты: ", "движок стал стабильнее при перемотке и после пропуска заставок; при буферизации отображаются прогресс, кэш, скорость и число сидов."),
     ])
-    add_h2(doc, "Настройка внешнего вида и синхронизации субтитров")
-    add_para(
-        doc,
-        "Во время просмотра откройте меню субтитров (кнопка «Субтитры» на панели плеера или жёлтая кнопка пульта) "
-        "и выберите пункт «Настройки субтитров». Все изменения применяются мгновенно и сохраняются автоматически. "
-        "Если в момент настройки нет активной реплики, на экране отображается предпросмотр «Пример субтитров».",
+    g.shot_pair(
+        "player-sub-settings.jpg", "Настройки субтитров с живым предпросмотром и цветными кнопками",
+        "player-chapters.jpg", "Список глав внутри видеофайла",
+        max_h_mm=60.0,
     )
-    add_table(
-        doc,
-        ["Параметр", "Диапазон и шаг", "По умолчанию", "Назначение"],
+    g.table(
+        ["Параметр субтитров", "Диапазон и шаг", "По умолчанию", "Назначение"],
         [
-            ("Размер шрифта (A- / A+)", "60% – 200% (шаг 10%)", "100%", "Делает текст субтитров крупнее или компактнее."),
-            ("Междустрочный интервал (- / +)", "100% – 220% (шаг 10%)", "130%", "Регулирует расстояние между строками при многострочных репликах."),
-            ("Положение (снизу) (- / +)", "2% – 40% (шаг 2%)", "6%", "Поднимает или опускает субтитры относительно нижнего края экрана."),
-            ("Задержка (- / +)", "−30,0 с – +30,0 с (шаг 0,5 с)", "0 с", "Сдвигает субтитры по времени для синхронизации с речью (в том числе на паузе)."),
-            ("Фон подложки (- / +)", "0% – 90% (шаг 10%)", "60%", "Настраивает прозрачность тёмной плашки под текстом."),
-            ("Цвет текста", "Белый / Жёлтый / Голубой / Зелёный", "Белый", "Выбирает наиболее комфортный цвет для чтения."),
-            ("Сбросить по умолчанию", "Кнопка", "—", "Возвращает все параметры субтитров к исходным значениям."),
+            ("Размер шрифта (A− / A+)", "60% – 200% (шаг 10%)", "100%", "Делает текст крупнее или компактнее."),
+            ("Междустрочный интервал", "100% – 220% (шаг 10%)", "130%", "Расстояние между строками."),
+            ("Положение (снизу)", "2% – 40% (шаг 2%)", "6%", "Высота субтитров над краем экрана."),
+            ("Задержка (− / +)", "−30,0 с – +30,0 с (шаг 0,5 с)", "0 с", "Синхронизация с речью."),
+            ("Фон подложки", "0% – 90% (шаг 10%)", "60%", "Прозрачность тёмной плашки."),
+            ("Цвет текста", "Белый / Жёлтый / Голубой / Зелёный", "Белый", "Кнопки окрашены в цвет текста."),
         ],
-        [44, 42, 24, 62],
+        [44, 44, 24, 62],
     )
-    doc.add_page_break()
+    g.page_break()
 
-    # 9. Подключение JacRed и Jackett
-    add_h1(doc, "9. Поисковики JacRed и Jackett", "Подключение ваших личных серверов поиска")
-    add_para(
-        doc,
-        "В приложении уже установлены расширения для поиска через личные серверы JacRed и Jackett, которые "
-        "помогают кнопке «Найти ещё» находить ещё больше вариантов фильмов и сериалов. По умолчанию адреса "
-        "и ключи доступа в них пустые — для работы нужно указать данные именно вашего сервера.",
+    # 9. Умный пропуск заставок, превью и редактор
+    g.h1("9. Умный пропуск заставок и превью", "Автоматический пропуск и ручной редактор таймкодов")
+    g.para(
+        "Во время просмотра сериалов и аниме плеер автоматически находит вступительную заставку, повторы "
+        "(«Ранее в сериале») и финальные титры. Перед пропуском появляется кнопка «Отмена», которая плавно "
+        "заполняется цветом: если не нажимать её, пропуск (или переход к следующей серии в титрах) сработает сам.",
     )
-    add_shot(doc, "modules-jacred.jpg", "Раздел «Модули → Управление модулями»: поля настройки Jackett и JacRed", 162.0)
-    add_h2(doc, "Как настроить поиск")
-    add_bullets(doc, [
-        ("1. Откройте раздел «Модули». ", "Перейдите в «Модули» через левое меню и откройте список «Управление модулями»."),
-        ("2. Настройка Jackett. ", "Укажите адрес вашего сервера Jackett в домашней сети или интернете и вставьте ключ доступа (API-ключ), который отображается в личном кабинете Jackett. Поле «Индексеры» можно оставить со значением all для поиска по всем трекерам сразу или перечислить нужные через запятую."),
-        ("3. Настройка JacRed. ", "Укажите адрес вашего сервера или нескольких зеркал через запятую. Если ваш сервер защищён ключом доступа, введите его в поле «API-ключ»."),
-        ("4. Фильтр результатов. ", "При желании измените минимальное количество раздающих (сидов) и максимальное число строк в результатах поиска."),
-    ])
-    add_note_box(
-        doc,
-        "Рекомендации по подключению",
+    g.note_box(
+        "Откуда берутся таймкоды и почему в российских сериалах нужен ручной режим",
         [
-            "Пока поля адреса пусты, поисковики не активны и не замедляют открытие карточек фильмов.",
-            "Самый быстрый способ ввести длинный ключ доступа — открыть поиск или клавиатуру телевизора с телефона.",
-            "Если сервер расположен у вас дома на компьютере или сетевом хранилище, убедитесь, что компьютер и телевизор находятся в одной домашней сети.",
+            "Сначала плеер ищет главы, вшитые в сам видеофайл — они наиболее точны именно для этой раздачи.",
+            "Если глав нет, используются открытые базы таймкодов (включая базу для аниме). Они наполняются преимущественно международным сообществом, поэтому лучше всего работают на зарубежных сериалах.",
+            "В 1-й серии 1-го сезона превью автоматически не пропускается. В 1-й серии нового сезона (2-го и далее) время на отмену увеличивается в 3 раза. При перемотке назад автопропуск повторно не мешает.",
         ],
     )
-    doc.add_page_break()
-
-    # 10. Настройки, оформление и защита
-    add_h1(doc, "10. Настройки, темы и защита", "Персонализация интерфейса и родительский контроль")
-    add_para(
-        doc,
-        "Все общие параметры приложения удобно разделены на пять вкладок в разделе «Настройки». Изменения "
-        "применяются сразу и сохраняются автоматически.",
+    g.h2("Ручной редактор «Заставка» прямо в плеере")
+    g.para(
+        "Для российских сериалов, редких раздач или случаев со смещёнными метками нажмите кнопку «Заставка» "
+        "на нижней панели плеера. Откроется полупрозрачное окно поверх видео — заданные интервалы сохраняются "
+        "для всего сериала и имеют приоритет выше автоматических баз.",
     )
-    add_shot(doc, "settings.jpg", "Экран настроек: пять разделов для управления языком, плеером и внешним видом", 158.0)
-    add_table(
-        doc,
-        ["Раздел настроек", "Что можно настроить"],
+    g.shot("player-intro-editor.jpg", "Окно настройки пропуска: переключатель «Заставка / Превью», таймкоды 00:00, перемотка и тест", 158.0, 96.0)
+    g.bullets([
+        ("Переключатель «Заставка | Превью»: ", "стрелки ←/→ в верхнем ряду мгновенно переключают вкладку; зелёная точка показывает, что интервал уже сохранён."),
+        ("Выбор начала и конца: ", "по умолчанию стоят нули (00:00). Нажимайте «Задать текущую позицию», регулируйте стрелками −/+ (при удержании шаг ускоряется) или нажмите на сам таймкод для ручного ввода."),
+        ("Навигация по кадрам: ", "кнопки −30 / −10 / −5 / Пауза / +5 / +10 / +30 с позволяют найти точный кадр, не закрывая окно."),
+        ("«Запустить тест» и «Сохранить»: ", "кнопка теста отматывает видео на 25 секунд до начала интервала и показывает, как сработает плашка пропуска; «Сбросить» очищает текущую вкладку."),
+    ])
+    g.shot("settings-playback.jpg", "Настройки → Воспроизведение: параметры умного пропуска заставок и превью", 152.0, 76.0)
+    g.page_break()
+
+    # 10. Модули, JacRed, Jackett и защита
+    g.h1("10. Модули, JacRed и Jackett", "Вложенная структура раздела и подключение поисковиков")
+    g.para(
+        "В версии 4.7.0 раздел «Модули» переработан: вместо длинного каскадного списка теперь используется "
+        "понятная вложенная навигация. Служебный пункт обновления модулей скрыт из интерфейса.",
+    )
+    g.shot("modules.jpg", "Корень раздела «Модули»: установленные модули, управление и способы установки", 158.0, 88.0)
+    g.shot_pair(
+        "modules-manage.jpg", "Управление модулями (настройки JacRed, Jackett, Filmix и др.)",
+        "modules-jacred.jpg", "Настройки поисковика JacRed внутри модуля",
+        max_h_mm=66.0,
+    )
+    g.bullets([
+        ("Об установленных модулях: ", "вложенные подразделы «Движки», «Парсеры», «Плагины» и «Скины» с версией и статусом каждого модуля."),
+        ("Управление модулями: ", "настройка параметров активных расширений — серверов JacRed и Jackett, авторизации Filmix, внешнего TorrServe и родительского контроля."),
+        ("Как подключить JacRed / Jackett: ", "откройте «Управление модулями», выберите нужный поисковик, укажите адрес сервера (в JacRed можно несколько через запятую) и при необходимости API-ключ."),
+        ("Родительский контроль: ", "позволяет задать 4-значный PIN-код на вход в приложение."),
+    ])
+    g.page_break()
+
+    # 11. Настройки и оформление
+    g.h1("11. Настройки и оформление", "Упрощённые вкладки, темы и быстрые переключатели")
+    g.para(
+        "Раздел «Настройки» очищен от редко используемых пунктов и разделён на пять понятных вкладок. "
+        "Все булевые параметры теперь переключаются одним нажатием с наглядным индикатором "
+        "(«● Включено» / «● Выключено»).",
+    )
+    g.shot("settings.jpg", "Настройки → Интерфейс: быстрые переключатели, «Анимации» выключены по умолчанию", 158.0, 92.0)
+    g.table(
+        ["Вкладка настроек", "Что находится внутри"],
         [
-            ("Общие", "Язык меню (русский / английский), часовой пояс для часов и телепрограммы, экран при запуске."),
-            ("Воспроизведение", "Предпочтительный режим плеера, качество видео, размер буфера, автозапуск и автоматический переход к следующей серии."),
-            ("Интерфейс", "Общий масштаб экрана, выбор экранной клавиатуры (системная или встроенная), время включения заставки, 10 тем оформления, цвет выделения, анимации и скрытие курсора."),
-            ("Источники и данные", "Общая телепрограмма, частота обновления плейлистов, принудительное обновление всех списков и очистка кэша."),
-            ("О приложении", "Версия программы, проверка обновлений, проверка состояния системы, обратная связь и сброс к начальным настройкам."),
+            ("Общие", "Язык интерфейса (русский / английский) и часовой пояс для часов и телепрограммы."),
+            ("Воспроизведение", "Включение пропуска заставок и превью, время ожидания кнопки «Отмена», задержка ×3 для 1-й серии нового сезона и минимальная длительность заставки."),
+            ("Интерфейс", "Масштаб интерфейса, выбор клавиатуры (системная webOS или встроенная), заставка OLED, 10 тем оформления, акцентный цвет и переключатель «Анимации» (по умолчанию выключен для более быстрой работы на ТВ)."),
+            ("Источники и данные", "Адреса EPG, обновление всех источников, очистка кэша, создание и восстановление резервной копии."),
+            ("О приложении", "Версия (4.7.0), проверка обновлений (включая автопроверку при запуске), диагностика, обратная связь, лицензии и сброс настроек."),
         ],
         [44.0, 130.0],
     )
-    add_shot_pair(
-        doc,
-        "skin-gallery.jpg", "Десять встроенных тем оформления на любой вкус",
-        "screensaver.jpg", "Тёмная заставка с часами для защиты экрана от выгорания",
+    g.shot_pair(
+        "skin-gallery.jpg", "Встроенные темы оформления (скины)",
+        "screensaver.jpg", "Тёмная OLED-заставка с часами",
+        max_h_mm=60.0,
     )
-    add_note_box(
-        doc,
-        "Дополнительные удобства",
-        [
-            "Если стандартная клавиатура телевизора кажется неудобной, в разделе «Интерфейс» можно переключиться на компактную встроенную клавиатуру.",
-            "В разделе «Модули → Управление модулями → Родительский контроль» можно установить 4-значный PIN-код, чтобы защитить вход в приложение от детей.",
-            "Чёрная заставка автоматически включается при бездействии (по умолчанию через 5 минут) и смещает часы раз в минуту для защиты OLED-экранов.",
-        ],
-    )
-    doc.add_page_break()
+    g.page_break()
 
-    # 11. Пульт ДУ, поддержка и частые вопросы
-    add_h1(doc, "11. Пульт и поддержка", "Горячие кнопки, обратная связь и помощь")
-    add_table(
-        doc,
+    # 12. Пульт ДУ, поддержка и частые вопросы
+    g.h1("12. Пульт и поддержка", "Горячие кнопки, обратная связь и ответы на вопросы")
+    g.table(
         ["Кнопка на пульте", "Назначение"],
         [
-            ("Стрелки (↑ ↓ ← →)", "Перемещение по карточкам и меню; во время просмотра ←/→ перематывают фильм (несколько нажатий суммируются), ↓ открывает нижние кнопки, ↑ возвращает к полосе времени."),
-            ("ОК (Центр)", "Открыть фильм или канал, подтвердить выбор; долгое удержание ОК на карточке добавляет в «Избранное», а на плейлисте — открывает меню действий."),
-            ("Назад (Back)", "Вернуться на предыдущий экран, закрыть всплывающее меню или выйти из плеера."),
-            ("Menu / Info", "Меню действий для источника в каталоге; во время просмотра — окно информации о видео и состоянии телевизора."),
-            ("Красная / Зелёная (в источниках)", "Красная — удалить выбранный плейлист; Зелёная — обновить список каналов или каталог."),
-            ("Цветные кнопки (в плеере)", "Красная — Избранное; Зелёная — выбор озвучки; Жёлтая — субтитры; Синяя — выбор качества видео."),
-            ("CH+ / CH−", "Переключение телеканалов или серий; в длинных списках — быстрое перелистывание по 10 строк."),
+            ("Стрелки (↑ ↓ ← →)", "Перемещение по меню и карточкам; в плеере ←/→ перематывают видео, ↓ открывает нижнюю панель кнопок, ↑ возвращает к полосе времени."),
+            ("ОК (Центр)", "Открыть элемент или подтвердить; долгое удержание ОК на карточке добавляет в «Избранное», на источнике — открывает меню действий."),
+            ("Назад (Back)", "Вернуться на предыдущий экран, закрыть всплывающее окно или выйти из плеера."),
+            ("Menu / Info", "Меню источника в каталоге; во время просмотра — панель информации о видео и потоке."),
+            ("Красная / Зелёная (в источниках)", "Красная — удалить источник; Зелёная — обновить список."),
+            ("Цветные кнопки (в плеере)", "Красная — Избранное; Зелёная — аудиодорожка; Жёлтая — субтитры; Синяя — качество видео."),
+            ("CH+ / CH−", "Переключение каналов или серий; в длинных списках — быстрая прокрутка."),
         ],
-        [54.0, 120.0],
+        [56.0, 118.0],
     )
-    add_shot(doc, "feedback.jpg", "Настройки → О приложении → Обратная связь: быстрый переход в Telegram @sergplayer_bot", 132.0)
-
-    add_h2(doc, "Ответы на частые вопросы")
-    add_table(
-        doc,
+    g.shot("feedback.jpg", "Настройки → О приложении → Обратная связь: Telegram @sergplayer_bot", 118.0, 74.0)
+    g.h2("Ответы на частые вопросы")
+    g.table(
         ["Ситуация", "Как решить"],
         [
-            ("Включены первые субтитры в списке, но диалоги не переводятся", "Первые 1–2 дорожки в фильмах часто бывают «форсированными (только надписи)» и срабатывают только на титрах и вывесках. Откройте меню субтитров и выберите полную дорожку ниже по списку."),
-            ("Кнопка «Найти ещё» не показывает результаты из JacRed или Jackett", "Откройте «Модули → Управление модулями» и проверьте, что указан правильный адрес вашего сервера и ключ доступа, а сам сервер включён и доступен из домашней сети."),
-            ("Торрент долго запускается или прерывается при перемотке", "Проверьте количество сидов (источников) в названии раздачи и стабильность подключения к интернету (для фильмов высокого качества лучше использовать кабель или Wi-Fi 5 ГГц)."),
-            ("Не открывается добавленный с телефона плейлист", "Проверьте правильность ссылки на плейлист и подключение телевизора к интернету, затем нажмите «Обновить» на карточке источника."),
-            ("Через несколько недель приложение пропало с экрана телевизора", "Истёк срок сессии режима разработчика LG. Откройте Developer Mode на ТВ, продлите или включите режим снова, установите приложение заново и при необходимости восстановите резервную копию с телефона."),
+            ("Автопропуск не срабатывает на российском сериале", "Откройте кнопку «Заставка» на панели плеера и один раз задайте интервалы вручную — они сохранятся для всех серий этого сериала."),
+            ("Включены субтитры, но диалоги не переводятся", "Первые дорожки часто бывают «форсированными» (только надписи). Выберите полную дорожку ниже по списку в меню субтитров."),
+            ("Не работает «Найти ещё» через JacRed / Jackett", "Проверьте в «Модули → Управление модулями», что указаны верный адрес сервера и ключ доступа, а сервер запущен."),
+            ("При перемотке торрента картинка долго готовится", "В версии 4.7.0 улучшена стабильность движка при перемотке. Если задержка остаётся, проверьте число сидов и стабильность Wi-Fi / кабеля."),
+            ("Через месяц приложение пропало с ТВ", "Истёк таймер Developer Mode LG. Продлите сессию, переустановите .ipk и при необходимости восстановите резервную копию с телефона."),
+            ("Хочу более плавные анимации меню", "Включите «Настройки → Интерфейс → Анимации» (в 4.7.0 по умолчанию выключены для скорости)."),
         ],
         [58.0, 116.0],
     )
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    target = OUT
-    try:
-        doc.save(str(target))
-    except PermissionError:
-        target = ROOT / "docs" / "sergPlayer_rukovodstvo_v4.6.43_user.docx"
-        doc.save(str(target))
-    print(f"Saved DOCX: {target} ({target.stat().st_size // 1024} KB)")
+    g.save()
 
 
 if __name__ == "__main__":
-    build_doc()
+    build_guide()

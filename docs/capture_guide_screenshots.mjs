@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
- * Captures fresh 1600x900 Russian UI screenshots of the v4.6.43 --full build
- * (all 16 embedded modules active, including user-configurable JacRed & Jackett)
- * for the user documentation docx.
+ * Captures fresh 1600x900 Russian UI screenshots of the v4.7.0 --full build
+ * (all embedded modules active) for the user documentation docx & pdf.
  */
 import http from 'node:http';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -14,9 +13,30 @@ const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..');
 const BUILT_DIR = join(ROOT, 'MyTVApp');
 const MODULES_DIR = join(ROOT, 'modules');
 const MODULES_DIST = join(MODULES_DIR, 'dist');
-const ASSETS_DIR = String.raw`C:\Users\serge\.gemini\antigravity\brain\6b4440f1-9f46-4cf4-8eda-64ce030ea192\scratch\assets`;
-const OUT_DIR = join(ROOT, 'docs', 'screenshots', 'guide-v4.6.43');
+const PUBLIC_DIR = join(ROOT, 'app', 'public');
+const OUT_DIR = join(ROOT, 'docs', 'screenshots', 'guide-v4.7.0');
 mkdirSync(OUT_DIR, { recursive: true });
+
+const MOCK_ASSET_MAP = {
+  'player-still.jpg': ['classic-background.jpg', 'skin-ocean.jpg'],
+  'poster1.jpg': ['skin-ocean.jpg', 'poster-placeholder.jpg'],
+  'poster2.jpg': ['skin-forest.jpg', 'poster-placeholder.jpg'],
+  'poster3.jpg': ['skin-graphite.jpg', 'poster-placeholder.jpg'],
+  'poster4.jpg': ['skin-neon.jpg', 'poster-placeholder.jpg'],
+  'poster5.jpg': ['skin-wine.jpg', 'poster-placeholder.jpg'],
+  'poster6.jpg': ['skin-sand.jpg', 'poster-placeholder.jpg'],
+  'poster7.jpg': ['skin-midnight.jpg', 'poster-placeholder.jpg'],
+  'poster8.jpg': ['skin-ocean.jpg', 'poster-placeholder.jpg'],
+};
+
+function resolvePublicAsset(fname) {
+  const candidates = MOCK_ASSET_MAP[fname] || [fname, 'poster-placeholder.jpg'];
+  for (const name of candidates) {
+    const full = join(PUBLIC_DIR, name);
+    if (existsSync(full)) return full;
+  }
+  return '';
+}
 
 const requireApp = createRequire(join(ROOT, 'app', 'package.json'));
 const { chromium } = requireApp('playwright');
@@ -294,19 +314,11 @@ function startServer(fullZips) {
           return;
         }
       }
-      if (pathname.startsWith('/assets/mock/')) {
-        const fname = pathname.slice('/assets/mock/'.length);
-        const fpath = join(ASSETS_DIR, fname);
-        if (existsSync(fpath)) {
-          res.writeHead(200, { 'Content-Type': MIME[extname(fpath).toLowerCase()] || 'application/octet-stream', 'Access-Control-Allow-Origin': '*' });
-          res.end(readFileSync(fpath));
-          return;
-        }
-      }
-      if (pathname.startsWith('/mock-assets/')) {
-        const fname = pathname.slice('/mock-assets/'.length);
-        const fpath = join(ASSETS_DIR, fname);
-        if (existsSync(fpath)) {
+      if (pathname.startsWith('/assets/mock/') || pathname.startsWith('/mock-assets/')) {
+        const prefix = pathname.startsWith('/assets/mock/') ? '/assets/mock/' : '/mock-assets/';
+        const fname = pathname.slice(prefix.length);
+        const fpath = resolvePublicAsset(fname);
+        if (fpath) {
           res.writeHead(200, { 'Content-Type': MIME[extname(fpath).toLowerCase()] || 'application/octet-stream', 'Access-Control-Allow-Origin': '*' });
           res.end(readFileSync(fpath));
           return;
@@ -483,7 +495,13 @@ async function main() {
 
     // 0. Home screen ("Главная" — LIVE catalog with real posters)
     await page.waitForSelector('.tile', { timeout: 20_000 });
+    await page.waitForFunction(
+      () => !document.querySelector('.boot-preloader, .cat-preloader, [data-preloader]'),
+      null,
+      { timeout: 10_000 },
+    ).catch(() => {});
     await waitForVisibleImages(page, 6, 15_000);
+    await page.waitForTimeout(800);
     await shot(page, 'home.jpg');
 
     const sampleTitle = await page.evaluate(() => {
@@ -558,64 +576,53 @@ async function main() {
 
     // 6. Search screen using live query word + wait for results
     await page.evaluate((q) => window.__asp.navigate({ name: 'search', query: q }), sampleTitle);
-    await page.waitForSelector('.list-row:visible', { timeout: 10_000 });
+    await page.waitForSelector('.portal-row:visible, .list-row:visible, .tile:visible', { timeout: 10_000 }).catch(() => {});
     await page.waitForFunction(
-      () => !document.body.innerText.includes('Ищем в поисковых системах'),
+      () => !document.querySelector('.search-progress-box'),
       null,
       { timeout: 10_000 },
     ).catch(() => {});
+    await waitForVisibleImages(page, 1, 8_000);
     await page.waitForTimeout(500);
     await shot(page, 'search.jpg');
 
-    // 7. Modules screen (groups + plugins expanded)
+    // 7. Modules screen (root v4.7.0 nested layout)
     await page.evaluate(() => window.__asp.navigate({ name: 'modules' }));
     await page.waitForSelector('.screen:visible', { timeout: 8000 });
-    await page.waitForTimeout(400);
-    const pluginsRow = page.locator('.list-row:visible', { hasText: /Плагины/i }).first();
-    if (await pluginsRow.count()) await pluginsRow.click();
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(450);
     await shot(page, 'modules.jpg');
 
-    // 8. Modules settings: capture Jackett and JacRed settings sections
-    await page.evaluate(() => {
-      const headings = Array.from(document.querySelectorAll('.settings-group-title'));
-      const target = headings.find((el) => /Jackett/i.test(el.textContent || ''));
-      if (target) target.scrollIntoView({ block: 'center' });
-    });
+    // 8. Nested "Управление модулями" and JacRed settings page
+    await page.evaluate(() => window.__asp.navigate({ name: 'modules', section: 'manage' }));
+    await page.waitForSelector('.list-row:visible', { timeout: 8000 }).catch(() => {});
     await page.waitForTimeout(400);
-    await shot(page, 'modules-searchers.jpg');
+    await shot(page, 'modules-manage.jpg');
 
-    await page.evaluate(() => {
-      const headings = Array.from(document.querySelectorAll('.settings-group-title'));
-      const target = headings.find((el) => /JacRed/i.test(el.textContent || ''));
-      if (target) target.scrollIntoView({ block: 'center' });
-    });
-    await page.waitForTimeout(400);
+    await page.evaluate(() => window.__asp.navigate({ name: 'modules', moduleId: 'sp.searcher.jacred' }));
+    await page.waitForSelector('.list-row:visible, .screen:visible', { timeout: 8000 }).catch(() => {});
+    await page.waitForTimeout(450);
     await shot(page, 'modules-jacred.jpg');
 
-    // 9. Settings screen
+    // 9. Settings screen — Воспроизведение (smart skip 1-click toggles) & Интерфейс (animations off)
     await page.evaluate(() => window.__asp.navigate({ name: 'settings' }));
-    await page.waitForTimeout(500);
-    await shot(page, 'settings.jpg');
+    await page.waitForTimeout(450);
 
-    // 10. Skin picker dialog (under Интерфейс tab)
-    const ifaceTab = page.locator('button', { hasText: /^Интерфейс$/i }).first();
-    if (await ifaceTab.count()) {
-      await ifaceTab.click();
-      await page.waitForTimeout(300);
-      const skinRow = page.locator('.list-row', { hasText: /^Скин/i }).first();
-      if (await skinRow.count()) {
-        await skinRow.click();
-        await page.waitForSelector('.dialog', { timeout: 5000 });
-        await page.waitForTimeout(300);
-        await shot(page, 'skin-picker.jpg');
-        await page.keyboard.press('Escape');
-        await page.waitForTimeout(250);
-      }
+    const playbackTab = page.locator('button.tab', { hasText: /Воспроизведение/i }).first();
+    if (await playbackTab.count()) {
+      await playbackTab.click();
+      await page.waitForTimeout(350);
+      await shot(page, 'settings-playback.jpg');
     }
 
-    // 11. Feedback dialog (under О приложении tab)
-    const aboutTab = page.locator('button', { hasText: /^О приложении$/i }).first();
+    const ifaceTab = page.locator('button.tab', { hasText: /Интерфейс/i }).first();
+    if (await ifaceTab.count()) {
+      await ifaceTab.click();
+      await page.waitForTimeout(350);
+      await shot(page, 'settings.jpg');
+    }
+
+    // 10. Feedback dialog (under О приложении tab)
+    const aboutTab = page.locator('button.tab', { hasText: /О приложении/i }).first();
     if (await aboutTab.count()) {
       await aboutTab.click();
       await page.waitForTimeout(300);
@@ -630,18 +637,32 @@ async function main() {
       }
     }
 
-    // 12. Player + Audio tracks dialog + Subtitles dialog
+    // 11. Player + Audio dialog + Subtitles dialog + Sub settings + Chapters + Intro editor
     await page.evaluate((srvBase) => {
       window.__asp.playerController.open(
-        [{
-          id: 'demo-play-1',
-          name: 'Ночной рейс (2026) WEB-DL 1080p',
-          url: `${srvBase}/mock-assets/player-still.jpg`,
-          kind: 'movie',
-        }],
-        0,
+        [
+          {
+            id: 'demo-ep-2',
+            name: 'Тихая гавань S02E02 (2026) WEB-DL 1080p',
+            url: `${srvBase}/mock-assets/player-still.jpg`,
+            kind: 'movie',
+          },
+          {
+            id: 'demo-ep-3',
+            name: 'Тихая гавань S02E03 (2026) WEB-DL 1080p',
+            url: `${srvBase}/mock-assets/player-still.jpg`,
+            kind: 'movie',
+          },
+          {
+            id: 'demo-ep-4',
+            name: 'Тихая гавань S02E04 (2026) WEB-DL 1080p',
+            url: `${srvBase}/mock-assets/player-still.jpg`,
+            kind: 'movie',
+          },
+        ],
+        1,
         'demo',
-        'Новинки',
+        'Torrent',
       );
       const v = document.querySelector('.player-video');
       if (v) {
@@ -659,14 +680,21 @@ async function main() {
         status: 'playing',
         error: undefined,
         controls: true,
+        sourceName: 'Torrent',
         width: 1920,
         height: 1080,
-        duration: 7080,
-        currentTime: 1842,
+        duration: 3120,
+        currentTime: 842,
         buffered: 240,
         videoCodec: 'H.264 / AVC',
         audioCodec: 'AC3 5.1',
-        subtitleText: '— Вы готовы к посадке, борт 412?',
+        subtitleText: '— Мы нашли записи с маяка, они всё объясняют.',
+        chapters: [
+          { startSec: 0, endSec: 42, title: 'Ранее в сериале' },
+          { startSec: 42, endSec: 124, title: 'Заставка' },
+          { startSec: 124, endSec: 2980, title: 'Основная часть' },
+          { startSec: 2980, endSec: 3120, title: 'Титры' },
+        ],
         audioIndex: 0,
         audioTracks: [
           { id: 0, name: '1. Русский · Дубляж (Flarrow Films)', detail: 'AC3 · 5.1 (6 кан.) · 48 кГц · по умолчанию' },
@@ -701,6 +729,44 @@ async function main() {
       await page.waitForSelector('.dialog', { timeout: 5000 });
       await page.waitForTimeout(300);
       await shot(page, 'player-subtitles-dialog.jpg');
+
+      const subSettingsOpt = page.locator('.dialog button', { hasText: /Настройки субтитров/i }).first();
+      if (await subSettingsOpt.count()) {
+        await subSettingsOpt.click();
+        await page.waitForSelector('.sub-settings-panel', { timeout: 5000 });
+        await page.waitForTimeout(350);
+        await shot(page, 'player-sub-settings.jpg');
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(250);
+      } else {
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(250);
+      }
+    }
+
+    const chapBtn = page.locator('.player-bottom .pbutton', { hasText: /Главы/i }).first();
+    if (await chapBtn.count()) {
+      await page.evaluate(() => {
+        window.__asp.player.value = { ...window.__asp.player.value, controls: true };
+      });
+      await page.waitForTimeout(150);
+      await chapBtn.click();
+      await page.waitForTimeout(350);
+      await shot(page, 'player-chapters.jpg');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(250);
+    }
+
+    const introBtn = page.locator('.player-bottom .pbutton', { hasText: /Заставка/i }).first();
+    if (await introBtn.count()) {
+      await page.evaluate(() => {
+        window.__asp.player.value = { ...window.__asp.player.value, controls: true, subtitleText: '' };
+      });
+      await page.waitForTimeout(150);
+      await introBtn.click();
+      await page.waitForSelector('.intro-editor-panel', { timeout: 5000 });
+      await page.waitForTimeout(350);
+      await shot(page, 'player-intro-editor.jpg');
       await page.keyboard.press('Escape');
       await page.waitForTimeout(250);
     }

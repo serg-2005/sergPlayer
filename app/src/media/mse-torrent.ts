@@ -22,6 +22,7 @@
  * are shared across all containers via the {@link Demuxer} contract.
  */
 import { logger } from '../core/logger';
+import { stripUrlCredentials } from '../core/utils';
 import { detectContainer, type Demuxer, type DemuxerInfo } from './demuxer';
 import { Mp4Demuxer } from './mp4-demux';
 import { MkvDemuxer } from './mkv-demux';
@@ -33,15 +34,21 @@ export function isTorrentStreamUrl(url: string): boolean {
   return /\/torrent\/stream\//.test(url);
 }
 
+/** URL of a stream served by an external Seedpipe server (`/stream/<40-hex-ih>/<file>`). */
+export function isSeedpipeStreamUrl(url: string): boolean {
+  return /\/stream\/[0-9a-f]{40}\/\d+(?:\/|\?|$)/i.test(url);
+}
+
 /**
  * URL eligible for the opt-in MSE remux feeder (`playerEngine === 'mse'`):
- * local torrent engine, TorrServe (`/stream/` / `/play?`), or direct HTTP(S)
+ * local torrent engine, Seedpipe, TorrServe (`/stream/` / `/play?`), or direct HTTP(S)
  * progressive video files (MP4/MKV/TS/AVI). Excludes HLS playlists (handled by hls.js).
  */
 export function isMseStreamableUrl(url: string): boolean {
   if (!/^https?:\/\//i.test(url)) return false;
   if (/\.m3u8?(?:$|[?#])/i.test(url)) return false;
   if (isTorrentStreamUrl(url)) return true;
+  if (isSeedpipeStreamUrl(url)) return true;
   if (/\/stream\/[^?]*\?/i.test(url) || /\/play\?/i.test(url)) return true;
   return /\.(?:mp4|m4v|mkv|ts|m2ts|avi)(?:$|[?#])/i.test(url);
 }
@@ -455,7 +462,11 @@ export class MseTorrentFeeder {
         if (/user-agent|referer|range/i.test(key)) continue;
         headers[key] = value;
       }
-      const response = await fetch(this.url, { headers, signal: controller.signal });
+      const { cleanUrl, authHeader } = stripUrlCredentials(this.url);
+      if (authHeader && !Object.keys(headers).some((key) => key.toLowerCase() === 'authorization')) {
+        headers.Authorization = authHeader;
+      }
+      const response = await fetch(cleanUrl, { headers, signal: controller.signal });
       if (this.destroyed || controller.signal.aborted) return;
       if (!response.ok && response.status !== 206 && response.status !== 200) {
         // 416 past EOF: the media is fully downloaded (only meaningful once the

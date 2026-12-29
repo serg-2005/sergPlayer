@@ -229,7 +229,7 @@ export type Route =
   | { name: 'settings' }
   | { name: 'diagnostics' }
   | { name: 'dlna' }
-  | { name: 'modules'; moduleId?: string; section?: 'engine' | 'parser' | 'plugin' | 'skin' | 'manage' | 'installed' };
+  | { name: 'modules'; moduleId?: string; section?: 'engine' | 'parser' | 'plugin' | 'skin' | 'manage' | 'installed' | 'torrents' };
 
 /** Release/file-list page an item was played from (a file inside a torrent
  *  release). Kept in history so reopening the entry can return to the file

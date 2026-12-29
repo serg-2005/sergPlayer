@@ -2,10 +2,11 @@
 /**
  * Generates a webOS Homebrew Channel (org.webosbrew.hbchannel) repository JSON
  * from the latest GitHub Release of serg-2005/sergPlayer (or a local .ipk)
- * plus the latest webOS release of Seedpipe (lieranderl/seedpipe).
+ * plus the latest webOS releases of Seedpipe (lieranderl/seedpipe) and
+ * TorrServer (6ebeng/torrserver-webos).
  *
  * Usage:
- *   node tools/generate-hbchannel-repo.mjs [--repo owner/name] [--out-dir dir] [--no-seedpipe] [--seedpipe-repo owner/name]
+ *   node tools/generate-hbchannel-repo.mjs [--repo owner/name] [--out-dir dir] [--no-seedpipe] [--seedpipe-repo owner/name] [--no-torrserver] [--torrserver-repo owner/name]
  *   node tools/generate-hbchannel-repo.mjs --local-ipk path/to/file.ipk [--out-dir dir]
  */
 
@@ -24,6 +25,12 @@ const SEEDPIPE_TITLE = 'Seedpipe';
 const SEEDPIPE_DESCRIPTION = 'Torrent streaming server';
 const SEEDPIPE_IPK_RE = /^seedpipe-.*-lg-webos\.ipk$/i;
 
+const DEFAULT_TORRSERVER_REPO = '6ebeng/torrserver-webos';
+const TORRSERVER_ID = 'com.torrserver.app';
+const TORRSERVER_TITLE = 'TorrServer';
+const TORRSERVER_DESCRIPTION = 'TorrServer torrent streaming server for webOS';
+const TORRSERVER_IPK_RE = /^com\.torrserver\.app_.*\.ipk$/i;
+
 function parseArgs(argv) {
   const opts = {
     repo: process.env.GITHUB_REPOSITORY || 'serg-2005/sergPlayer',
@@ -32,6 +39,8 @@ function parseArgs(argv) {
     tag: '',
     includeSeedpipe: true,
     seedpipeRepo: DEFAULT_SEEDPIPE_REPO,
+    includeTorrServer: true,
+    torrserverRepo: DEFAULT_TORRSERVER_REPO,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -41,6 +50,8 @@ function parseArgs(argv) {
     else if (arg === '--tag' && argv[i + 1]) opts.tag = argv[++i];
     else if (arg === '--no-seedpipe') opts.includeSeedpipe = false;
     else if (arg === '--seedpipe-repo' && argv[i + 1]) opts.seedpipeRepo = argv[++i];
+    else if (arg === '--no-torrserver') opts.includeTorrServer = false;
+    else if (arg === '--torrserver-repo' && argv[i + 1]) opts.torrserverRepo = argv[++i];
   }
   return opts;
 }
@@ -70,6 +81,17 @@ function extractSeedpipeVersion(filename, tagName) {
     if (tagMatch) return tagMatch[1];
   }
   throw new Error(`Could not determine Seedpipe webOS version from asset=${filename}, tag=${tagName}`);
+}
+
+function extractTorrServerVersion(filename, tagName) {
+  const fileMatch = String(filename || '').match(/_(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:_[A-Za-z0-9-]+)?\.ipk$/i);
+  if (fileMatch) return fileMatch[1];
+  if (tagName) {
+    const cleanTag = String(tagName).replace(/^v/i, '').trim();
+    const tagMatch = cleanTag.match(/^(\d+\.\d+\.\d+)/);
+    if (tagMatch) return tagMatch[1];
+  }
+  throw new Error(`Could not determine TorrServer webOS version from asset=${filename}, tag=${tagName}`);
 }
 
 function pickAssets(assets) {
@@ -206,6 +228,19 @@ function buildSeedpipeDescriptionMd(seedpipeRepo) {
 `;
 }
 
+function buildTorrServerDescriptionMd(torrserverRepo) {
+  return `<p align="center">
+  <img src="https://raw.githubusercontent.com/${torrserverRepo}/main/appinfo/icon.png" alt="TorrServer" width="130" />
+</p>
+
+<h1 align="center">TorrServer</h1>
+
+<p align="center">${TORRSERVER_DESCRIPTION}</p>
+
+<p align="center"><a href="https://github.com/${torrserverRepo}">https://github.com/${torrserverRepo}</a></p>
+`;
+}
+
 function buildInfoHtml(repo) {
   const rawUrl = `https://raw.githubusercontent.com/${repo}/hbchannel/repo.json`;
   return `<!doctype html>
@@ -221,7 +256,7 @@ function buildInfoHtml(repo) {
 </head>
 <body>
   <h1>sergPlayer — webOS Homebrew Channel Repository</h1>
-  <p>Репозиторий содержит пакеты <strong>sergPlayer</strong> и <strong>Seedpipe</strong> для LG webOS.</p>
+  <p>Репозиторий содержит пакеты <strong>sergPlayer</strong>, <strong>Seedpipe</strong> и <strong>TorrServer</strong> для LG webOS.</p>
   <p>Добавьте эту ссылку в настройках <strong>Homebrew Channel</strong> на ТВ (<em>Settings → Add Repository</em>):</p>
   <p><code>${rawUrl}</code></p>
   <p><a href="./repo.json">Открыть repo.json</a></p>
@@ -322,10 +357,89 @@ async function fetchSeedpipePackage({ repo, seedpipeRepo, token }) {
   }
 }
 
-function writeSeedpipeFiles(outDir, seedpipe) {
-  if (!seedpipe) return;
-  fs.writeFileSync(path.join(outDir, seedpipe.manifestFilename), `${JSON.stringify(seedpipe.manifest, null, 2)}\n`, 'utf8');
-  fs.writeFileSync(path.join(outDir, seedpipe.descriptionFilename), seedpipe.descriptionMd, 'utf8');
+function writeExtraPackageFiles(outDir, pkg) {
+  if (!pkg) return;
+  fs.writeFileSync(path.join(outDir, pkg.manifestFilename), `${JSON.stringify(pkg.manifest, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(path.join(outDir, pkg.descriptionFilename), pkg.descriptionMd, 'utf8');
+}
+
+async function fetchTorrServerPackage({ repo, torrserverRepo, token }) {
+  const manifestFilename = `${TORRSERVER_ID}.manifest.json`;
+  const descriptionFilename = `${TORRSERVER_ID}.description.md`;
+  try {
+    const releases = await fetchJson(
+      `https://api.github.com/repos/${torrserverRepo}/releases?per_page=10`,
+      token,
+    );
+    if (!Array.isArray(releases)) {
+      throw new Error(`Unexpected releases payload from ${torrserverRepo}`);
+    }
+    let chosenRelease = null;
+    let chosenAsset = null;
+    for (const rel of releases) {
+      if (!rel || rel.draft || rel.prerelease) continue;
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const asset =
+        assets.find((a) => TORRSERVER_IPK_RE.test(a?.name || '')) ||
+        assets.find((a) => /\.ipk$/i.test(a?.name || ''));
+      if (asset) {
+        chosenRelease = rel;
+        chosenAsset = asset;
+        break;
+      }
+    }
+    if (!chosenRelease || !chosenAsset) {
+      throw new Error(`No .ipk asset found in recent releases of ${torrserverRepo}`);
+    }
+
+    const version = extractTorrServerVersion(chosenAsset.name, chosenRelease.tag_name);
+    const details = await resolveAssetDetails(chosenAsset, token);
+    const manifest = {
+      id: TORRSERVER_ID,
+      version,
+      type: 'web',
+      title: TORRSERVER_TITLE,
+      appDescription: TORRSERVER_DESCRIPTION,
+      iconUri: `https://raw.githubusercontent.com/${torrserverRepo}/main/appinfo/icon.png`,
+      sourceUrl: `https://github.com/${torrserverRepo}`,
+      rootRequired: false,
+      ipkUrl: details.ipkUrl,
+      ipkHash: {
+        sha256: details.sha256,
+      },
+      ipkSize: details.ipkSize,
+    };
+    const packageEntry = buildPackageEntry({
+      repo,
+      manifest,
+      manifestFilename,
+      descriptionFilename,
+    });
+    const descriptionMd = buildTorrServerDescriptionMd(torrserverRepo);
+    console.log(
+      `[hbchannel] Resolved TorrServer: tag=${chosenRelease.tag_name}, asset=${chosenAsset.name}, v${version}, sha256=${details.sha256}`,
+    );
+    return { manifestFilename, manifest, descriptionFilename, descriptionMd, packageEntry };
+  } catch (err) {
+    console.warn(`[hbchannel] Warn: failed to fetch TorrServer from ${torrserverRepo}: ${err.message}`);
+    try {
+      const existingRepo = await fetchJson(`https://raw.githubusercontent.com/${repo}/hbchannel/repo.json`, '');
+      const existingEntry = (existingRepo?.packages || []).find((p) => p && p.id === TORRSERVER_ID);
+      if (existingEntry && existingEntry.manifest) {
+        console.warn(`[hbchannel] Fallback: preserved existing ${TORRSERVER_ID} v${existingEntry.manifest.version} from hbchannel branch`);
+        return {
+          manifestFilename,
+          manifest: existingEntry.manifest,
+          descriptionFilename,
+          descriptionMd: buildTorrServerDescriptionMd(torrserverRepo),
+          packageEntry: existingEntry,
+        };
+      }
+    } catch (fallbackErr) {
+      console.warn(`[hbchannel] Warn: fallback read from hbchannel branch failed: ${fallbackErr.message}`);
+    }
+    return null;
+  }
 }
 
 async function main() {
@@ -337,7 +451,10 @@ async function main() {
   const seedpipe = opts.includeSeedpipe
     ? await fetchSeedpipePackage({ repo: opts.repo, seedpipeRepo: opts.seedpipeRepo, token })
     : null;
-  const extraPackages = seedpipe ? [seedpipe.packageEntry] : [];
+  const torrserver = opts.includeTorrServer
+    ? await fetchTorrServerPackage({ repo: opts.repo, torrserverRepo: opts.torrserverRepo, token })
+    : null;
+  const extraPackages = [seedpipe, torrserver].filter(Boolean).map((pkg) => pkg.packageEntry);
 
   if (opts.localIpk) {
     if (!fs.existsSync(opts.localIpk)) {
@@ -365,7 +482,8 @@ async function main() {
     fs.writeFileSync(outFile, jsonText, 'utf8');
     fs.writeFileSync(path.join(opts.outDir, 'apps.json'), jsonText, 'utf8');
     fs.writeFileSync(path.join(opts.outDir, manifestFilename), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-    writeSeedpipeFiles(opts.outDir, seedpipe);
+    writeExtraPackageFiles(opts.outDir, seedpipe);
+    writeExtraPackageFiles(opts.outDir, torrserver);
     fs.writeFileSync(path.join(opts.outDir, 'description.md'), buildDescriptionMd(opts.repo), 'utf8');
     fs.writeFileSync(path.join(opts.outDir, 'index.html'), buildInfoHtml(opts.repo), 'utf8');
     console.log(`[hbchannel] Generated ${outFile} (local test: ${filename}, v${version}, sha256=${sha256}, packages=${repoPayload.packages.length})`);

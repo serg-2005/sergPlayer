@@ -99,6 +99,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     labelKey: 'backup.settingsGroup.playback',
     keys: [
       'playerEngine',
+      'torrentEnginePriority',
       'bufferSec',
       'timeoutSec',
       'quality',

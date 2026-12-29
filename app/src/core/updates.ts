@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import { STORE_SHELL } from './build';
 import { FULL_BUILD } from './build';
+import { logger } from './logger';
 import { compareSemver } from './utils';
 import { platformInfo } from './platform';
 import { startPhoneServer } from './phone-service';
@@ -208,48 +209,95 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function launchHomebrewChannel(addRepository = false): Promise<boolean> {
+const WEBOS_APP_ID_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/i;
+/** Keep live PalmServiceBridge instances rooted until their callback fires (webOS GC safety). */
+const activeLaunchBridges = new Set<unknown>();
+
+function callLunaLaunch(
+  serviceUri: string,
+  parameters: Record<string, unknown>,
+): Promise<{ ok: boolean; error?: string }> {
   return new Promise((resolve) => {
     const w = window as unknown as {
       webOS?: { service?: { request: (uri: string, opts: Record<string, unknown>) => void } };
       PalmServiceBridge?: new () => { call: (u: string, p: string) => void; onservicecallback: (r: string) => void };
     };
-    const appId = 'org.webosbrew.hbchannel';
-    const parameters: Record<string, unknown> = addRepository
-      ? { id: appId, params: { launchMode: 'addRepository', url: HBCHANNEL_REPO_URL } }
-      : { id: appId };
+    let settled = false;
+    let bridgeRef: unknown = null;
+    const finish = (ok: boolean, error?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (bridgeRef) activeLaunchBridges.delete(bridgeRef);
+      resolve({ ok, ...(error ? { error } : {}) });
+    };
+    const timer = setTimeout(() => finish(false, 'timeout'), 6000);
     if (w.webOS?.service?.request) {
       try {
-        w.webOS.service.request('luna://com.webos.applicationManager', {
+        w.webOS.service.request(serviceUri, {
           method: 'launch',
           parameters,
-          onSuccess: () => resolve(true),
-          onFailure: () => resolve(false),
+          onSuccess: () => finish(true),
+          onFailure: (err: unknown) => {
+            const msg =
+              err && typeof err === 'object' && 'errorText' in err
+                ? String((err as { errorText?: unknown }).errorText || '')
+                : String(err || 'failure');
+            finish(false, msg);
+          },
         });
         return;
-      } catch {
-        resolve(false);
+      } catch (err) {
+        finish(false, err instanceof Error ? err.message : String(err));
         return;
       }
     }
     if (w.PalmServiceBridge) {
       try {
         const bridge = new w.PalmServiceBridge();
+        bridgeRef = bridge;
+        activeLaunchBridges.add(bridge);
         bridge.onservicecallback = (res) => {
           try {
-            const parsed = JSON.parse(res) as { returnValue?: boolean };
-            resolve(parsed.returnValue !== false);
+            const parsed = JSON.parse(res) as { returnValue?: boolean; errorText?: string };
+            if (parsed.returnValue === false) finish(false, parsed.errorText || 'returnValue=false');
+            else finish(true);
           } catch {
-            resolve(false);
+            finish(false, res || 'invalid-json');
           }
         };
-        bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify(parameters));
+        bridge.call(`${serviceUri}/launch`, JSON.stringify(parameters));
         return;
-      } catch {
-        resolve(false);
+      } catch (err) {
+        finish(false, err instanceof Error ? err.message : String(err));
         return;
       }
     }
-    resolve(false);
+    finish(false, 'unavailable');
   });
+}
+
+export async function launchWebosApp(appId: string, params?: Record<string, unknown>): Promise<boolean> {
+  const cleanId = String(appId || '').trim();
+  if (!WEBOS_APP_ID_RE.test(cleanId)) return false;
+  const parameters: Record<string, unknown> = params
+    ? { id: cleanId, params }
+    : { id: cleanId };
+
+  const primary = await callLunaLaunch('luna://com.webos.applicationManager', parameters);
+  if (primary.ok) return true;
+  logger.warn('updates', `applicationManager/launch ${cleanId} failed (${primary.error || 'unknown'})`);
+  if (primary.error === 'unavailable') return false;
+
+  const fallback = await callLunaLaunch('luna://com.webos.service.applicationManager', parameters);
+  if (fallback.ok) return true;
+  logger.warn('updates', `service.applicationManager/launch ${cleanId} failed (${fallback.error || 'unknown'})`);
+  return false;
+}
+
+export function launchHomebrewChannel(addRepository = false): Promise<boolean> {
+  return launchWebosApp(
+    'org.webosbrew.hbchannel',
+    addRepository ? { launchMode: 'addRepository', url: HBCHANNEL_REPO_URL } : undefined,
+  );
 }

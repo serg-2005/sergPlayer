@@ -21,7 +21,7 @@ import { PlayerLayer } from './components/PlayerLayer';
 import { Toasts } from './Toasts';
 import { Screensaver } from './components/Screensaver';
 import { Snowfall } from './components/Snowfall';
-import { CatButterflyPreloader } from './components/CatButterflyPreloader';
+import { BusyProgressStage, CatButterflyPreloader } from './components/CatButterflyPreloader';
 import { TermsGate } from './components/TermsGate';
 import { termsAccepted } from '../core/legal';
 
@@ -85,31 +85,17 @@ function PreparingOverlay(): JSX.Element | null {
 
   if (open || !preparing) return null;
   return (
-    <div class="player-layer">
-      <div class="player-center">
-        <div class="stream-stat">
-          <div class="spinner" style={{ margin: '0 auto 0.9rem' }} />
-          <div class="stream-stat-title">{t('player.torrentBuffering')}</div>
-          {preparing.title ? <div class="stream-stat-name">{preparing.title}</div> : null}
-          {preparing.detail ? <div class="stream-stat-line">{preparing.detail}</div> : null}
-          {preparing.status ? <div class="stream-stat-line">{preparing.status}</div> : null}
-          <div class="stream-stat-line" style={{ marginTop: '0.65rem', opacity: 0.72 }}>
-            {t('torrent.backToCancel')}
-          </div>
-          <div style={{ marginTop: '0.9rem' }}>
-            <button
-              class="btn"
-              onClick={() => {
-                cancelPreparing();
-                toast(t('torrent.cancelled'), 'info', 2000);
-              }}
-            >
-              {t('common.cancel')}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <BusyProgressStage
+      label={preparing.status || preparing.title || t('common.loading')}
+      title={preparing.status ? preparing.title : undefined}
+      detail={preparing.detail}
+      progress={preparing.progress}
+      cancelHint={t('torrent.backToCancel')}
+      onCancel={() => {
+        cancelPreparing();
+        toast(t('torrent.cancelled'), 'info', 2000);
+      }}
+    />
   );
 }
 /** Full-screen lock stub shown while a gate blocks the app. */

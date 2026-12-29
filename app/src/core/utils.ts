@@ -82,6 +82,29 @@ export function maskUrl(value: string): string {
     .replace(/\/(live|movie|series)\/([^/]+)\/[^/]+\//gi, '/$1/$2/***/');
 }
 
+/**
+ * Extracts HTTP Basic Auth credentials embedded in a URL (`http://user:pass@...`)
+ * so `fetch()` can send them in an `Authorization` header instead of throwing a
+ * TypeError in Chromium.
+ */
+export function stripUrlCredentials(url: string): { cleanUrl: string; authHeader?: string } {
+  if (!url || !/^https?:\/\//i.test(url) || !url.includes('@')) {
+    return { cleanUrl: url };
+  }
+  try {
+    const parsed = new URL(url);
+    if (!parsed.username && !parsed.password) return { cleanUrl: url };
+    const user = decodeURIComponent(parsed.username);
+    const pass = decodeURIComponent(parsed.password);
+    const encoded = btoa(unescape(encodeURIComponent(`${user}:${pass}`)));
+    parsed.username = '';
+    parsed.password = '';
+    return { cleanUrl: parsed.toString(), authHeader: `Basic ${encoded}` };
+  } catch {
+    return { cleanUrl: url };
+  }
+}
+
 /** Resolve a possibly relative URL against a base page URL. */
 export function resolveUrl(url: string, base?: string): string {
   if (!url) return url;

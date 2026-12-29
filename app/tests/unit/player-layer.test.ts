@@ -4,6 +4,7 @@ import { act } from 'preact/test-utils';
 import type { MediaItem } from '../../src/data/models';
 import { activeScopeId, focusElement, focusedElement } from '../../src/core/focus';
 import { installInput } from '../../src/core/input';
+import { settings } from '../../src/core/settings';
 import { playerController } from '../../src/media/player';
 import { initialPlayerState, player } from '../../src/media/player-state';
 import { closeDialog, dialogStack } from '../../src/store/ui';
@@ -494,6 +495,45 @@ describe('PlayerLayer Back handling', () => {
       expect(focusedElement()).toBe(startTimeBtn);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('hides buffering spinner when animations are disabled and shows it when enabled', async () => {
+    const prevAnimations = settings.value.animations;
+    try {
+      settings.value = { ...settings.value, animations: false };
+      player.value = {
+        ...initialPlayerState,
+        open: true,
+        item: ITEM,
+        status: 'buffering',
+        controls: false,
+      };
+      await act(() => {
+        render(h(PlayerLayer, {}), container);
+      });
+      expect(container.querySelector('.player-center .spinner')).toBeNull();
+
+      await act(() => {
+        settings.value = { ...settings.value, animations: true };
+      });
+      expect(container.querySelector('.player-center .spinner')).not.toBeNull();
+
+      await act(() => {
+        settings.value = { ...settings.value, animations: false };
+        player.value = {
+          ...player.value,
+          streamInfo: { info: { title: 'Test Torrent', status: 'Buffering' } },
+        };
+      });
+      expect(container.querySelector('.stream-stat .spinner')).toBeNull();
+
+      await act(() => {
+        settings.value = { ...settings.value, animations: true };
+      });
+      expect(container.querySelector('.stream-stat .spinner')).not.toBeNull();
+    } finally {
+      settings.value = { ...settings.value, animations: prevAnimations };
     }
   });
 });

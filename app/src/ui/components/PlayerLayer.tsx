@@ -1930,7 +1930,7 @@ export function PlayerLayer(): JSX.Element {
         <div class="player-center">
           {streamInfo ? (
             <div class="stream-stat">
-              <div class="spinner" style={{ margin: '0 auto 0.9rem' }} />
+              {settings.value.animations ? <div class="spinner" style={{ margin: '0 auto 0.9rem' }} /> : null}
               <div class="stream-stat-title">{t('player.torrentBuffering')}</div>
               {!online ? (
                 <div class="player-offline-note">
@@ -1954,7 +1954,7 @@ export function PlayerLayer(): JSX.Element {
             </div>
           ) : (
             <div style={{ textAlign: 'center' }}>
-              <div class="spinner" style={{ margin: '0 auto 0.9rem' }} />
+              {settings.value.animations ? <div class="spinner" style={{ margin: '0 auto 0.9rem' }} /> : null}
               <div style={{ color: 'rgba(255,255,255,.75)' }}>
                 {snapshot.status === 'loading' ? t('player.loading') : t('player.buffering')}
               </div>

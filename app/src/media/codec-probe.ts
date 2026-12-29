@@ -8,8 +8,9 @@
  */
 import { createFile } from 'mp4box';
 import { describeCodecs, type CodecLabels } from './codecs';
+import { stripUrlCredentials } from '../core/utils';
 import { detectContainer } from './demuxer';
-import { isTorrentStreamUrl } from './mse-torrent';
+import { isSeedpipeStreamUrl, isTorrentStreamUrl } from './mse-torrent';
 import {
   parseMkvChaptersElement,
   parseMkvContainerInfo,
@@ -35,10 +36,10 @@ export interface StreamProbeResult {
   mkv: MkvContainerInfo | null;
 }
 
-/** True for local-torrent and TorrServe URLs that support small HTTP Range reads. */
+/** True for local-torrent, Seedpipe and TorrServe URLs that support small HTTP Range reads. */
 export function isProbeableTorrentUrl(url: string): boolean {
   if (!url) return false;
-  if (isTorrentStreamUrl(url)) return true;
+  if (isTorrentStreamUrl(url) || isSeedpipeStreamUrl(url)) return true;
   return /\/stream(?:\/|\?|$)/i.test(url) && /[?&]link=/i.test(url);
 }
 
@@ -456,8 +457,13 @@ async function fetchRange(
   signal: AbortSignal,
   headers?: Record<string, string>,
 ): Promise<{ bytes: Uint8Array; total: number } | null> {
-  const response = await fetch(url, {
-    headers: buildProbeHeaders(headers, from, to),
+  const { cleanUrl, authHeader } = stripUrlCredentials(url);
+  const reqHeaders = buildProbeHeaders(headers, from, to);
+  if (authHeader && !Object.keys(reqHeaders).some((key) => key.toLowerCase() === 'authorization')) {
+    reqHeaders.Authorization = authHeader;
+  }
+  const response = await fetch(cleanUrl, {
+    headers: reqHeaders,
     signal,
     cache: 'no-store',
   });

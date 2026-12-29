@@ -21,6 +21,12 @@ export interface SelectOption {
   description?: string;
 }
 
+export interface ReorderItem {
+  id: string;
+  label: string;
+  detail?: string;
+}
+
 export type DialogRequest =
   | {
       kind: 'confirm';
@@ -38,6 +44,14 @@ export type DialogRequest =
       options: SelectOption[];
       value?: string;
       onSelect: (value: string) => void;
+    }
+  | {
+      kind: 'reorder';
+      title: string;
+      subtitle?: string;
+      items: ReorderItem[];
+      onChange: (orderedIds: string[]) => void;
+      onReset?: () => ReorderItem[];
     }
   | {
       kind: 'input';
@@ -84,6 +98,18 @@ export type DialogRequest =
   | {
       kind: 'update';
       info: UpdateInfo;
+    }
+  | {
+      kind: 'qr';
+      title: string;
+      code?: string;
+      codeLabel?: string;
+      text: string;
+      url?: string;
+      qrUrl?: string;
+      qrLabel?: string;
+      statusText?: string;
+      cancelLabel?: string;
     };
 
 export const dialogStack = signal<DialogRequest[]>([]);
