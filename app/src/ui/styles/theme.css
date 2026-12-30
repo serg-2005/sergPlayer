@@ -3381,6 +3381,11 @@ html.android-native-player .player-video {
   color: #fff;
 }
 
+.btn-countdown.focused {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(var(--accent-rgb), 0.92);
+}
+
 .btn-countdown-fill {
   position: absolute;
   top: 0;
@@ -3799,16 +3804,16 @@ html.android-native-player .player-video {
 
 .player-panel {
   position: absolute;
-  top: 5.6rem;
+  top: 4.8rem;
   right: 2.2rem;
-  width: 24rem;
-  max-height: calc(100% - 12rem);
+  width: 26rem;
+  max-height: calc(100% - 10.2rem);
   overflow-y: auto;
   border-radius: var(--radius-lg);
   border: 1px solid var(--stroke-strong);
   background: rgba(12, 18, 29, 0.96);
   box-shadow: var(--shadow-lg);
-  padding: 1.2rem;
+  padding: 1.05rem 1.2rem;
   animation: pop-in 160ms var(--ease);
 }
 
@@ -3818,16 +3823,34 @@ html.android-native-player .player-video {
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-3);
-  margin-bottom: 0.7rem;
+  margin-bottom: 0.55rem;
+}
+
+.player-info-section {
+  margin-top: 0.65rem;
+  padding-top: 0.5rem;
+  margin-bottom: 0.2rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 0.72rem;
+  font-weight: 750;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.player-info-section.is-first {
+  margin-top: 0.15rem;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .player-info-row {
   display: flex;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.42rem 0;
+  padding: 0.3rem 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  font-size: 0.88rem;
+  font-size: 0.85rem;
   color: var(--text-2);
 }
 
@@ -5243,7 +5266,7 @@ html.android-native-player .player-video {
 .home-rows-track {
   position: relative;
   padding-top: 0.2rem;
-  padding-bottom: 24rem;
+  padding-bottom: 1.5rem;
   will-change: transform;
   -webkit-transition: -webkit-transform 100ms ease-out;
   transition: transform 100ms ease-out;

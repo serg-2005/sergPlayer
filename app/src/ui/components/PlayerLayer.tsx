@@ -399,6 +399,8 @@ export function PlayerLayer(): JSX.Element {
   const nextEpisodeVisible = Boolean(
     snapshot.nextEpisodeOffer &&
     !snapshot.resumeOffer &&
+    snapshot.status !== 'loading' &&
+    snapshot.status !== 'buffering' &&
     snapshot.status !== 'error' &&
     !snapshot.channelList &&
     !snapshot.chaptersOpen &&
@@ -412,6 +414,8 @@ export function PlayerLayer(): JSX.Element {
     snapshot.skipOffer &&
     !nextEpisodeVisible &&
     !snapshot.resumeOffer &&
+    snapshot.status !== 'loading' &&
+    snapshot.status !== 'buffering' &&
     snapshot.status !== 'error' &&
     !snapshot.channelList &&
     !snapshot.chaptersOpen &&
@@ -1429,6 +1433,8 @@ export function PlayerLayer(): JSX.Element {
       {snapshot.info ? (
         <div class="player-panel">
           <div class="player-panel-title">{t('player.infoTitle')}</div>
+
+          <div class="player-info-section is-first">{t('player.infoSectionMedia')}</div>
           <div class="player-info-row">
             <span>{t('player.engineLabel')}</span>
             <b>{snapshot.engine || '—'}</b>
@@ -1464,6 +1470,53 @@ export function PlayerLayer(): JSX.Element {
             </div>
           ) : null}
           <div class="player-info-row">
+            <span>{t('player.quality')}</span>
+            <b>
+              {snapshot.levelIndex < 0
+                ? t('player.auto')
+                : snapshot.levels.find((level) => level.index === snapshot.levelIndex)?.label || '—'}
+            </b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.audio')}</span>
+            <b>{currentAudio ? currentAudio.name : '—'}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.subtitles')}</span>
+            <b>{currentSubtitle ? currentSubtitle.name : t('player.off')}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.aspect')}</span>
+            <b>{aspectLabel(snapshot.aspectMode)}</b>
+          </div>
+          <div class="player-info-row">
+            <span>{t('player.bufferLabel')}</span>
+            <b>{snapshot.buffered.toFixed(1)} s</b>
+          </div>
+
+          {streamInfo?.info ? (
+            <>
+              <div class="player-info-section">{t('player.infoSectionTorrent')}</div>
+              {streamInfo.info.rows && streamInfo.info.rows.length > 0 ? (
+                streamInfo.info.rows.map((row, idx) => (
+                  <div class="player-info-row" key={`${row.label}:${idx}`}>
+                    <span>{row.label}</span>
+                    <b>{row.value}</b>
+                  </div>
+                ))
+              ) : (
+                <div class="player-info-row">
+                  <span>{t('player.torrentStream')}</span>
+                  <b style={{ maxWidth: '62%', textAlign: 'right', whiteSpace: 'normal' }}>
+                    {streamInfo.info.status || '—'}
+                  </b>
+                </div>
+              )}
+            </>
+          ) : null}
+
+          <div class="player-info-section">{t('player.infoSectionSystem')}</div>
+          <div class="player-info-row">
             <span>{t('player.cpuLoad')}</span>
             <b>{snapshot.sysInfo?.load1 != null ? snapshot.sysInfo.load1.toFixed(2) : '—'}</b>
           </div>
@@ -1495,37 +1548,15 @@ export function PlayerLayer(): JSX.Element {
               </b>
             </div>
           ) : null}
-          <div class="player-info-row">
-            <span>{t('player.quality')}</span>
-            <b>
-              {snapshot.levelIndex < 0
-                ? t('player.auto')
-                : snapshot.levels.find((level) => level.index === snapshot.levelIndex)?.label || '—'}
-            </b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.audio')}</span>
-            <b>{currentAudio ? currentAudio.name : '—'}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.subtitles')}</span>
-            <b>{currentSubtitle ? currentSubtitle.name : t('player.off')}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.aspect')}</span>
-            <b>{aspectLabel(snapshot.aspectMode)}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.bufferLabel')}</span>
-            <b>{snapshot.buffered.toFixed(1)} s</b>
-          </div>
+
+          <div class="player-info-section">{t('player.infoSectionSource')}</div>
           <div class="player-info-row">
             <span>{t('player.urlLabel')}</span>
-            <b style={{ maxWidth: '60%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <b style={{ maxWidth: '62%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {snapshot.item ? maskUrl(snapshot.item.url) : ''}
             </b>
           </div>
-          <div class="player-hint" style={{ marginTop: '0.8rem' }}>{t('player.hints')}</div>
+          <div class="player-hint" style={{ marginTop: '0.7rem' }}>{t('player.hints')}</div>
         </div>
       ) : null}
 

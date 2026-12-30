@@ -121,6 +121,103 @@ function score(currentRect: DOMRect, candidate: DOMRect, direction: NavCommand):
   return primary * 1.6 + secondary * 2.8 + overlapBonus;
 }
 
+export interface GridVisualRow {
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Computes a row-snapped vertical `scrollTop` for a tile grid: the top visible
+ * row stays pinned flush to the top of the viewport, moving focus between rows
+ * that are already fully visible causes zero shift, and scrolling to a new row
+ * snaps cleanly to a whole row without leaving a sliver of the prior row peeking.
+ */
+export function computeSnappedGridScrollTop(
+  curTop: number,
+  rowIdx: number,
+  rows: readonly GridVisualRow[],
+  viewHeight: number,
+  marginTop: number,
+  marginBottom: number,
+): number {
+  if (!rows.length || rowIdx < 0 || rowIdx >= rows.length || viewHeight <= 0) return Math.max(0, curTop);
+  const snapTop = (i: number): number => {
+    if (i <= 0) return 0;
+    const gap = Math.max(0, rows[i].top - rows[i - 1].bottom);
+    const pad = Math.min(marginTop > 0 ? marginTop : 14, gap > 0 ? Math.max(0, gap - 2) : 14);
+    return Math.max(0, Math.round(rows[i].top - pad));
+  };
+  const row = rows[rowIdx];
+  const topOk = rowIdx === 0 ? curTop <= 1 : row.top >= curTop - 2;
+  const bottomOk = row.bottom + marginBottom <= curTop + viewHeight + 2;
+  if (topOk && bottomOk) return curTop;
+  if (!topOk) return snapTop(rowIdx);
+  for (let k = 0; k <= rowIdx; k++) {
+    const candidate = snapTop(k);
+    if (row.bottom + marginBottom - candidate <= viewHeight + 2) {
+      return candidate;
+    }
+  }
+  return snapTop(rowIdx);
+}
+
+function snapGridTileIntoView(el: HTMLElement): boolean {
+  if (!el.classList.contains('tile')) return false;
+  const grid = el.closest<HTMLElement>('.grid');
+  if (!grid) return false;
+  let scroller: HTMLElement | null = null;
+  for (let p = grid.parentElement; p; p = p.parentElement) {
+    if (p.scrollHeight <= p.clientHeight) continue;
+    const cs = getComputedStyle(p);
+    if (/(auto|scroll)/.test(cs.overflowY)) {
+      scroller = p;
+      break;
+    }
+  }
+  if (!scroller) return false;
+  const pr = scroller.getBoundingClientRect();
+  const curTop = scroller.scrollTop;
+  const viewH = scroller.clientHeight;
+  if (viewH <= 0) return false;
+
+  const tiles = grid.querySelectorAll<HTMLElement>('.tile');
+  const positioned: Array<{ el: HTMLElement; top: number; bottom: number }> = [];
+  for (let i = 0; i < tiles.length; i++) {
+    const tile = tiles[i];
+    const r = tile.getBoundingClientRect();
+    if (r.width <= 0 && r.height <= 0) continue;
+    positioned.push({
+      el: tile,
+      top: r.top - pr.top + curTop,
+      bottom: r.bottom - pr.top + curTop,
+    });
+  }
+  if (!positioned.length) return false;
+  positioned.sort((a, b) => a.top - b.top);
+
+  const rows: GridVisualRow[] = [];
+  let targetRowIdx = -1;
+  for (const item of positioned) {
+    let rowIdx = rows.length - 1;
+    if (rowIdx < 0 || Math.abs(item.top - rows[rowIdx].top) > 8) {
+      rows.push({ top: item.top, bottom: item.bottom });
+      rowIdx = rows.length - 1;
+    } else {
+      rows[rowIdx].top = Math.min(rows[rowIdx].top, item.top);
+      rows[rowIdx].bottom = Math.max(rows[rowIdx].bottom, item.bottom);
+    }
+    if (item.el === el) targetRowIdx = rowIdx;
+  }
+  if (targetRowIdx < 0) return false;
+
+  const style = getComputedStyle(el);
+  const marginTop = parseFloat(style.scrollMarginTop) || 0;
+  const marginBottom = parseFloat(style.scrollMarginBottom) || 0;
+  const nextTop = computeSnappedGridScrollTop(curTop, targetRowIdx, rows, viewH, marginTop, marginBottom);
+  if (nextTop !== curTop) scroller.scrollTop = nextTop;
+  return true;
+}
+
 function scrollIntoView(el: HTMLElement): void {
   if (el.hasAttribute('data-no-scroll')) return;
   const customVScroll = Boolean(el.closest('[data-custom-vscroll]'));
@@ -144,6 +241,11 @@ function scrollIntoView(el: HTMLElement): void {
     }
   }
   if (!customVScroll) {
+    try {
+      if (snapGridTileIntoView(el)) return;
+    } catch {
+      /* fall through to native scrollIntoView */
+    }
     try {
       // Instant, not smooth: each remote press must move the list immediately.
       // Smooth scrolling gets cancelled by the next press and lags behind the

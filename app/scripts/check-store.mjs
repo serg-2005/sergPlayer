@@ -18,7 +18,22 @@ const FORBIDDEN = [
   ['jacred', 'jacred searcher'],
   ['kodik', 'kodik balancer'],
   ['sp.parser.', 'bundled parser id'],
+  ['workers.dev', 'Cloudflare Workers endpoint'],
+  ['vercel.app', 'Vercel edge endpoint'],
+  ['netlify.app', 'Netlify edge endpoint'],
+  ['supabase.co', 'Supabase edge endpoint'],
+  ['sp-edge-gw', 'edge gateway host'],
+  ['sp4gw', 'gateway key'],
+  ['sp4rep_', 'remote report key'],
+  ['allorigins', 'CORS relay'],
+  ['sp.net.edge', 'edge plugin id'],
+  ['dns-query', 'DNS-over-HTTPS endpoint'],
+  ['dns.google', 'DNS-over-HTTPS host'],
+  ['cloudflare-dns.com', 'DNS-over-HTTPS host'],
 ];
+
+const FORBIDDEN_CLEAN_MODULE_IDS = ['sp.net.edge', 'sp.torrserve'];
+const FORBIDDEN_CLEAN_PREFIXES = ['sp.parser.', 'sp.searcher.', 'sp.balancer.'];
 
 let failed = false;
 const files = readdirSync(ASSETS).filter((name) => name.endsWith('.js') || name.endsWith('.css'));
@@ -31,6 +46,26 @@ for (const name of files) {
     }
   }
 }
+
+const packageVariantsPath = join(process.cwd(), '..', 'tools', 'package-variants.mjs');
+const packageVariantsSrc = readFileSync(packageVariantsPath, 'utf8');
+const cleanMatch = packageVariantsSrc.match(/const\s+CLEAN_MODULES\s*=\s*\[([^\]]*)\]/);
+if (!cleanMatch) {
+  console.error('store guard: could not locate CLEAN_MODULES in tools/package-variants.mjs');
+  failed = true;
+} else {
+  const cleanIds = Array.from(cleanMatch[1].matchAll(/['"]([^'"]+)['"]/g), (m) => m[1]);
+  for (const id of cleanIds) {
+    if (
+      FORBIDDEN_CLEAN_MODULE_IDS.includes(id) ||
+      FORBIDDEN_CLEAN_PREFIXES.some((prefix) => id.startsWith(prefix))
+    ) {
+      console.error(`store guard: forbidden module "${id}" found in CLEAN_MODULES`);
+      failed = true;
+    }
+  }
+}
+
 if (failed) {
   console.error('store guard: build is not an empty shell — refusing to publish');
   process.exit(1);

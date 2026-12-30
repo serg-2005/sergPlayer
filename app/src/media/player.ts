@@ -1351,8 +1351,14 @@ export class PlayerController {
   toggleInfo(): void {
     const info = !player.value.info;
     patchPlayer({ info, channelList: false, chaptersOpen: false, controls: true });
-    if (info) this.startSysInfo();
-    else this.stopSysInfo();
+    if (info) {
+      this.startSysInfo();
+      // Live torrent diagnostics (peers / MSE) in the info panel during playback.
+      if (this.item && providerForUrl(this.item.url)) this.startStreamInfo(this.item.url, this.generation);
+    } else {
+      this.stopSysInfo();
+      if (player.value.status === 'playing') this.stopStreamInfo();
+    }
     // Opening the panel holds the controls; closing it hands them back to the
     // auto-hide timer so the bar does not stay on screen forever.
     this.scheduleHide();
@@ -1360,7 +1366,10 @@ export class PlayerController {
 
   closeOverlays(): boolean {
     if (player.value.channelList || player.value.info || player.value.chaptersOpen) {
-      if (player.value.info) this.stopSysInfo();
+      if (player.value.info) {
+        this.stopSysInfo();
+        if (player.value.status === 'playing') this.stopStreamInfo();
+      }
       patchPlayer({ channelList: false, info: false, chaptersOpen: false });
       this.scheduleHide();
       return true;
@@ -2039,10 +2048,10 @@ export class PlayerController {
       this.streamInfoController = controller;
       try {
         const info = await provider.getInfo(url, controller.signal);
-        if (generation !== this.generation || this.streamInfoController !== controller || player.value.status === 'playing') return;
+        if (generation !== this.generation || this.streamInfoController !== controller || (player.value.status === 'playing' && !player.value.info)) return;
         patchPlayer({ streamInfo: { info, error: info ? undefined : 'no-data' } });
       } catch (error) {
-        if (generation !== this.generation || this.streamInfoController !== controller || player.value.status === 'playing') return;
+        if (generation !== this.generation || this.streamInfoController !== controller || (player.value.status === 'playing' && !player.value.info)) return;
         patchPlayer({ streamInfo: { info: null, error: describeFetchError(error) } });
       }
     };
@@ -2714,7 +2723,11 @@ export class PlayerController {
       const st = ev.state;
       if (st === 'buffering') {
         if (this.promptingResume || player.value.status === 'error') return;
-        patchPlayer({ status: 'buffering' });
+        if (this.offerCountdownKind === 'skip') this.stopOfferCountdown();
+        patchPlayer({
+          status: 'buffering',
+          ...(player.value.skipOffer ? { skipOffer: undefined } : {}),
+        });
         if (!this.streamInfoTimer && this.item) this.startStreamInfo(this.item.url, generation);
         if (this.stallTimer) clearTimeout(this.stallTimer);
         this.stallTimer = setTimeout(() => {
@@ -2743,7 +2756,7 @@ export class PlayerController {
           error: undefined,
           live,
         });
-        this.stopStreamInfo();
+        if (!player.value.info) this.stopStreamInfo();
         this.scheduleHide();
       } else if (st === 'paused') {
         if (this.stallTimer) clearTimeout(this.stallTimer);
@@ -3169,6 +3182,8 @@ export class PlayerController {
     if (
       (!settings.value.skipIntroEnabled && !settings.value.skipPreviewEnabled && !this.previewTestOverride) ||
       player.value.live ||
+      player.value.status === 'loading' ||
+      player.value.status === 'buffering' ||
       this.introEditorOpen ||
       this.openingAutoSkipSuppressedByRewind ||
       this.promptingResume ||
@@ -3231,6 +3246,8 @@ export class PlayerController {
   ): { nextEpisodeOffer?: NextEpisodeOffer | undefined } | null {
     if (
       player.value.live ||
+      player.value.status === 'loading' ||
+      player.value.status === 'buffering' ||
       dur < NEXT_EPISODE_MIN_DURATION_SEC ||
       this.promptingResume ||
       player.value.resumeOffer ||
@@ -3300,8 +3317,9 @@ export class PlayerController {
       width: this.video?.videoWidth || player.value.width,
       height: this.video?.videoHeight || player.value.height,
     });
-    // The element is gone or playing: buffering stats are no longer needed.
-    this.stopStreamInfo();
+    // The element is gone or playing: buffering stats are no longer needed
+    // unless the user currently has the Info panel open.
+    if (!player.value.info) this.stopStreamInfo();
     this.scheduleHide();
     if (
       player.value.engine === 'native' &&
@@ -3349,7 +3367,11 @@ export class PlayerController {
   private onWaiting = (): void => {
     if (!player.value.open || player.value.status === 'error') return;
     this.bufferingMediaPos = null;
-    patchPlayer({ status: 'buffering' });
+    if (this.offerCountdownKind === 'skip') this.stopOfferCountdown();
+    patchPlayer({
+      status: 'buffering',
+      ...(player.value.skipOffer ? { skipOffer: undefined } : {}),
+    });
     // Seek-triggered buffering must show the same stats window as startup
     // (progress, speed, peers), not the bare spinner: stream-info polling is
     // stopped when playback starts (onPlaying), so restart it here.

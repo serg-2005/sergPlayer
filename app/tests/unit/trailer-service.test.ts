@@ -391,6 +391,73 @@ describe('trailer-service', () => {
     expect(second).toEqual(first);
     expect(fetchSpy.mock.calls.length).toBe(callsAfterFirst); // served from cache
   });
+
+  it('rejects partial/prefix title collisions like "Король и Шут", "Король Лев 3", "King Conan" for Indian movie "Король" (King)', () => {
+    const kingMovie = {
+      title: 'Король',
+      origTitle: 'King',
+      year: '2026',
+      kind: 'movie' as const,
+      country: 'Индия',
+    };
+
+    expect(
+      scoreTrailerCandidate(
+        { id: 'kish', title: 'Король и Шут. Навсегда — Трейлер (2026)', durationSec: 103, author: 'Кинопоиск' },
+        kingMovie,
+      ),
+    ).toBe(-1000);
+
+    expect(
+      scoreTrailerCandidate(
+        { id: 'lion3', title: 'Король Лев 3: КИОН (Трейлер 2026)', durationSec: 114, author: 'Cinematic Kingdom' },
+        kingMovie,
+      ),
+    ).toBe(-1000);
+
+    expect(
+      scoreTrailerCandidate(
+        { id: 'conan', title: 'King Conan — Teaser Trailer (2026)', durationSec: 152, author: 'Channel' },
+        kingMovie,
+      ),
+    ).toBe(-1000);
+
+    expect(
+      scoreTrailerCandidate(
+        { id: 'sequel', title: 'Король 2 — Русский трейлер (2026)', durationSec: 120, author: 'Кинопоиск' },
+        kingMovie,
+      ),
+    ).toBe(-1000);
+
+    // Exact matches (RU, dual RU/EN, EN with cast after pipe, quoted) still pass cleanly
+    expect(
+      scoreTrailerCandidate(
+        { id: 'ok-ru', title: 'Король (2026) — Официальный русский трейлер', durationSec: 130, author: 'Кинопоиск' },
+        kingMovie,
+      ),
+    ).toBeGreaterThanOrEqual(25);
+
+    expect(
+      scoreTrailerCandidate(
+        { id: 'ok-dual', title: 'Король / King (2026) — Русский трейлер', durationSec: 130, author: 'Channel' },
+        kingMovie,
+      ),
+    ).toBeGreaterThanOrEqual(25);
+
+    expect(
+      scoreTrailerCandidate(
+        { id: 'ok-en', title: 'King (2026) | Official Trailer | Shah Rukh Khan', durationSec: 130, author: 'Red Chillies' },
+        kingMovie,
+      ),
+    ).toBeGreaterThanOrEqual(25);
+
+    expect(
+      scoreTrailerCandidate(
+        { id: 'ok-india', title: 'Индийский фильм Король 2026 — Трейлер', durationSec: 120, author: 'Indian Movies' },
+        kingMovie,
+      ),
+    ).toBeGreaterThanOrEqual(25);
+  });
 });
 
 describe('PlayerController trailer flags', () => {

@@ -374,6 +374,30 @@ function writePersistedHome(base: string, data: HomeCatalogPayload): void {
   }
 }
 
+export function computeSnappedTopRow(
+  curTopRow: number,
+  targetIdx: number,
+  sectionTops: readonly number[],
+  sectionBottoms: readonly number[],
+  viewHeight: number,
+): number {
+  const count = sectionTops.length;
+  if (count <= 0) return 0;
+  const top = Math.max(0, Math.min(count - 1, Math.floor(curTopRow)));
+  const idx = Math.max(0, Math.min(count - 1, Math.floor(targetIdx)));
+  if (idx < top) return idx;
+  if (viewHeight <= 0) return idx;
+  if (idx === top || sectionBottoms[idx] - sectionTops[top] <= viewHeight) {
+    return top;
+  }
+  for (let k = top + 1; k <= idx; k++) {
+    if (sectionBottoms[idx] - sectionTops[k] <= viewHeight) {
+      return k;
+    }
+  }
+  return idx;
+}
+
 export function resolveCatalogBase(): string {
   // Re-evaluate whenever module settings change or modules install.
   void moduleSettingsVersion.value;
@@ -1497,7 +1521,13 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
   const trackRef = useRef<HTMLDivElement | null>(null);
   const topBarRef = useRef<HTMLDivElement | null>(null);
   const activeRowIndexRef = useRef<number>(0);
-  const layoutMetricsRef = useRef<{ sectionTops: number[]; maxY: number }>({ sectionTops: [], maxY: 0 });
+  const topRowIndexRef = useRef<number>(0);
+  const trackYRef = useRef<number>(0);
+  const layoutMetricsRef = useRef<{ sectionTops: number[]; sectionBottoms: number[]; viewHeight: number }>({
+    sectionTops: [],
+    sectionBottoms: [],
+    viewHeight: 0,
+  });
   const preloadedSigRef = useRef<string>('');
   const lastVerticalMoveAtRef = useRef<number>(0);
 
@@ -1505,13 +1535,21 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     const viewport = viewportRef.current;
     const track = trackRef.current;
     if (!viewport || !track) {
-      layoutMetricsRef.current = { sectionTops: [], maxY: 0 };
+      layoutMetricsRef.current = { sectionTops: [], sectionBottoms: [], viewHeight: 0 };
       return layoutMetricsRef.current;
     }
     const sections = track.querySelectorAll<HTMLElement>('.home-row-section');
     const sectionTops = Array.from(sections, (sec, i) => (i === 0 ? 0 : Math.max(0, sec.offsetTop - 4)));
-    const maxY = Math.max(0, track.scrollHeight - viewport.clientHeight);
-    layoutMetricsRef.current = { sectionTops, maxY };
+    const sectionBottoms = Array.from(sections, (sec) => {
+      const scroller = sec.querySelector<HTMLElement>('.home-row-scroll');
+      const padBottom = scroller ? parseFloat(getComputedStyle(scroller).paddingBottom) || 0 : 0;
+      // Exclude empty bottom padding inside `.home-row-scroll` (keeping 4px for the focus ring)
+      // so two fully visible tile rows are not treated as overflowing by a few pixels.
+      const trim = Math.max(0, padBottom - 4);
+      return sec.offsetTop + sec.offsetHeight - trim;
+    });
+    const viewHeight = viewport.clientHeight;
+    layoutMetricsRef.current = { sectionTops, sectionBottoms, viewHeight };
     return layoutMetricsRef.current;
   }, []);
 
@@ -1519,22 +1557,40 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     const viewport = viewportRef.current;
     const track = trackRef.current;
     if (!viewport || !track) return;
-    const metrics = (instant || layoutMetricsRef.current.sectionTops.length === 0)
+    const cached = layoutMetricsRef.current;
+    const liveHeight = viewport.clientHeight;
+    const metrics = (
+      instant ||
+      cached.sectionTops.length === 0 ||
+      (liveHeight > 0 && Math.abs(liveHeight - cached.viewHeight) > 1)
+    )
       ? measureLayoutMetrics()
-      : layoutMetricsRef.current;
+      : cached;
     if (!metrics.sectionTops.length) {
       activeRowIndexRef.current = 0;
+      topRowIndexRef.current = 0;
+      trackYRef.current = 0;
       track.classList.remove('is-instant');
       track.style.transform = 'translate3d(0, 0px, 0)';
       (track.style as unknown as Record<string, string>).webkitTransform = 'translate3d(0, 0px, 0)';
       return;
     }
     const idx = Math.max(0, Math.min(metrics.sectionTops.length - 1, rowIndex));
-    const rawY = metrics.sectionTops[idx];
-    const targetY = Math.round(Math.min(metrics.maxY, rawY));
+    const nextTop = computeSnappedTopRow(
+      topRowIndexRef.current,
+      idx,
+      metrics.sectionTops,
+      metrics.sectionBottoms,
+      metrics.viewHeight,
+    );
+    const targetY = Math.round(metrics.sectionTops[nextTop]);
     if (viewport.scrollTop !== 0) viewport.scrollTop = 0;
-    const tf = `translate3d(0, ${-targetY}px, 0)`;
+    const unchanged = !instant && nextTop === topRowIndexRef.current && targetY === trackYRef.current;
     activeRowIndexRef.current = idx;
+    topRowIndexRef.current = nextTop;
+    trackYRef.current = targetY;
+    if (unchanged) return;
+    const tf = `translate3d(0, ${-targetY}px, 0)`;
     const noAnim = instant || !settings.value.animations;
     if (noAnim) {
       const wasInstant = track.classList.contains('is-instant');
@@ -1725,11 +1781,15 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     sync();
     const raf = window.requestAnimationFrame(sync);
     window.addEventListener('resize', sync);
+    const vp = viewportRef.current;
+    const ro = typeof ResizeObserver !== 'undefined' && vp ? new ResizeObserver(sync) : null;
+    if (ro && vp) ro.observe(vp);
     return () => {
       window.cancelAnimationFrame(raf);
       window.removeEventListener('resize', sync);
+      ro?.disconnect();
     };
-  }, [isPagedGrid, homeTileScale, homeFontScale, rowSignature, applyTrackPosition, measureLayoutMetrics]);
+  }, [isPagedGrid, isHomeRoute, homeTileScale, homeFontScale, rowSignature, applyTrackPosition, measureLayoutMetrics]);
 
   const showcaseStyle = useMemo(
     () =>

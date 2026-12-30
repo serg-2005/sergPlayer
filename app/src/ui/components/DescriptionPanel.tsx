@@ -9,7 +9,7 @@ import { slugifyPersonName } from '../../core/person-slug';
 import { navigate } from '../../core/router';
 import { MODULE_ITEMS_SOURCE } from '../../core/module-pages';
 import { formatClock, maskUrl } from '../../core/utils';
-import { tryImageEdgeFallback } from '../../core/edge-gateway';
+import { tryImageRelayFallback } from '../../core/network-relay';
 import { settings } from '../../core/settings';
 import { findParser, findPersonParser, parserForUrl } from '../../modules/registry';
 import { resolveCachedPoster } from '../../data/poster-cache';
@@ -120,7 +120,7 @@ function ActorCard({ actor }: { actor: ActorCredit }): JSX.Element {
             }}
             onError={(event) => {
               const img = event.currentTarget as HTMLImageElement;
-              if (!tryImageEdgeFallback(img, photo)) {
+              if (!tryImageRelayFallback(img, photo)) {
                 setPhotoIdx((i) => i + 1);
               }
             }}
@@ -338,7 +338,7 @@ export const DescriptionPanel = memo(function DescriptionPanel({
                   alt=""
                   loading="lazy"
                   onError={(event) => {
-                    tryImageEdgeFallback(event.currentTarget as HTMLImageElement, logo);
+                    tryImageRelayFallback(event.currentTarget as HTMLImageElement, logo);
                   }}
                 />
               </div>
@@ -401,7 +401,7 @@ export const DescriptionPanel = memo(function DescriptionPanel({
               alt=""
               loading="lazy"
               onError={(event) => {
-                tryImageEdgeFallback(event.currentTarget as HTMLImageElement, logo);
+                tryImageRelayFallback(event.currentTarget as HTMLImageElement, logo);
               }}
             />
             {item.rating ? <span class="tile-badge">{item.rating}</span> : null}

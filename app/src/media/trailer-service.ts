@@ -78,6 +78,33 @@ export function cleanTrailerQueryTitle(raw?: string): string {
     .trim();
 }
 
+const BOILERPLATE_TOKENS = new Set([
+  'трейлер', 'трейлеры', 'трейлера', 'тизер', 'тизеры', 'промо', 'анонс', 'ролик', 'видео',
+  'отрывок', 'фрагмент', 'trailer', 'trailers', 'teaser', 'promo', 'official', 'официальный',
+  'официальная', 'официальное', 'официальные', 'финальный', 'финальная', 'финальное', 'главный',
+  'новый', 'новая', 'новое', 'свежий', 'дублированный', 'дубляж', 'дубляже', 'русский', 'русская',
+  'русское', 'русском', 'русские', 'языке', 'озвучка', 'озвучке', 'субтитры', 'субтитрами',
+  'перевод', 'переводе', 'full', 'hd', 'uhd', 'fullhd', '4k', '1080p', '720p', 'imax', 'russian',
+  'sub', 'subs', 'dub', 'eng', 'ru', 'exclusive', 'эксклюзив', 'эксклюзивный', 'премьера', 'скоро',
+  'кино', 'кинотеатрах', 'фильм', 'фильма', 'фильму', 'фильме', 'кинофильм', 'мультфильм',
+  'мультфильма', 'сериал', 'сериала', 'мини', 'сезон', 'сезона', 'season', 'series', 'movie',
+  'film', 'feature', 'spot', 'спот', 'тв', 'tv', 'смотреть', 'онлайн', 'качестве', 'хорошем',
+  'кинопоиск', 'кинопоиске', 'иви', 'ivi', 'okko', 'wink', 'start', 'kion', 'premier', 'netflix',
+  'hbo', 'apple', 'amazon', 'prime', 'disney', 'paramount', 'sony', 'warner', 'universal',
+  'индийский', 'российский', 'корейский', 'южнокорейский', 'турецкий', 'китайский', 'японский',
+  'американский', 'французский', 'британский', 'испанский', 'итальянский', 'немецкий', 'индия',
+  'india', 'hindi', 'bollywood', 'болливуд', 'the', 'на', 'от', 'по', 'из', 'за', 'до', 'no',
+]);
+
+const LEADING_TRAILER_COLON_RE =
+  /^(?:(?:официальный|официальная|русский|финальный|новый|дублированный|главный|official|russian|final|new|main|first)\s+)*(?:трейлер|тизер|промо|анонс|trailer|teaser|promo)(?:\s*№?\s*\d+)?\s*:\s*/i;
+const QUOTED_TITLE_RE = /[«"„]([^»"“]{2,})[»"“]/g;
+const SEGMENT_SPLIT_RE = /\s+[—–-]\s+|[|/•·🔥🔴🎬👑⭐]+/;
+const TRAILER_NUM_RE = /(?:трейлер|тизер|trailer|teaser|сезон|season)\s*№?\s*\d+/gi;
+const YEAR_TOKEN_RE = /^(?:19[5-9]\d|20[0-3]\d)$/;
+const SEASON_TOKEN_RE = /^(?:s0?\d+|\d+сезон|\d+s)$/i;
+const SMALL_NUM_RE = /^(?:[1-9]|1\d|20)$/;
+
 function normalizeText(raw?: string): string {
   return String(raw || '')
     .toLowerCase()
@@ -89,23 +116,99 @@ function normalizeText(raw?: string): string {
 function tokenize(raw?: string): string[] {
   return normalizeText(raw)
     .split(/\s+/)
-    .filter((token) => token.length >= 2);
+    .filter((token) => token.length >= 2 || /^\d+$/.test(token));
 }
 
-function matchTitleScore(candNorm: string, candTokens: Set<string>, queryTitle?: string): number {
+function extractCandidateSegments(rawTitle: string): string[] {
+  const segments: string[] = [];
+  for (const m of rawTitle.matchAll(QUOTED_TITLE_RE)) {
+    const inner = m[1].replace(/\([^)]*\)/g, ' ').replace(/\[[^\]]*\]/g, ' ').trim();
+    if (inner) segments.push(inner);
+  }
+  const stripped = rawTitle
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[«»"„“]/g, ' ');
+  for (const part of stripped.split(SEGMENT_SPLIT_RE)) {
+    const cleaned = part.trim().replace(LEADING_TRAILER_COLON_RE, '').trim();
+    if (cleaned) segments.push(cleaned);
+  }
+  return segments;
+}
+
+function coreSegmentTokens(segment: string, isSeries: boolean, protectedTokens: Set<string>): string[] {
+  const withoutCounters = segment.replace(TRAILER_NUM_RE, ' ');
+  return tokenize(withoutCounters).filter((tok) => {
+    if (protectedTokens.has(tok)) return true;
+    if (BOILERPLATE_TOKENS.has(tok)) return false;
+    if (YEAR_TOKEN_RE.test(tok)) return false;
+    if (SEASON_TOKEN_RE.test(tok)) return false;
+    if (isSeries && SMALL_NUM_RE.test(tok)) return false;
+    return true;
+  });
+}
+
+function queryTitleTokens(raw?: string): string[] {
+  const all = tokenize(raw);
+  const nonBoiler = all.filter((tok) => !BOILERPLATE_TOKENS.has(tok));
+  return nonBoiler.length ? nonBoiler : all;
+}
+
+function matchSegmentTitleScore(
+  segNorm: string,
+  segCoreTokens: string[],
+  queryTitle: string | undefined,
+  allowedTokens: Set<string>,
+): number {
   const qNorm = normalizeText(queryTitle);
-  if (!qNorm) return -1;
-  if (candNorm.includes(qNorm)) return 35;
-  const qTokens = tokenize(queryTitle);
-  if (!qTokens.length) return -1;
+  const qTokens = queryTitleTokens(queryTitle);
+  if (!qNorm || !qTokens.length || !segCoreTokens.length) return -1;
+
+  const segTokenSet = new Set(segCoreTokens);
   let hits = 0;
   for (const tok of qTokens) {
-    if (candTokens.has(tok)) hits++;
+    if (segTokenSet.has(tok)) hits++;
   }
   const ratio = hits / qTokens.length;
   const minRatio = qTokens.length === 1 ? 1 : 0.6;
   if (ratio < minRatio) return -1;
+
+  // Reject different titles that merely contain the query as a prefix/word
+  // (e.g. "Король и Шут. Навсегда", "Король Лев 3", "King Conan" for "Король"/"King").
+  let extraCount = 0;
+  for (const tok of segCoreTokens) {
+    if (!allowedTokens.has(tok)) extraCount++;
+  }
+  if (extraCount > 0) return -1;
+
+  const paddedSeg = ` ${segNorm} `;
+  const paddedQ = ` ${qNorm} `;
+  if (paddedSeg.includes(paddedQ)) return 35;
   return Math.round(ratio * 25);
+}
+
+function matchTitleScore(rawTitle: string, query: TrailerQuery): number {
+  const cleanPrimary = cleanTrailerQueryTitle(query.title);
+  const cleanOrig = query.origTitle ? cleanTrailerQueryTitle(query.origTitle) : '';
+  const allowedTokens = new Set<string>([
+    ...queryTitleTokens(cleanPrimary),
+    ...queryTitleTokens(cleanOrig),
+  ]);
+  if (!allowedTokens.size) return -1;
+
+  const isSeries = query.kind === 'series';
+  const segments = extractCandidateSegments(rawTitle);
+  let best = -1;
+  for (const seg of segments) {
+    const segNorm = normalizeText(seg);
+    const segCore = coreSegmentTokens(seg, isSeries, allowedTokens);
+    if (!segCore.length) continue;
+    const pScore = matchSegmentTitleScore(segNorm, segCore, cleanPrimary, allowedTokens);
+    const oScore = cleanOrig ? matchSegmentTitleScore(segNorm, segCore, cleanOrig, allowedTokens) : -1;
+    const score = Math.max(pScore, oScore);
+    if (score > best) best = score;
+  }
+  return best;
 }
 
 export function scoreTrailerCandidate(
@@ -126,13 +229,7 @@ export function scoreTrailerCandidate(
   if (NEGATIVE_RE.test(title)) return -1000;
   if (!TRAILER_SIGNAL_RE.test(title)) return -1000;
 
-  const candNorm = normalizeText(title);
-  const candTokens = new Set(tokenize(title));
-  const primaryMatch = matchTitleScore(candNorm, candTokens, cleanTrailerQueryTitle(query.title));
-  const origMatch = query.origTitle
-    ? matchTitleScore(candNorm, candTokens, cleanTrailerQueryTitle(query.origTitle))
-    : -1;
-  const bestTitleScore = Math.max(primaryMatch, origMatch);
+  const bestTitleScore = matchTitleScore(title, query);
   if (bestTitleScore < 0) return -1000;
 
   let score = bestTitleScore;

@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test:e2e:only": "playwright test",
     "test:torrent": "node --test tests/integration/torrent-node.test.mjs",
+    "test:blocking": "vitest run tests/unit/blocking-cascade.test.ts && node --test tests/integration/blocking-service.test.mjs tests/integration/blocking-torrent.test.mjs",
     "build:store": "tsc --noEmit && vite build --mode store && node scripts/check-store.mjs"
   },
   "dependencies": {
