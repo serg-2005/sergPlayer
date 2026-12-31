@@ -67,7 +67,7 @@ function loadTorrentLocalModule(options: {
     },
     http: {
       fetchText: vi.fn(async (url: string, opts?: { signal?: AbortSignal; timeoutMs?: number }) => {
-        if (url.includes('/torrent/echo')) return 'sergPlayer-local/1.70';
+        if (url.includes('/torrent/echo')) return 'serg/1.91';
         if (url.includes('/torrent/mse')) return '{"ok":true,"mse":true}';
         return options.fetchText(url, opts);
       }),

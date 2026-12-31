@@ -8,6 +8,10 @@
  * The webOS service runtime is old: ES5 only, no const/let/arrow functions.
  */
 
+/* Keep libuv's threadpool wide enough that slow getaddrinfo() lookups never
+ * starve local file/tmpfs I/O or concurrent network resolvers. */
+if (!process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = '16';
+
 var http = require('http');
 var https = require('https');
 var url = require('url');
@@ -337,6 +341,35 @@ if (service && service.activityManager) {
   } catch (ignore) {
     /* old webOS */
   }
+}
+
+var streamActivity = null;
+var streamActivityTimer = null;
+var STREAM_ACTIVITY_TTL = 12 * 60 * 1000;
+
+function releaseStreamActivity() {
+  if (streamActivityTimer) {
+    clearTimeout(streamActivityTimer);
+    streamActivityTimer = null;
+  }
+  if (streamActivity && service && service.activityManager) {
+    try { service.activityManager.complete(streamActivity); } catch (ignore) {}
+  }
+  streamActivity = null;
+}
+
+function touchStreamActivity() {
+  if (!service || !service.activityManager || typeof service.activityManager.create !== 'function') return;
+  if (!streamActivity) {
+    try {
+      service.activityManager.create('externalStream', function (act) {
+        streamActivity = act || null;
+      });
+    } catch (ignore) {}
+  }
+  if (streamActivityTimer) clearTimeout(streamActivityTimer);
+  streamActivityTimer = setTimeout(releaseStreamActivity, STREAM_ACTIVITY_TTL);
+  if (streamActivityTimer && streamActivityTimer.unref) streamActivityTimer.unref();
 }
 
 function randomToken() {
@@ -2355,6 +2388,7 @@ function handle(request, response) {
       return;
     }
     try {
+      touchStreamActivity();
       activeNodeEngine.handler(request, response);
     } catch (error) {
       sendJson(response, 500, { ok: false, error: svcMsg(lang, 'Движок не обработал запрос', 'Engine failed to handle request') });
@@ -2437,6 +2471,8 @@ function stopServer(callback) {
   pendingImport = null;
   playlistFiles = {};
   stopActiveNodeEngine();
+  stopExternalReturnWatch();
+  releaseStreamActivity();
   nodeModules = {};
   nodeStorage = {};
   token = '';
@@ -2702,6 +2738,19 @@ if (service) {
   service.register('wakeCompanion', function (message) {
     var params = message.payload || {};
     wakeCompanionApp(params, function (result) {
+      message.respond(result);
+    });
+  });
+
+  service.register('listInstalledApps', function (message) {
+    listInstalledAppsLuna(function (result) {
+      message.respond(result);
+    });
+  });
+
+  service.register('launchExternalPlayer', function (message) {
+    var params = message.payload || {};
+    launchExternalPlayerLuna(params, function (result) {
       message.respond(result);
     });
   });
@@ -3037,11 +3086,18 @@ function probeLoopbackHttp(port, path, timeoutMs, cb) {
 }
 
 function callLunaAppLaunch(appId, cb) {
+  callLunaAppLaunchWithParams(appId, null, cb);
+}
+
+function callLunaAppLaunchWithParams(appId, launchParams, cb) {
   if (!service || typeof service.call !== 'function') {
     cb(false);
     return;
   }
   var params = { id: appId };
+  if (launchParams && typeof launchParams === 'object') {
+    params.params = launchParams;
+  }
   try {
     service.call('luna://com.webos.applicationManager/launch', params, function (res) {
       if (res && res.payload && res.payload.returnValue !== false) {
@@ -3059,6 +3115,450 @@ function callLunaAppLaunch(appId, cb) {
   } catch (ignore) {
     cb(false);
   }
+}
+
+function extractInstalledApps(payload) {
+  var source = [];
+  if (payload && Array.isArray(payload.launchPoints)) source = payload.launchPoints;
+  else if (payload && Array.isArray(payload.apps)) source = payload.apps;
+  var seen = {};
+  var out = [];
+  for (var i = 0; i < source.length; i++) {
+    var item = source[i];
+    if (!item || typeof item !== 'object') continue;
+    var id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (!id || seen[id]) continue;
+    if (id === 'com.serg4.player') continue;
+    if (/^com\.webos\.app\.(input|hdmi)/i.test(id)) continue;
+    seen[id] = true;
+    var title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : id;
+    out.push({ id: id, title: title });
+  }
+  return out;
+}
+
+var APP_SCAN_DIRS = [
+  '/media/developer/apps/usr/palm/applications',
+  '/media/cryptofs/apps/usr/palm/applications',
+  '/usr/palm/applications',
+  '/mnt/otncabi/usr/palm/applications'
+];
+
+var ALWAYS_INCLUDE_APP_IDS = {
+  'com.webos.app.mediadiscovery': true,
+  'com.webos.app.photovideo': true,
+  'com.webos.app.smartshare': true,
+  'com.webos.app.browser': true
+};
+
+var KNOWN_PROBE_APPS = [
+  { id: 'com.webos.app.mediadiscovery', title: 'Media Player' },
+  { id: 'com.webos.app.photovideo', title: 'Photo & Video' },
+  { id: 'com.webos.app.smartshare', title: 'SmartShare' },
+  { id: 'org.xbmc.kodi', title: 'Kodi' },
+  { id: 'com.webos.app.browser', title: 'Web Browser' },
+  { id: 'com.sostk.vplayer', title: 'Pylon' }
+];
+
+function scanInstalledAppsFs() {
+  var collected = [];
+  for (var i = 0; i < APP_SCAN_DIRS.length; i++) {
+    var dir = APP_SCAN_DIRS[i];
+    var entries = null;
+    try {
+      entries = fs.readdirSync(dir);
+    } catch (ignore) {
+      continue;
+    }
+    for (var j = 0; j < entries.length; j++) {
+      var entry = entries[j];
+      if (!entry || entry.charAt(0) === '.') continue;
+      var info = null;
+      try {
+        var raw = fs.readFileSync(dir + '/' + entry + '/appinfo.json', 'utf8');
+        info = JSON.parse(raw);
+      } catch (ignore2) {
+        continue;
+      }
+      if (!info || typeof info !== 'object') continue;
+      var id = typeof info.id === 'string' ? info.id.trim() : '';
+      if (!id) continue;
+      var always = !!ALWAYS_INCLUDE_APP_IDS[id];
+      if (!always) {
+        if (info.visible === false) continue;
+        if (info['class'] && info['class'].hidden === true) continue;
+      }
+      var title = typeof info.title === 'string' && info.title.trim() ? info.title.trim() : id;
+      collected.push({ id: id, title: title });
+    }
+  }
+  return extractInstalledApps({ apps: collected });
+}
+
+function probeKnownAppsLuna(existingApps, cb) {
+  var merged = [];
+  var seen = {};
+  var i;
+  for (i = 0; i < existingApps.length; i++) {
+    var item = existingApps[i];
+    if (item && item.id) {
+      seen[item.id] = true;
+      merged.push(item);
+    }
+  }
+  var pending = [];
+  for (i = 0; i < KNOWN_PROBE_APPS.length; i++) {
+    if (!seen[KNOWN_PROBE_APPS[i].id]) {
+      pending.push(KNOWN_PROBE_APPS[i]);
+    }
+  }
+  if (!pending.length || !service || typeof service.call !== 'function') {
+    cb(extractInstalledApps({ apps: merged }));
+    return;
+  }
+  var idx = 0;
+  function probeNext() {
+    if (idx >= pending.length) {
+      cb(extractInstalledApps({ apps: merged }));
+      return;
+    }
+    var candidate = pending[idx++];
+    try {
+      service.call('luna://com.webos.applicationManager/getAppLoadStatus', { appId: candidate.id }, function (res) {
+        var payload = res && res.payload ? res.payload : null;
+        if (payload && payload.returnValue !== false && payload.exist === true) {
+          merged.push({ id: candidate.id, title: candidate.title });
+        }
+        probeNext();
+      });
+    } catch (ignore) {
+      probeNext();
+    }
+  }
+  probeNext();
+}
+
+function listInstalledAppsLuna(cb) {
+  if (!service || typeof service.call !== 'function') {
+    cb({ returnValue: false, errorText: 'Luna service unavailable', apps: [] });
+    return;
+  }
+  var calls = [
+    'luna://com.webos.applicationManager/listLaunchPoints',
+    'luna://com.webos.service.applicationManager/listLaunchPoints',
+    'luna://com.webos.applicationManager/listApps'
+  ];
+  var idx = 0;
+  function finishFallback() {
+    var fsApps = scanInstalledAppsFs();
+    probeKnownAppsLuna(fsApps, function (apps) {
+      cb({ returnValue: true, apps: apps });
+    });
+  }
+  function tryNext() {
+    if (idx >= calls.length) {
+      finishFallback();
+      return;
+    }
+    var uri = calls[idx++];
+    try {
+      service.call(uri, {}, function (res) {
+        var payload = res && res.payload ? res.payload : null;
+        if (payload && payload.returnValue !== false) {
+          var apps = extractInstalledApps(payload);
+          if (apps.length) {
+            cb({ returnValue: true, apps: apps });
+            return;
+          }
+        }
+        tryNext();
+      });
+    } catch (ignore) {
+      tryNext();
+    }
+  }
+  tryNext();
+}
+
+function mimeForStreamUrl(rawUrl) {
+  var pathname = '';
+  try {
+    pathname = (url.parse(String(rawUrl || '')).pathname || '').toLowerCase();
+  } catch (ignore) {
+    pathname = String(rawUrl || '').toLowerCase();
+  }
+  if (/\.mp4$|\.m4v$/.test(pathname)) return 'video/mp4';
+  if (/\.m3u8$/.test(pathname)) return 'application/vnd.apple.mpegurl';
+  if (/\.ts$|\.m2ts$|\.mts$/.test(pathname)) return 'video/mp2t';
+  if (/\.avi$/.test(pathname)) return 'video/x-msvideo';
+  if (/\.webm$/.test(pathname)) return 'video/webm';
+  if (/\.mov$/.test(pathname)) return 'video/quicktime';
+  return 'video/x-matroska';
+}
+
+function sendKodiPlayerOpen(port, streamUrl, cb) {
+  var finished = false;
+  var req = null;
+  function done(ok) {
+    if (finished) return;
+    finished = true;
+    cb(ok);
+  }
+  var body = JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'Player.Open',
+    params: { item: { file: streamUrl } },
+    id: 1
+  });
+  try {
+    req = http.request({
+      hostname: '127.0.0.1',
+      port: port,
+      path: '/jsonrpc',
+      method: 'POST',
+      timeout: 2500,
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body)
+      }
+    }, function (res) {
+      var chunks = [];
+      res.on('data', function (c) { chunks.push(c); });
+      res.on('end', function () {
+        if (!res || res.statusCode !== 200) {
+          done(false);
+          return;
+        }
+        try {
+          var parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          done(!!(parsed && !parsed.error));
+        } catch (ignore) {
+          done(false);
+        }
+      });
+    });
+    req.on('error', function () { done(false); });
+    req.on('timeout', function () {
+      try { req.destroy(); } catch (ignore) {}
+      done(false);
+    });
+    req.write(body);
+    req.end();
+  } catch (ignore) {
+    done(false);
+  }
+}
+
+var externalReturnTimer = null;
+
+function stopExternalReturnWatch() {
+  if (externalReturnTimer) {
+    clearInterval(externalReturnTimer);
+    externalReturnTimer = null;
+  }
+}
+
+function isSystemOrIdleMedia(appId, returnAppId) {
+  if (!appId) return true;
+  if (appId === returnAppId) return true;
+  if (appId === 'com.webos.app.livetv' || appId === 'com.webos.app.home') return true;
+  return /^com\.webos\.app\.(hdmi|input)/i.test(appId);
+}
+
+function watchExternalPlayerReturn(targetAppId, returnAppId) {
+  stopExternalReturnWatch();
+  if (!service || typeof service.call !== 'function') return;
+  if (!targetAppId || !returnAppId || targetAppId === returnAppId) return;
+
+  var sawTarget = false;
+  var absentTicks = 0;
+  var startedAt = Date.now();
+  var lastLeaseAt = Date.now();
+  var inFlight = false;
+
+  externalReturnTimer = setInterval(function () {
+    if (inFlight) return;
+    var elapsed = Date.now() - startedAt;
+    if (!sawTarget && elapsed > 90000) {
+      stopExternalReturnWatch();
+      return;
+    }
+    if (elapsed > 6 * 60 * 60 * 1000) {
+      stopExternalReturnWatch();
+      return;
+    }
+    inFlight = true;
+    try {
+      service.call('luna://com.webos.media/getForegroundAppInfo', {}, function (res) {
+        inFlight = false;
+        var list = res && res.payload && Array.isArray(res.payload.foregroundAppInfo)
+          ? res.payload.foregroundAppInfo
+          : null;
+        if (!list) return;
+
+        var hasTarget = false;
+        var hasReturn = false;
+        var hasOtherApp = false;
+        for (var i = 0; i < list.length; i++) {
+          var item = list[i];
+          var id = item && typeof item.appId === 'string' ? item.appId.trim() : '';
+          if (!id) continue;
+          if (id === targetAppId) hasTarget = true;
+          else if (id === returnAppId) hasReturn = true;
+          else if (!isSystemOrIdleMedia(id, returnAppId)) hasOtherApp = true;
+        }
+
+        if (hasTarget) {
+          sawTarget = true;
+          absentTicks = 0;
+          if (Date.now() - lastLeaseAt > 8 * 60 * 1000) {
+            lastLeaseAt = Date.now();
+            touchStreamActivity();
+          }
+          return;
+        }
+        if (!sawTarget) return;
+        if (hasReturn || hasOtherApp) {
+          stopExternalReturnWatch();
+          return;
+        }
+        absentTicks += 1;
+        if (absentTicks >= 2) {
+          stopExternalReturnWatch();
+          releaseStreamActivity();
+          callLunaAppLaunch(returnAppId, function () {});
+        }
+      });
+    } catch (ignore) {
+      inFlight = false;
+    }
+  }, 1200);
+}
+
+function launchExternalPlayerLuna(opts, cb) {
+  var appId = opts && typeof opts.appId === 'string' ? opts.appId.trim() : '';
+  var returnAppId = opts && typeof opts.returnAppId === 'string' && APP_ID_RE.test(opts.returnAppId.trim())
+    ? opts.returnAppId.trim()
+    : 'com.serg4.player';
+  var streamUrl = opts && typeof opts.url === 'string' ? opts.url.trim() : '';
+  var title = opts && typeof opts.title === 'string' ? opts.title.trim() : 'sergPlayer';
+  var poster = opts && typeof opts.poster === 'string' ? opts.poster.trim() : '';
+  var subtitle = opts && typeof opts.subtitle === 'string' ? opts.subtitle.trim() : '';
+  var kodiPort = opts && parseInt(opts.kodiPort, 10) ? parseInt(opts.kodiPort, 10) : 8080;
+
+  if (!APP_ID_RE.test(appId)) {
+    cb({ returnValue: false, errorText: 'invalid appId' });
+    return;
+  }
+  if (!/^https?:\/\//i.test(streamUrl)) {
+    cb({ returnValue: false, errorText: 'invalid url' });
+    return;
+  }
+  touchStreamActivity();
+
+  if (
+    appId === 'com.webos.app.mediadiscovery' ||
+    appId === 'com.webos.app.photovideo' ||
+    appId === 'com.webos.app.smartshare'
+  ) {
+    var mime = mimeForStreamUrl(streamUrl);
+    var posMs = opts && Number(opts.positionSec) > 5 ? Math.floor(Number(opts.positionSec) * 1000) : -1;
+    var dmrParams = {
+      payload: [{
+        fullPath: streamUrl,
+        fileName: title || 'sergPlayer',
+        mediaType: 'VIDEO',
+        artist: '',
+        album: '',
+        genre: '',
+        thumbnail: poster || '',
+        subtitle: subtitle || '',
+        deviceType: 'DMR',
+        lastPlayPosition: posMs,
+        duration: 0,
+        dlnaInfo: {
+          flagVal: 4096,
+          cleartextSize: '-1',
+          contentLength: '-1',
+          opVal: 1,
+          protocolInfo: 'http-get:*:' + mime + ':DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000',
+          duration: 0
+        }
+      }]
+    };
+    callLunaAppLaunchWithParams(appId, dmrParams, function (ok) {
+      if (ok) watchExternalPlayerReturn(appId, returnAppId);
+      cb({ returnValue: true, launched: ok, mode: 'dmr' });
+    });
+    return;
+  }
+
+  if (appId === 'org.xbmc.kodi') {
+    sendKodiPlayerOpen(kodiPort, streamUrl, function (alreadyOk) {
+      if (alreadyOk) {
+        callLunaAppLaunchWithParams(appId, null, function (ok) {
+          if (ok) watchExternalPlayerReturn(appId, returnAppId);
+          cb({ returnValue: true, launched: true, rpcOk: true, mode: 'kodi' });
+        });
+        return;
+      }
+      var kodiParams = { file: streamUrl, target: streamUrl, url: streamUrl };
+      callLunaAppLaunchWithParams(appId, kodiParams, function (launched) {
+        if (!launched) {
+          cb({ returnValue: true, launched: false, rpcOk: false, mode: 'kodi' });
+          return;
+        }
+        watchExternalPlayerReturn(appId, returnAppId);
+        var deadline = Date.now() + 12000;
+        function pollKodi() {
+          sendKodiPlayerOpen(kodiPort, streamUrl, function (rpcOk) {
+            if (rpcOk) {
+              cb({ returnValue: true, launched: true, rpcOk: true, mode: 'kodi' });
+              return;
+            }
+            if (Date.now() >= deadline) {
+              cb({ returnValue: true, launched: true, rpcOk: false, mode: 'kodi' });
+              return;
+            }
+            setTimeout(pollKodi, 600);
+          });
+        }
+        setTimeout(pollKodi, 600);
+      });
+    });
+    return;
+  }
+
+  if (appId === 'com.sostk.vplayer') {
+    var pylonParams = { play: streamUrl };
+    if (title) pylonParams.title = title;
+    var atSec = opts && Number(opts.positionSec) > 5 ? Math.floor(Number(opts.positionSec)) : 0;
+    if (atSec > 0) pylonParams.at = atSec;
+    callLunaAppLaunchWithParams(appId, pylonParams, function (ok) {
+      if (ok) watchExternalPlayerReturn(appId, returnAppId);
+      cb({ returnValue: true, launched: ok, mode: 'pylon' });
+    });
+    return;
+  }
+
+  if (appId === 'com.webos.app.browser') {
+    callLunaAppLaunchWithParams(appId, { target: streamUrl }, function (ok) {
+      if (ok) watchExternalPlayerReturn(appId, returnAppId);
+      cb({ returnValue: true, launched: ok, mode: 'browser' });
+    });
+    return;
+  }
+
+  callLunaAppLaunchWithParams(appId, {
+    target: streamUrl,
+    url: streamUrl,
+    contentTarget: streamUrl,
+    file: streamUrl,
+    title: title || 'sergPlayer'
+  }, function (ok) {
+    if (ok) watchExternalPlayerReturn(appId, returnAppId);
+    cb({ returnValue: true, launched: ok, mode: 'generic' });
+  });
 }
 
 function wakeCompanionApp(opts, cb) {

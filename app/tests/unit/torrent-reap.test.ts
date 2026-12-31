@@ -21,6 +21,29 @@ const engine = mod.exports as {
   reapStaleWires: (t: unknown, now: number) => void;
   cancelUnselectedWireRequests: (t: unknown) => number;
   rewindSelectionsFor: (t: unknown, piece: number) => boolean;
+  rescueBlockingPiece: (t: unknown, firstMissing: number, selLo: number, now: number) => number;
+  createChunkedFileStream: (
+    torrent: unknown,
+    file: { offset?: number; length: number },
+    start: number,
+    end: number,
+    opts?: {
+      isMedia?: boolean;
+      ownSelection?: boolean;
+      onData?: (chunk: Buffer) => void;
+      onEnd?: () => void;
+      onError?: (err: Error) => void;
+      needDrain?: () => boolean;
+    },
+  ) => {
+    _piece: number;
+    _missing: number;
+    _reading: boolean;
+    destroyed: boolean;
+    _notify: () => void;
+    resume: () => void;
+    destroy: () => void;
+  };
   stop: () => void;
 };
 
@@ -147,8 +170,203 @@ describe('seek/skip recovery helpers', () => {
     expect(engine.rewindSelectionsFor(t, 30)).toBe(false);
   });
 
+  it('rescueBlockingPiece cancels slow peer and completes piece via endgame duplicate request', () => {
+    const crypto = nodeRequire('crypto') as typeof import('crypto');
+    const RealPiece = nodeRequire('torrent-piece') as new (len: number) => {
+      length: number;
+      missing: number;
+      init: () => boolean;
+      set: (i: number, buf: Buffer, src: unknown) => boolean;
+      flush: () => Buffer | null;
+      chunkOffset: (i: number) => number;
+      chunkLength: (i: number) => number;
+    };
+    const b0 = Buffer.alloc(16384, 0xaa);
+    const b1 = Buffer.alloc(16384, 0xbb);
+    const expectedHash = crypto.createHash('sha1').update(Buffer.concat([b0, b1])).digest('hex');
+
+    const pc = new RealPiece(32768);
+    pc.set(0, b0, 'seedA'); // block 0 received, block 1 stuck on slow peer
+
+    const cancelled: Array<{ piece: number; offset: number }> = [];
+    const endgameCallbacks: Array<() => void> = [];
+    const stored: number[] = [];
+    const verified: number[] = [];
+    const haveSent: number[] = [];
+
+    const slowWire = {
+      destroyed: false,
+      peerChoking: false,
+      peerPieces: { get: () => true },
+      downloadSpeed: () => 8 * 1024,
+      requests: [{ piece: 0, offset: 16384, length: 16384 }],
+      cancel: (piece: number, offset: number) => { cancelled.push({ piece, offset }); },
+      request: () => {},
+      have: (idx: number) => { haveSent.push(idx); },
+    };
+    const fastWire = {
+      destroyed: false,
+      peerChoking: false,
+      peerPieces: { get: () => true },
+      downloadSpeed: () => 4 * 1024 * 1024,
+      requests: [{ piece: 10, offset: 0, length: 16384 }], // busy on later piece
+      cancel: () => {},
+      request: (piece: number, offset: number, length: number, cb: (err: Error | null, chunk: Buffer) => void) => {
+        if (piece === 0 && offset === 16384 && length === 16384) {
+          endgameCallbacks.push(() => cb(null, b1));
+        }
+      },
+      have: (idx: number) => { haveSent.push(idx); },
+    };
+    const t = {
+      destroyed: false,
+      wires: [slowWire, fastWire],
+      pieces: [pc],
+      bitfield: { get: (i: number) => verified.includes(i) },
+      _hashes: [expectedHash],
+      _reservations: [[slowWire]],
+      store: {
+        put: (idx: number, _buf: Buffer, cb: (err: Error | null) => void) => {
+          stored.push(idx);
+          cb(null);
+        },
+      },
+      _markVerified: (idx: number) => { verified.push(idx); },
+      _update: () => {},
+      emit: () => {},
+    };
+
+    // First sample initializes stallTrack
+    expect(engine.rescueBlockingPiece(t, 0, 0, 1000)).toBe(0);
+    // After 1.6s stall, rescue cancels slowWire and sends endgame duplicate to fastWire
+    const actions = engine.rescueBlockingPiece(t, 0, 0, 2600);
+    expect(actions).toBeGreaterThan(0);
+    expect(cancelled).toEqual([{ piece: 0, offset: 16384 }]);
+    expect(endgameCallbacks.length).toBe(1);
+
+    // Fast wire delivers missing block -> verifies SHA-1 and stores piece 0
+    endgameCallbacks[0]();
+    expect(stored).toEqual([0]);
+    expect(verified).toEqual([0]);
+    expect(haveSent).toEqual([0, 0]);
+  });
+
   it('enforces sequential strategy in bundled modules/torrent-local/engine.js', () => {
     const bundled = readFileSync(join(__dirname, '..', '..', '..', 'modules', 'torrent-local', 'engine.js'), 'utf8');
     expect(bundled).toMatch(/strategy\s*[:=]\s*["']sequential["']/);
+  });
+});
+
+describe('createChunkedFileStream', () => {
+  it('reads exact multi-piece byte range in 512 KB slices including lastPieceLength', async () => {
+    const pl = 1024 * 1024;
+    const lastLen = 400 * 1024;
+    const p0 = Buffer.alloc(pl);
+    const p1 = Buffer.alloc(pl);
+    const p2 = Buffer.alloc(lastLen);
+    for (let i = 0; i < p0.length; i++) p0[i] = (i * 3) & 255;
+    for (let i = 0; i < p1.length; i++) p1[i] = (i * 5 + 1) & 255;
+    for (let i = 0; i < p2.length; i++) p2[i] = (i * 7 + 2) & 255;
+    const full = Buffer.concat([p0, p1, p2]);
+    const piecesData = [p0, p1, p2];
+    const readLengths: number[] = [];
+    const selected: Array<[number, number, boolean]> = [];
+    const deselected: Array<[number, number, boolean]> = [];
+
+    const torrentObj = {
+      destroyed: false,
+      pieceLength: pl,
+      lastPieceLength: lastLen,
+      pieces: [null, null, null],
+      bitfield: { get: () => true },
+      select: (a: number, b: number, p: boolean) => selected.push([a, b, p]),
+      deselect: (a: number, b: number, p: boolean) => deselected.push([a, b, p]),
+      critical: () => {},
+      store: {
+        get: (idx: number, opts: { offset: number; length: number }, cb: (err: Error | null, buf?: Buffer) => void) => {
+          readLengths.push(opts.length);
+          const src = piecesData[idx];
+          cb(null, src.subarray(opts.offset, opts.offset + opts.length));
+        },
+      },
+    };
+
+    const start = 700 * 1024;
+    const end = pl + pl + 300 * 1024 - 1;
+    const chunks: Buffer[] = [];
+    let errored: Error | null = null;
+
+    await new Promise<void>((resolve) => {
+      engine.createChunkedFileStream(torrentObj, { offset: 0, length: full.length }, start, end, {
+        isMedia: false,
+        onData: (chunk) => chunks.push(Buffer.from(chunk)),
+        onEnd: () => resolve(),
+        onError: (err) => { errored = err; resolve(); },
+      });
+    });
+
+    expect(errored).toBeNull();
+    expect(readLengths.every((l) => l <= 512 * 1024)).toBe(true);
+    expect(selected).toEqual([[0, 2, true]]);
+    expect(deselected).toEqual([[0, 2, true]]);
+    const got = Buffer.concat(chunks);
+    const expected = full.subarray(start, end + 1);
+    expect(got.length).toBe(expected.length);
+    expect(got.equals(expected)).toBe(true);
+  });
+
+  it('self-heals on transient notFound without firing onError', async () => {
+    const pl = 1024 * 1024;
+    const pieceBuf = Buffer.alloc(pl, 0x3c);
+    let havePiece = true;
+    let firstGet = true;
+    const reselected: number[] = [];
+    let errored: Error | null = null;
+    const chunks: Buffer[] = [];
+
+    const torrentObj = {
+      destroyed: false,
+      pieceLength: pl,
+      lastPieceLength: pl,
+      pieces: [null],
+      bitfield: { get: () => havePiece },
+      select: (a: number) => reselected.push(a),
+      deselect: () => {},
+      critical: () => {},
+      store: {
+        get: (_idx: number, opts: { offset: number; length: number }, cb: (err: Error | null, buf?: Buffer) => void) => {
+          if (firstGet) {
+            firstGet = false;
+            havePiece = false;
+            const err = new Error('Чанк не скачан') as Error & { notFound?: boolean };
+            err.notFound = true;
+            cb(err);
+            return;
+          }
+          cb(null, pieceBuf.subarray(opts.offset, opts.offset + opts.length));
+        },
+      },
+    };
+
+    const done = new Promise<void>((resolve) => {
+      const reader = engine.createChunkedFileStream(torrentObj, { offset: 0, length: pl }, 0, 256 * 1024 - 1, {
+        isMedia: false,
+        ownSelection: false,
+        onData: (chunk) => chunks.push(Buffer.from(chunk)),
+        onEnd: () => resolve(),
+        onError: (err) => { errored = err; resolve(); },
+      });
+      setTimeout(() => {
+        havePiece = true;
+        reader._notify();
+      }, 25);
+    });
+
+    await done;
+    expect(errored).toBeNull();
+    expect(reselected).toEqual([0]);
+    const got = Buffer.concat(chunks);
+    expect(got.length).toBe(256 * 1024);
+    expect(got.equals(pieceBuf.subarray(0, 256 * 1024))).toBe(true);
   });
 });

@@ -16,7 +16,7 @@ import { moduleRecord } from '../modules/registry';
 import type { ModuleManifest } from '../modules/types';
 import { compareSemver } from './utils';
 
-export const EMBEDDED_DONE_KEY = 'asp4.embedded.done.v2';
+export const EMBEDDED_DONE_KEY = 'asp4.embedded.done.v3';
 const MANIFEST_URL = 'modules/modules-manifest.json';
 /** Archive names produced by modules/build.mjs: `<id>-<version>.zip`. */
 const VERSIONED_ZIP = /^(.+)-(\d+\.\d+\.\d+)\.zip$/;
@@ -125,6 +125,7 @@ function bundledSettingsDiffer(bytes: Uint8Array, existingManifest: ModuleManife
     const raw = files['manifest.json'];
     if (!raw) return false;
     const bundled = JSON.parse(strFromU8(raw)) as Partial<ModuleManifest>;
+    if (bundled.kind && bundled.kind !== existingManifest.kind) return true;
     return JSON.stringify(bundled.settings ?? null) !== JSON.stringify(existingManifest.settings ?? null);
   } catch {
     return false;
@@ -168,8 +169,14 @@ export async function installEmbeddedModules(): Promise<void> {
     const existing = moduleRecord(id);
     // initModules() runs before this, so modules restored from storage are
     // already in the registry; never overwrite a strictly newer install.
+    const isLegacyLocalEpoch =
+      id === 'sp.torrent.local' &&
+      !!existing &&
+      !!version &&
+      existing.manifest.version.startsWith('2.') &&
+      version.startsWith('1.');
     const cmp = existing && version ? compareSemver(version, existing.manifest.version) : 1;
-    if (existing && (!version || cmp < 0)) {
+    if (existing && !isLegacyLocalEpoch && (!version || cmp < 0)) {
       skipped += 1;
       continue;
     }

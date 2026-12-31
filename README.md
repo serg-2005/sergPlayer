@@ -12,7 +12,7 @@
 
 ## Русский
 
-Плеер для Smart TV (webOS): IPTV-плейлисты, каталоги FXML/JSON, EPG и воспроизведение торрентов через локальный движок. Ядро модульное: каталоги и парсеры подключаются модулями.
+Плеер для Smart TV (webOS): IPTV-плейлисты, каталоги FXML/JSON, EPG и воспроизведение торрентов через встроенный движок **serg** (а также внешние Seedpipe и TorrServe). Ядро модульное: каталоги и парсеры подключаются модулями.
 [Версия для Android](https://github.com/serg-2005/SergPlayer-android)
 ### Установка
 
@@ -45,9 +45,45 @@
    ```  
 3. Сохраните — `sergPlayer` появится в списке и будет получать новые версии автоматически из [Releases](https://github.com/serg-2005/sergPlayer/releases/).
 
+#### Встроенный торрент-движок serg
+
+**`serg`** — собственный встроенный торрент-движок `sergPlayer` (модуль `sp.torrent.local`), работающий прямо внутри фонового сервиса приложения: без отдельного `.ipk`, без root и без внешнего сервера.
+
+<details>
+<summary><b>Возможности движка serg, HTTP API и лицензия</b></summary>
+
+**Основные возможности**
+- **Работает «из коробки»:** запускается автоматически при открытии торрента, не требует установки сторонних приложений.
+- **Потоковое воспроизведение и перемотка:** поддержка HTTP `Range` (`206 Partial Content`), приоритизация запрашиваемых кусков и предзагрузка хвоста MP4 (`moov`).
+- **Скользящее окно кэша и контроль памяти:** на LG webOS используется окно `80 МБ` в `/tmp` (`tmpfs`), на Android — в RAM; встроенный GC-страж следит за RSS и вовремя освобождает память.
+- **Поиск пиров и метаданных:** DHT (BEP-43 read-only), PEX, LSD, проверенный список публичных и RU-ретрекеров, кэш `.torrent`-метаданных.
+- **Шифрование соединений (MSE/PE RC4):** включено по умолчанию — помогает при ограничениях торрент-трафика провайдером.
+- **Частичная совместимость с API TorrServer:** упрощает переключение и резервную работу в связке с Seedpipe и TorrServe.
+- **Защита от зависаний:** пакетная отправка запросов, BEP-6 `REJECT` backpressure, мониторинг задержек цикла событий.
+
+**HTTP API (под префиксом `/torrent`, доступ по `http://127.0.0.1:<port>`, параметр `?room=<token>`)**
+
+| Метод и путь | Назначение |
+|---|---|
+| `GET /torrent/echo` | Проверка доступности и версии (`serg/1.91`) |
+| `GET /torrent/info` | Диагностика: версия, Node runtime, пиры, трекеры, DHT, память/кэш, активные потоки |
+| `POST /torrent/mse?on=1\|0` | Включение/выключение MSE/PE RC4-шифрования для новых соединений |
+| `GET /torrent/stream?m3u&link=<magnet\|.torrent>` | Получение M3U-плейлиста файлов раздачи |
+| `GET /torrent/stream/<file>?link=...&index=<i>&play` | Потоковое воспроизведение файла (`Range` / `206`) |
+| `GET /torrent/stream/<file>?link=...&index=<i>&stat` | JSON-статистика по раздаче, файлам, пирам, RC4, скорости и кэшу |
+| `POST /torrent/cache` | Управление кэшем (например, `{"action":"get","hash":"..."}`) |
+| `GET /torrent/metafetch?hash=<40hex>` | Диагностика загрузки метаданных по info-hash |
+| `GET /torrent/peer?link=...&peer=<ip:port>` | Диагностическое ручное добавление пира |
+
+**Лицензия**
+- Движок **`serg`** распространяется под лицензией **Apache License, Version 2.0** с файлом уведомлений **`NOTICE`**: [LICENSE](modules/torrent-local/LICENSE) · [NOTICE](modules/torrent-local/NOTICE).
+- Включённые сторонние библиотеки (`webtorrent`, `bittorrent-protocol`, `bittorrent-dht`, `k-rpc`, `fs-chunk-store`, `torrent-piece`, `parse-torrent`) сохраняют свои оригинальные лицензии (MIT).
+
+</details>
+
 #### Внешний торрент-движок Seedpipe
 
-Помимо встроенного торрент-движка, `sergPlayer` поддерживает работу с внешним сервером **[Seedpipe](https://github.com/lieranderl/seedpipe)** (приложение на ТВ или сервер в локальной сети). Это необязательная альтернатива — подробная инструкция по установке есть у [автора Seedpipe](https://github.com/lieranderl/seedpipe), либо приложение можно поставить прямо из репозитория `sergPlayer` в Homebrew Channel.
+Помимо встроенного торрент-движка **serg**, `sergPlayer` поддерживает работу с внешним сервером **[Seedpipe](https://github.com/lieranderl/seedpipe)** (приложение на ТВ или сервер в локальной сети). Это необязательная альтернатива — подробная инструкция по установке есть у [автора Seedpipe](https://github.com/lieranderl/seedpipe), либо приложение можно поставить прямо из репозитория `sergPlayer` в Homebrew Channel.
 
 <details>
 <summary><b>Подробная инструкция: установка, запуск и подключение Seedpipe</b></summary>
@@ -70,7 +106,7 @@
 5. В веб-интерфейсе Seedpipe сверьте число и **разрешите доступ `sergPlayer`**.
 6. Токен сохранится автоматически, переключатель **«Включить Seedpipe»** перейдёт в положение **Включено**, а статус обновится на **«Готов (v…)»**.
 
-> **Совет:** порядок выбора между Seedpipe, встроенным движком и TorrServe настраивается в разделе **Модули → Управление модулями → Управление торрент-движками → Приоритет торрент-движков** (кнопками ↑ / ↓).
+> **Совет:** порядок выбора между Seedpipe, движком **serg** и TorrServe настраивается в разделе **Модули → Управление модулями → Управление торрент-движками → Приоритет торрент-движков** (кнопками ↑ / ↓).
 
 </details>
 
@@ -101,86 +137,115 @@
 
 </details>
 
+#### Воспроизведение во внешних плеерах
+
+На телевизорах LG webOS видео можно открывать не только во встроенном плеере `sergPlayer`, но и в других установленных проигрывателях ТВ.
+
+<details>
+<summary><b>Как выбрать и использовать внешний плеер</b></summary>
+
+- **Выбор плеера по умолчанию:** откройте **Настройки → Воспроизведение → Проигрыватель**. Можно оставить встроенный плеер, выбрать режим **«Спрашивать каждый раз»** или сразу задать нужное приложение.
+- **Разовый запуск:** во время просмотра или при ошибке воспроизведения нажмите кнопку **«Внешний плеер»** на нижней панели плеера (или на экране ошибки).
+- **Поддерживаемые плееры:**
+  - системный **Media Player** LG (подходит для большинства видео);
+  - **Pylon** (устанавливается отдельно через Homebrew Channel — хорошо справляется с тяжёлыми файлами и сложными дорожками/субтитрами);
+  - **Kodi** (если установлен и включено удалённое управление);
+  - **Web Browser** (браузер ТВ).
+- **Возврат в приложение:** после закрытия внешнего плеера `sergPlayer` автоматически возвращается на экран через пару секунд (если вы не переключились в другое приложение вручную).
+
+</details>
+
 #### Сравнение торрент-движков на LG webOS
 
 <details>
-<summary><b>Результаты замеров на ТВ: Seedpipe (Rust) vs TorrServer (Go) vs встроенный движок (Node.js)</b></summary>
+<summary><b>Результаты замеров на ТВ: Seedpipe 1.9.0 (Rust) vs TorrServer MatriX.136 (Go) vs serg v1.91 (Node.js)</b></summary>
 
-Замеры проведены LLM-агентом напрямую на телевизоре LG webOS (1.7 ГБ ОЗУ, ~590 МБ свободно) на **трёх одинаковых реальных раздачах** с очисткой торрента между запусками. Все движки тестировались с настройками по умолчанию.
+Замеры проведены LLM-агентом напрямую на телевизоре LG webOS 10.1 (`43UA73006LA`, 1.7 ГБ ОЗУ, ~630 МБ доступно, 4 ядра) на **трёх одинаковых реальных раздачах**. Все движки тестировались с настройками по умолчанию, по одному за раз, с окном стриминга 15 с после первых 4 МБ.
 
 **Условия и конфигурация**
 
 | Движок | Язык / рантайм | Кэш | Сеть / особенности |
 |---|---|---|---|
-| **Seedpipe v1.8.0** | **Rust** (нативный, без GC) | 32 МБ RAM (`profile: tv`) | DHT + PEX + LSD + UPnP + публичные трекеры |
-| **TorrServer MatriX.153** | **Go** (нативный) | 64 МБ RAM (`UseDisk: false`) | На тестовом ТВ в `settings.json` были отключены DHT / PEX / uTP / UPnP (только трекеры) |
-| **Встроенный движок sergPlayer v1.70** | **Node.js v16** (V8) | 80 МБ `/tmp` (`tmpfs` = ОЗУ) | DHT + публичные трекеры + **MSE/PE RC4** |
+| **Seedpipe v1.9.0** | **Rust** (нативный, без GC) | 32 МБ RAM (`profile: tv`, `cache_burst: off`) | DHT + PEX + LSD + UPnP + публичные трекеры |
+| **TorrServer MatriX.136** | **Go** (нативный) | 64 МБ RAM (`UseDisk: false`) | DHT + PEX + uTP + UPnP включены (`ConnectionsLimit: 25`) |
+| **serg v1.91** *(встроенный)* | **Node.js v16** (V8) | 80 МБ `/tmp` (`tmpfs` = ОЗУ) | DHT (BEP-43) + публичные/RU трекеры + **MSE/PE RC4** |
 
-**Тест 1: 1080p фильм — популярная раздача (9.5 ГБ, ~2550 сидов)**
+**Тест 1: 4K 2160p HDR — тяжёлая раздача (16.8 ГБ, серия 9.38 ГБ)**
 
-| Метрика | Seedpipe (Rust) | TorrServer (Go) | Встроенный (Node.js) |
+| Метрика | Seedpipe 1.9.0 (Rust) | TorrServer MatriX.136 (Go) | serg v1.91 (Node.js) |
 |---|---|---|---|
-| Метаданные (список файлов) | **2.56 с** | 5.62 с | 2.76 с |
-| Старт видео (до первых 4 МБ) | **2.05 с** | 18.27 с | 10.93 с |
-| Скорость потока (после старта) | **9.32 МБ/с** | 9.07 МБ/с | 6.81 МБ/с |
-| Передано за тестовое окно | **168 МБ** (20 с) | 16 МБ (20 с) | 96 МБ (25 с) |
-| Перемотка на 50% (до 4 МБ) | **1.02 с** | 6.36 с | 6.53 с |
-| Пиры / сидеры (пик) | **24 / 21** | 8 / 7 | 8 / 7 (RC4: 8) |
-| Нагрузка CPU (1 ядро = 100%) | **~63%** | 14.3% | 100.1% |
-| **Итого ОЗУ на ТВ (пик)** | **~51 МБ** | **87 МБ** | **202 МБ** (114 RSS + 88 tmpfs) |
+| Метаданные (список файлов) | **1.00 с** | 9.00 с | 0.01 с\* |
+| Старт видео (до первых 4 МБ) | **1.86 с** | > 25 с (таймаут) | 0.09 с\* |
+| Скорость потока (окно 15 с) | 2.28 МБ/с | — | **5.30 МБ/с** |
+| Передано за тестовое окно | 40.2 МБ | — | **88.2 МБ** |
+| Перемотка на 50% (до 4 МБ) | **1.72 с** | 3.21 с | 2.70 с |
+| Пиры / сидеры | 11 / 8 | 520 / 17 | **40 / 38** (RC4: 29) |
+| Нагрузка на CPU ТВ (4 ядра) | **7.7%** | — | 26.7% |
+| **Итого ОЗУ на ТВ (пик)** | **42.4 МБ** | **108.9 МБ** | **190.9 МБ** (110.9 RSS + 80.0 tmpfs) |
 
-**Тест 2: 4K 2160p HDR — тяжёлая раздача (16.8 ГБ, серия 9.38 ГБ, ~1487 сидов)**
+*\*Метаданные/кэш этой раздачи сохранились после предыдущего прогона — «холодный» старт будет выше.*
 
-| Метрика | Seedpipe (Rust) | TorrServer (Go) | Встроенный (Node.js) |
+**Тест 2: 1080p сериал — активный рой (12.9 ГБ, серия 1.95 ГБ)**
+
+| Метрика | Seedpipe 1.9.0 (Rust) | TorrServer MatriX.136 (Go) | serg v1.91 (Node.js) |
 |---|---|---|---|
-| Метаданные | **0.26 с** | > 40 с (таймаут*) | 3.40 с |
-| Старт видео (до первых 4 МБ) | **5.40 с** | — | 5.60 с |
-| Скорость потока (после старта) | **7.11 МБ/с** | — | 5.77 МБ/с |
-| Передано за тестовое окно | 104 МБ (20 с) | — | 112 МБ (25 с) |
-| Перемотка на 50% (до 4 МБ) | 5.59 с | — | **5.51 с** |
-| Пиры / сидеры (пик) | **13 / 9** | — | 11 / 11 (RC4: 8) |
-| Нагрузка CPU | **~63%** | — | 127.9% |
-| **Итого ОЗУ на ТВ (пик)** | **~51 МБ** | — | **254 МБ** (214 RSS + 40 tmpfs) |
+| Метаданные | 0.84 с | 2.86 с | **0.23 с** |
+| Старт видео (до первых 4 МБ) | 5.47 с | 6.68 с | **2.62 с** |
+| Скорость потока (окно 15 с) | 2.94 МБ/с | **7.99 МБ/с** | 2.56 МБ/с |
+| Передано за тестовое окно | 48.2 МБ | **128.2 МБ** | 44.2 МБ |
+| Перемотка на 50% (до 4 МБ) | 2.09 с | **2.03 с** | 4.13 с |
+| Пиры / сидеры | 40 / 40 | 528 / 16 | 33 / 28 (RC4: 26) |
+| Нагрузка на CPU ТВ (4 ядра) | **7.0%** | 30.7% | 20.1% |
+| **Итого ОЗУ на ТВ (пик)** | **50.4 МБ** | **166.0 МБ** | **148.5 МБ** (92.5 RSS + 56.0 tmpfs) |
 
-*\*Таймаут у TorrServer связан с отключёнными DHT/PEX в его настройках на тестовом ТВ.*
+**Тест 3: 1080p фильм — мало сидов (3.54 ГБ, 2–3 сида)**
 
-**Тест 3: 1080p сериал — мало сидов (10 ГБ, серия 2.5 ГБ)**
-
-| Метрика | Seedpipe (Rust) | TorrServer (Go) | Встроенный (Node.js) |
+| Метрика | Seedpipe 1.9.0 (Rust) | TorrServer MatriX.136 (Go) | serg v1.91 (Node.js) |
 |---|---|---|---|
-| Метаданные | **3.78 с** | 5.56 с | 5.44 с |
-| Старт видео (до первых 4 МБ) | **2.52 с** | > 20 с (не набрал 4 МБ) | 4.74 с |
-| Скорость потока (после старта) | **4.14 МБ/с** | 0.39 МБ/с | 1.05 МБ/с |
-| Передано за тестовое окно | **76 МБ** (20 с) | 1 МБ (20 с) | 22 МБ (25 с) |
-| Перемотка на 50% (до 4 МБ) | **1.97 с** | > 20 с | 7.44 с |
-| Пиры / сидеры (пик) | **7 / 5** | 1 / 1 | 2 / 1 (RC4: 2) |
-| Нагрузка CPU | ~30–60% | 3.2% | 26.6% |
-| **Итого ОЗУ на ТВ (пик)** | **~51 МБ** | **55 МБ** | **220 МБ** (217 RSS + 3 tmpfs) |
+| Метаданные | > 40 с (таймаут) | 15.25 с | **0.23 с** |
+| Старт видео (до первых 4 МБ) | — | 10.42 с | **1.64 с** |
+| Скорость потока (окно 15 с) | — | 2.13 МБ/с | **3.54 МБ/с** |
+| Передано за тестовое окно | — | 36.2 МБ | **59.2 МБ** |
+| Перемотка на 50% (до 4 МБ) | — | **1.35 с** | 1.44 с |
+| Пиры / сидеры | — | 3 / 3 | 2 / 2 (RC4: 2) |
+| Нагрузка на CPU ТВ (4 ядра) | — | **10.1%** | 26.1% |
+| **Итого ОЗУ на ТВ (пик)** | — | **124.9 МБ** | **158.4 МБ** (89.4 RSS + 69.0 tmpfs) |
 
 **Потребление ОЗУ на ТВ (всего 1.7 ГБ)**
 
-| Состояние | Seedpipe (Rust) | TorrServer (Go) | Встроенный (Node.js + `tmpfs`) |
+| Состояние | Seedpipe 1.9.0 (Rust) | TorrServer MatriX.136 (Go) | serg v1.91 (Node.js + `tmpfs`) |
 |---|---|---|---|
-| В простое (idle) | **15.7 МБ** | 36.5 МБ | 55.6 МБ |
-| Пик под нагрузкой (1080p / 4K) | **51.4 МБ** | 54.6 – 87.3 МБ | **202 – 254 МБ** |
-| Через 2 с после закрытия торрента | **27.1 МБ** | ~37 МБ | **159 – 215 МБ** (куча V8) |
+| В простое (idle) | **5.3 МБ** | 30.6 МБ | 44.6 МБ |
+| Пик под нагрузкой (1080p / 4K) | **42.4 – 50.4 МБ** | 108.9 – 166.0 МБ | **148.5 – 190.9 МБ** |
+| Через 2 с после закрытия торрента | **17.4 – 25.9 МБ** | 40.4 – 91.5 МБ | 89.4 – 93.1 МБ RSS (+ `tmpfs` до вытеснения) |
+
+**Почему в TorrServer по умолчанию отключён ряд функций**
+
+В готовых сборках TorrServer (особенно в портах для LG webOS и ТВ с 1.5–2 ГБ ОЗУ) такие опции, как **DHT, PEX, uTP, UPnP и кэш на диске**, нередко отключают по умолчанию. Это сделано намеренно:
+- **Экономия ОЗУ и CPU:** DHT и PEX поддерживают большие таблицы пиров и активно расходуют память и процессорное время, что на слабых ТВ повышает риск вылетов при просмотре 4K.
+- **Меньше нагрузка на домашний роутер:** массовые UDP-запросы (DHT/uTP) и UPnP могут перегружать дешёвые роутеры и сбрасывать соединения.
+- **Защита флеш-памяти ТВ:** отключение дискового кэша (`UseDisk: false`) бережёт встроенный накопитель телевизора от лишних циклов перезаписи.
+
+Обратная сторона таких настроек — на раздачах без живых трекеров или с малым числом сидов TorrServer может долго искать пиров и не отдавать метаданные. В таблице выше TorrServer тестировался уже с **включёнными** DHT, PEX, uTP и UPnP.
 
 **Выводы**
 
-1. **Память (ОЗУ) — главное преимущество Seedpipe (Rust):** благодаря нативному коду без сборщика мусора (GC) он укладывается в **15.7 МБ** в простое и **~51 МБ** на пике, а после остановки сразу освобождает память до **27 МБ**. Это в **4–5 раз экономичнее** встроенного Node.js-движка (**202–254 МБ** с учётом `tmpfs`-кэша и кучи V8) и компактнее TorrServer на Go (**37–87 МБ**). Для ТВ LG webOS с 1.5–2 ГБ ОЗУ это критически снижает риск вылетов по нехватке памяти на тяжёлых 4K-раздачах.
-2. **Нагрузка на процессор почти вдвое ниже:** Seedpipe держит **~63%** одного ядра на `6–9 МБ/с`, тогда как встроенный Node.js-движок (JS BitTorrent/RC4 + сборщик мусора V8) загружает CPU на **100–128%**.
-3. **Быстрый старт и перемотка, особенно на слабых раздачах:** на сериале с малым числом сидов Seedpipe нашёл **5 сидов** (против 1–2 у конкурентов), выдал **4.14 МБ/с** против **1.05 МБ/с** у встроенного и перемотал на 50% за **1.97 с** против **7.44 с**. На популярном 1080p-фильме старт занял **2.05 с**, перемотка — **1.02 с** (против `10.9 с / 6.5 с` у встроенного).
-4. **Примечание по TorrServer:** его отставание в скорости старта и таймаут на 4K вызваны отключёнными `DHT/PEX/uTP` в настройках тестового ТВ — с включённым DHT/PEX по скорости он приблизится к Seedpipe, но по расходу ОЗУ Seedpipe (Rust) всё равно выигрывает.
-5. **Плюсы встроенного движка sergPlayer:** не требует установки и автозапуска отдельного приложения (работает сразу «из коробки») и имеет встроенное **MSE/PE RC4-шифрование соединений**, полезное при ограничениях торрент-трафика провайдером.
+1. **Память и CPU — лидер Seedpipe 1.9.0 (Rust):** нативный код без GC держится в **5.3 МБ** в простое и **42–50 МБ** на пике (**7–8% CPU**), что в **3–4 раза экономичнее** конкурентов по ОЗУ и снижает риск вылетов на тяжёлых 4K-раздачах.
+2. **serg v1.91 стал заметно лучше прежней версии v1.70:** пик RSS снизился с `114–217 МБ` до **`89–111 МБ`** (`148–191 МБ` вместе с `tmpfs`), перемотка ускорилась до **`1.4–4.1 с`**, а **MSE/PE RC4-шифрование** и встроенные RU-ретрекеры позволили уверенно вытянуть малосидовый фильм (`3.54 МБ/с`, старт `1.64 с`), на котором Seedpipe не получил метаданные за 40 с.
+3. **TorrServer MatriX.136 (Go)** с включёнными DHT/PEX/uTP показал самую высокую пиковую скорость на активном 1080p-сериале (**`7.99 МБ/с`**, перемотка `2.03 с`), но потребляет **`109–166 МБ`** ОЗУ и **`~31% CPU`** под полной нагрузкой.
 
-> **Рекомендуемый приоритет движков на webOS:** `1. Seedpipe → 2. Встроенный движок (резерв)`.
+> **Рекомендуемый приоритет движков на webOS:** `1. Seedpipe → 2. serg v1.91 (резерв с RC4)`.
 
 </details>
 
 
+#### Разработка сторонних модулей
+
+Полное описание API для создания сторонних парсеров, плагинов, поисковиков, движков и тем оформления: **[PLUGIN_API.md](PLUGIN_API.md)**.
+
 ## English
 
-A player for Smart TV (webOS): IPTV playlists, FXML/JSON catalogs, EPG and torrent playback through a local engine. The core is modular: catalogs and parsers are plugged in as modules.
+A player for Smart TV (webOS): IPTV playlists, FXML/JSON catalogs, EPG and torrent playback through the built-in **serg** engine (plus external Seedpipe and TorrServe). The core is modular: catalogs and parsers are plugged in as modules.
 [Android version](https://github.com/serg-2005/SergPlayer-android)
 
 ### Installation
@@ -214,9 +279,45 @@ If **Homebrew Channel** is installed on your TV, add the app repository:
    ```  
 3. Save — `sergPlayer` will appear in the catalog and receive new releases automatically from [Releases](https://github.com/serg-2005/sergPlayer/releases/).
 
+#### Built-in torrent engine: serg
+
+**`serg`** is `sergPlayer`'s own built-in torrent engine (`sp.torrent.local`), running directly inside the app's background service: no extra `.ipk`, no root, and no external server required.
+
+<details>
+<summary><b>serg engine features, HTTP API and license</b></summary>
+
+**Key features**
+- **Works out of the box:** starts automatically when opening a torrent, with no extra apps to install.
+- **Streaming & seeking:** HTTP `Range` (`206 Partial Content`), requested-piece prioritization and MP4 tail (`moov`) prefetch.
+- **Sliding cache window & memory guard:** `80 MB` window in `/tmp` (`tmpfs`) on LG webOS (RAM on Android), paired with a GC guard that monitors RSS and releases memory proactively.
+- **Peer & metadata discovery:** DHT (BEP-43 read-only), PEX, LSD, curated public and RU retrackers, plus `.torrent` metadata caching.
+- **Connection encryption (MSE/PE RC4):** enabled by default to help with ISP BitTorrent throttling.
+- **Partial TorrServer API compatibility:** simplifies switching and fallback alongside Seedpipe and TorrServe.
+- **Freeze protection:** corked request batching, BEP-6 `REJECT` backpressure and event-loop stall monitoring.
+
+**HTTP API (mounted under `/torrent` on `http://127.0.0.1:<port>`, with `?room=<token>`)**
+
+| Method & path | Description |
+|---|---|
+| `GET /torrent/echo` | Health and version check (`serg/1.91`) |
+| `GET /torrent/info` | Diagnostics: version, Node runtime, peers, trackers, DHT, memory/cache, active streams |
+| `POST /torrent/mse?on=1\|0` | Toggle MSE/PE RC4 encryption for subsequent peer wires |
+| `GET /torrent/stream?m3u&link=<magnet\|.torrent>` | Return an M3U playlist of files in the torrent |
+| `GET /torrent/stream/<file>?link=...&index=<i>&play` | Stream a file (`Range` / `206`) |
+| `GET /torrent/stream/<file>?link=...&index=<i>&stat` | JSON stats for the torrent, files, peers, RC4, speed and cache |
+| `POST /torrent/cache` | Cache inspection/control (e.g. `{"action":"get","hash":"..."}`) |
+| `GET /torrent/metafetch?hash=<40hex>` | Diagnostic metadata lookup by info-hash |
+| `GET /torrent/peer?link=...&peer=<ip:port>` | Diagnostic manual peer attachment |
+
+**License**
+- The **`serg`** engine is licensed under the **Apache License, Version 2.0** with a **`NOTICE`** file: [LICENSE](modules/torrent-local/LICENSE) · [NOTICE](modules/torrent-local/NOTICE).
+- Bundled third-party libraries (`webtorrent`, `bittorrent-protocol`, `bittorrent-dht`, `k-rpc`, `fs-chunk-store`, `torrent-piece`, `parse-torrent`) remain under their original MIT licenses.
+
+</details>
+
 #### External torrent engine: Seedpipe
 
-In addition to the built-in torrent engine, `sergPlayer` supports an external **[Seedpipe](https://github.com/lieranderl/seedpipe)** server (either the TV app or a LAN server). This is optional — official installation instructions are available from the [Seedpipe author](https://github.com/lieranderl/seedpipe), or you can install it directly from the `sergPlayer` Homebrew Channel repository.
+In addition to the built-in **serg** torrent engine, `sergPlayer` supports an external **[Seedpipe](https://github.com/lieranderl/seedpipe)** server (either the TV app or a LAN server). This is optional — official installation instructions are available from the [Seedpipe author](https://github.com/lieranderl/seedpipe), or you can install it directly from the `sergPlayer` Homebrew Channel repository.
 
 <details>
 <summary><b>Detailed guide: installing, starting and connecting Seedpipe</b></summary>
@@ -239,7 +340,7 @@ In addition to the built-in torrent engine, `sergPlayer` supports an external **
 5. In the Seedpipe web UI, verify the code and **allow access for `sergPlayer`**.
 6. The token is saved automatically, **Enable Seedpipe** switches to **Enabled**, and the status updates to **Ready (v…)**.
 
-> **Tip:** you can configure engine priority (Seedpipe, built-in engine, TorrServe) under **Modules → Module management → Torrent engines → Torrent engine priority** using the ↑ / ↓ buttons.
+> **Tip:** you can configure engine priority (Seedpipe, **serg**, TorrServe) under **Modules → Module management → Torrent engines → Torrent engine priority** using the ↑ / ↓ buttons.
 
 </details>
 
@@ -270,78 +371,107 @@ In addition to the built-in torrent engine, `sergPlayer` supports an external **
 
 </details>
 
+#### External video players
+
+On LG webOS TVs you can open videos not only in the built-in `sergPlayer` player, but also in other player apps installed on the TV.
+
+<details>
+<summary><b>How to choose and use an external player</b></summary>
+
+- **Default player:** go to **Settings → Playback → Player**. You can keep the built-in player, choose **Ask every time**, or pick a specific app.
+- **One-time launch:** during playback or on a playback error, select **External player** on the player toolbar (or on the error screen).
+- **Supported players:**
+  - built-in LG **Media Player** (works for most video streams);
+  - **Pylon** (installed separately via Homebrew Channel — great for heavy files, audio tracks and subtitles);
+  - **Kodi** (when installed with remote control enabled);
+  - **Web Browser**.
+- **Automatic return:** after you close the external player, `sergPlayer` automatically returns to the foreground within a couple of seconds (unless you switched to another app yourself).
+
+</details>
+
 #### Torrent engine benchmark on LG webOS
 
 <details>
-<summary><b>Live TV benchmark: Seedpipe (Rust) vs TorrServer (Go) vs built-in engine (Node.js)</b></summary>
+<summary><b>Live TV benchmark: Seedpipe 1.9.0 (Rust) vs TorrServer MatriX.136 (Go) vs serg v1.91 (Node.js)</b></summary>
 
-Measured by an LLM agent directly on an LG webOS TV (1.7 GB RAM, ~590 MB available) across **three identical real-world torrents**, removing each torrent between runs. All engines were tested with their default settings.
+Measured by an LLM agent directly on an LG webOS 10.1 TV (`43UA73006LA`, 1.7 GB RAM, ~630 MB available, 4 cores) across **three identical real-world torrents**. All engines ran with default settings, one at a time, using a 15 s streaming window after the first 4 MB.
 
 **Test environment & configuration**
 
 | Engine | Stack / runtime | Cache | Network / notes |
 |---|---|---|---|
-| **Seedpipe v1.8.0** | **Rust** (native, no GC) | 32 MB RAM (`profile: tv`) | DHT + PEX + LSD + UPnP + public trackers |
-| **TorrServer MatriX.153** | **Go** (native) | 64 MB RAM (`UseDisk: false`) | DHT / PEX / uTP / UPnP were disabled in the test TV's `settings.json` (trackers only) |
-| **sergPlayer built-in v1.70** | **Node.js v16** (V8) | 80 MB `/tmp` (`tmpfs` = RAM) | DHT + public trackers + **MSE/PE RC4** |
+| **Seedpipe v1.9.0** | **Rust** (native, no GC) | 32 MB RAM (`profile: tv`, `cache_burst: off`) | DHT + PEX + LSD + UPnP + public trackers |
+| **TorrServer MatriX.136** | **Go** (native) | 64 MB RAM (`UseDisk: false`) | DHT + PEX + uTP + UPnP enabled (`ConnectionsLimit: 25`) |
+| **serg v1.91** *(built-in)* | **Node.js v16** (V8) | 80 MB `/tmp` (`tmpfs` = RAM) | DHT (BEP-43) + public/RU trackers + **MSE/PE RC4** |
 
-**Test 1: 1080p movie — popular swarm (9.5 GB, ~2,550 seeders)**
+**Test 1: 4K 2160p HDR — heavy release (16.8 GB, 9.38 GB episode)**
 
-| Metric | Seedpipe (Rust) | TorrServer (Go) | Built-in (Node.js) |
+| Metric | Seedpipe 1.9.0 (Rust) | TorrServer MatriX.136 (Go) | serg v1.91 (Node.js) |
 |---|---|---|---|
-| Metadata (file list) | **2.56 s** | 5.62 s | 2.76 s |
-| Video start (first 4 MB) | **2.05 s** | 18.27 s | 10.93 s |
-| Stream throughput (after start) | **9.32 MB/s** | 9.07 MB/s | 6.81 MB/s |
-| Delivered in window | **168 MB** (20 s) | 16 MB (20 s) | 96 MB (25 s) |
-| Seek to 50% (first 4 MB) | **1.02 s** | 6.36 s | 6.53 s |
-| Peak peers / seeders | **24 / 21** | 8 / 7 | 8 / 7 (RC4: 8) |
-| CPU usage (1 core = 100%) | **~63%** | 14.3% | 100.1% |
-| **Total TV RAM (peak)** | **~51 MB** | **87 MB** | **202 MB** (114 RSS + 88 tmpfs) |
+| Metadata (file list) | **1.00 s** | 9.00 s | 0.01 s\* |
+| Video start (first 4 MB) | **1.86 s** | > 25 s (timeout) | 0.09 s\* |
+| Stream throughput (15 s window) | 2.28 MB/s | — | **5.30 MB/s** |
+| Delivered in window | 40.2 MB | — | **88.2 MB** |
+| Seek to 50% (first 4 MB) | **1.72 s** | 3.21 s | 2.70 s |
+| Peers / seeders | 11 / 8 | 520 / 17 | **40 / 38** (RC4: 29) |
+| Total TV CPU usage (4 cores) | **7.7%** | — | 26.7% |
+| **Total TV RAM (peak)** | **42.4 MB** | **108.9 MB** | **190.9 MB** (110.9 RSS + 80.0 tmpfs) |
 
-**Test 2: 4K 2160p HDR — heavy release (16.8 GB, 9.38 GB episode, ~1,487 seeders)**
+*\*Metadata/cache for this torrent remained warm from an earlier run — cold startup takes longer.*
 
-| Metric | Seedpipe (Rust) | TorrServer (Go) | Built-in (Node.js) |
+**Test 2: 1080p series — active swarm (12.9 GB, 1.95 GB episode)**
+
+| Metric | Seedpipe 1.9.0 (Rust) | TorrServer MatriX.136 (Go) | serg v1.91 (Node.js) |
 |---|---|---|---|
-| Metadata | **0.26 s** | > 40 s (timeout*) | 3.40 s |
-| Video start (first 4 MB) | **5.40 s** | — | 5.60 s |
-| Stream throughput (after start) | **7.11 MB/s** | — | 5.77 MB/s |
-| Delivered in window | 104 MB (20 s) | — | 112 MB (25 s) |
-| Seek to 50% (first 4 MB) | 5.59 s | — | **5.51 s** |
-| Peak peers / seeders | **13 / 9** | — | 11 / 11 (RC4: 8) |
-| CPU usage | **~63%** | — | 127.9% |
-| **Total TV RAM (peak)** | **~51 MB** | — | **254 MB** (214 RSS + 40 tmpfs) |
+| Metadata | 0.84 s | 2.86 s | **0.23 s** |
+| Video start (first 4 MB) | 5.47 s | 6.68 s | **2.62 s** |
+| Stream throughput (15 s window) | 2.94 MB/s | **7.99 MB/s** | 2.56 MB/s |
+| Delivered in window | 48.2 MB | **128.2 MB** | 44.2 MB |
+| Seek to 50% (first 4 MB) | 2.09 s | **2.03 s** | 4.13 s |
+| Peers / seeders | 40 / 40 | 528 / 16 | 33 / 28 (RC4: 26) |
+| Total TV CPU usage (4 cores) | **7.0%** | 30.7% | 20.1% |
+| **Total TV RAM (peak)** | **50.4 MB** | **166.0 MB** | **148.5 MB** (92.5 RSS + 56.0 tmpfs) |
 
-*\*TorrServer timed out because DHT/PEX were disabled in its config on the test TV.*
+**Test 3: 1080p movie — low-seed swarm (3.54 GB, 2–3 seeders)**
 
-**Test 3: 1080p series — low-seed swarm (10 GB, 2.5 GB episode)**
-
-| Metric | Seedpipe (Rust) | TorrServer (Go) | Built-in (Node.js) |
+| Metric | Seedpipe 1.9.0 (Rust) | TorrServer MatriX.136 (Go) | serg v1.91 (Node.js) |
 |---|---|---|---|
-| Metadata | **3.78 s** | 5.56 s | 5.44 s |
-| Video start (first 4 MB) | **2.52 s** | > 20 s (< 4 MB) | 4.74 s |
-| Stream throughput (after start) | **4.14 MB/s** | 0.39 MB/s | 1.05 MB/s |
-| Delivered in window | **76 MB** (20 s) | 1 MB (20 s) | 22 MB (25 s) |
-| Seek to 50% (first 4 MB) | **1.97 s** | > 20 s | 7.44 s |
-| Peak peers / seeders | **7 / 5** | 1 / 1 | 2 / 1 (RC4: 2) |
-| CPU usage | ~30–60% | 3.2% | 26.6% |
-| **Total TV RAM (peak)** | **~51 MB** | **55 MB** | **220 MB** (217 RSS + 3 tmpfs) |
+| Metadata | > 40 s (timeout) | 15.25 s | **0.23 s** |
+| Video start (first 4 MB) | — | 10.42 s | **1.64 s** |
+| Stream throughput (15 s window) | — | 2.13 MB/s | **3.54 MB/s** |
+| Delivered in window | — | 36.2 MB | **59.2 MB** |
+| Seek to 50% (first 4 MB) | — | **1.35 s** | 1.44 s |
+| Peers / seeders | — | 3 / 3 | 2 / 2 (RC4: 2) |
+| Total TV CPU usage (4 cores) | — | **10.1%** | 26.1% |
+| **Total TV RAM (peak)** | — | **124.9 MB** | **158.4 MB** (89.4 RSS + 69.0 tmpfs) |
 
 **TV RAM footprint (1.7 GB total TV RAM)**
 
-| State | Seedpipe (Rust) | TorrServer (Go) | Built-in (Node.js + `tmpfs`) |
+| State | Seedpipe 1.9.0 (Rust) | TorrServer MatriX.136 (Go) | serg v1.91 (Node.js + `tmpfs`) |
 |---|---|---|---|
-| Idle | **15.7 MB** | 36.5 MB | 55.6 MB |
-| Peak under load (1080p / 4K) | **51.4 MB** | 54.6 – 87.3 MB | **202 – 254 MB** |
-| 2 s after stopping torrent | **27.1 MB** | ~37 MB | **159 – 215 MB** (V8 heap) |
+| Idle | **5.3 MB** | 30.6 MB | 44.6 MB |
+| Peak under load (1080p / 4K) | **42.4 – 50.4 MB** | 108.9 – 166.0 MB | **148.5 – 190.9 MB** |
+| 2 s after stopping torrent | **17.4 – 25.9 MB** | 40.4 – 91.5 MB | 89.4 – 93.1 MB RSS (+ `tmpfs` until eviction) |
+
+**Why TorrServer disables several features by default**
+
+Prebuilt TorrServer packages (especially LG webOS ports targeting 1.5–2 GB TVs) often disable **DHT, PEX, uTP, UPnP and disk caching** by default on purpose:
+- **Lower RAM & CPU footprint:** DHT and PEX maintain large peer tables that increase memory and CPU usage, raising OOM risk during 4K playback on low-RAM TVs.
+- **Less stress on home routers:** heavy UDP traffic (DHT/uTP) and UPnP can overwhelm budget routers and drop connections.
+- **Flash storage wear protection:** keeping `UseDisk: false` avoids continuous write wear on the TV's internal flash storage.
+
+The trade-off is slower or failing peer discovery on tracker-less or low-seed torrents. In the benchmark above, TorrServer was tested with DHT, PEX, uTP and UPnP **enabled**.
 
 **Takeaways**
 
-1. **RAM usage — Seedpipe's (Rust) biggest advantage:** with native code and no garbage collector, it stays at **15.7 MB** idle and **~51 MB** peak, dropping back to **27 MB** right after stopping. That is **4–5× less RAM** than the built-in Node.js engine (**202–254 MB** including `tmpfs` cache and V8 heap) and leaner than Go-based TorrServer (**37–87 MB**). On 1.5–2 GB LG webOS TVs this dramatically lowers OOM crash risk on heavy 4K releases.
-2. **Nearly half the CPU load:** Seedpipe averages **~63%** of one core at `6–9 MB/s`, whereas the built-in Node.js engine (JS BitTorrent/RC4 + V8 GC) saturates **100–128%** CPU.
-3. **Faster startup & seeking, especially on weak swarms:** on the low-seed series Seedpipe found **5 seeders** (vs 1–2), delivered **4.14 MB/s** vs **1.05 MB/s**, and seeked to 50% in **1.97 s** vs **7.44 s**. On the popular 1080p movie, start took **2.05 s** and seek **1.02 s** (vs `10.9 s / 6.5 s`).
-4. **Note on TorrServer:** its slower starts and 4K timeout were caused by `DHT/PEX/uTP` being disabled on the test TV; with DHT/PEX enabled its speed gets close to Seedpipe, though Seedpipe (Rust) still uses noticeably less RAM.
-5. **Built-in engine strengths:** works completely out of the box (no separate app to install or auto-start) and includes **MSE/PE RC4 encryption**, helpful when an ISP throttles BitTorrent traffic.
+1. **RAM & CPU — Seedpipe 1.9.0 (Rust) leads:** native code without a GC stays at **5.3 MB** idle and **42–50 MB** peak (**7–8% CPU**), **3–4× leaner** on memory than competitors and ideal for avoiding OOM crashes on heavy 4K releases.
+2. **serg v1.91 improved substantially over v1.70:** peak RSS dropped from `114–217 MB` to **`89–111 MB`** (`148–191 MB` including `tmpfs`), seeking sped up to **`1.4–4.1 s`**, and **MSE/PE RC4 encryption** plus built-in RU retrackers cleanly streamed the low-seed movie (`3.54 MB/s`, `1.64 s` start) where Seedpipe timed out fetching metadata.
+3. **TorrServer MatriX.136 (Go)** with DHT/PEX/uTP enabled reached the highest peak throughput on the active 1080p series (**`7.99 MB/s`**, `2.03 s` seek), at the cost of **`109–166 MB`** RAM and **`~31% CPU`** under full load.
 
-> **Recommended engine priority on webOS:** `1. Seedpipe → 2. Built-in engine (fallback)`.
+> **Recommended engine priority on webOS:** `1. Seedpipe → 2. serg v1.91 (RC4 fallback)`.
 
 </details>
+
+#### Third-party module API
+
+Full API reference for building third-party parsers, plugins, searchers, engines and themes: **[PLUGIN_API.md](PLUGIN_API.md)**.

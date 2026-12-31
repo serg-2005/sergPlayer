@@ -176,6 +176,58 @@ export async function wakeCompanionApp(opts: WakeCompanionOptions): Promise<Wake
   };
 }
 
+export interface WebosAppEntry {
+  id: string;
+  title: string;
+}
+
+export interface LaunchExternalPlayerOptions {
+  appId: string;
+  url: string;
+  title?: string;
+  poster?: string;
+  subtitle?: string;
+  positionSec?: number;
+  kodiPort?: number;
+}
+
+export interface LaunchExternalPlayerResult {
+  launched: boolean;
+  rpcOk?: boolean;
+  mode?: string;
+}
+
+/** Lists installed launchable TV apps via our background Node service. */
+export async function listPhoneInstalledApps(): Promise<WebosAppEntry[] | null> {
+  if (!phoneServiceSupported()) return null;
+  const reply = await request('listInstalledApps', {}, 8_000);
+  if (!reply.ok || !reply.data || !Array.isArray(reply.data.apps)) return null;
+  const out: WebosAppEntry[] = [];
+  for (const item of reply.data.apps) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as { id?: unknown; title?: unknown };
+    const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+    if (!id) continue;
+    const title = typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : id;
+    out.push({ id, title });
+  }
+  return out;
+}
+
+/** Launches an external webOS player/app with the stream URL via phone-service. */
+export async function launchPhoneExternalPlayer(
+  opts: LaunchExternalPlayerOptions,
+): Promise<LaunchExternalPlayerResult | null> {
+  if (!phoneServiceSupported()) return null;
+  const reply = await request('launchExternalPlayer', { ...opts }, 20_000);
+  if (!reply.ok || !reply.data) return null;
+  return {
+    launched: reply.data.launched === true,
+    rpcOk: typeof reply.data.rpcOk === 'boolean' ? reply.data.rpcOk : undefined,
+    mode: typeof reply.data.mode === 'string' ? reply.data.mode : undefined,
+  };
+}
+
 export interface PhoneSourceSummary {
   id: string;
   name: string;

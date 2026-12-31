@@ -11,10 +11,13 @@ import {
 } from './subtitles';
 import { logger } from '../core/logger';
 import { settings } from '../core/settings';
+import { platformInfo } from '../core/platform';
+import { launchWebosExternalPlayer, openWebosPlayerPicker } from '../core/external-players';
 import { isHlsUrl } from '../core/utils';
 import { describeFetchError, fetchText } from '../data/fetch';
 import { emitModuleEvent } from '../modules/events';
 import { providerForUrl } from '../modules/registry';
+import type { StreamInfo } from '../modules/types';
 import { startPhoneServer } from '../core/phone-service';
 import { isFavorite, toggleFavorite } from '../store/favorites';
 import { getSource } from '../store/sources';
@@ -327,6 +330,13 @@ export class PlayerController {
   private offerCountdownLastTick = 0;
   private lastSubtitleText = '';
   private bufferingMediaPos: number | null = null;
+  private lastStreamInfo: StreamInfo | null = null;
+  private waitingDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+  private playbackWatchTimer: ReturnType<typeof setInterval> | undefined;
+  private hasAdvancedInPlay = false;
+  private lastPlayCheckPos: number | null = null;
+  private lastPlayCheckAt = 0;
+  private freezeDetectedAtPos: number | null = null;
   private androidActive = false;
   private androidPaused = false;
   private androidCurrentTime = 0;
@@ -348,7 +358,8 @@ export class PlayerController {
       player.value.status === 'buffering' &&
       !video.paused &&
       !video.seeking &&
-      video.readyState >= 3
+      video.readyState >= 3 &&
+      (this.freezeDetectedAtPos == null || Math.abs((video.currentTime || 0) - this.freezeDetectedAtPos) > 0.15)
     ) {
       this.onPlaying();
     }
@@ -361,7 +372,8 @@ export class PlayerController {
       player.value.status === 'buffering' &&
       !video.paused &&
       !video.seeking &&
-      video.readyState >= 3
+      video.readyState >= 3 &&
+      (this.freezeDetectedAtPos == null || Math.abs((video.currentTime || 0) - this.freezeDetectedAtPos) > 0.15)
     ) {
       this.onPlaying();
     }
@@ -460,6 +472,7 @@ export class PlayerController {
     // nothing to update, so stop them or the timers keep the controller
     // (and the UI state it patches) alive as a zombie.
     this.clearTimers();
+    this.lastStreamInfo = null;
     this.stopStreamInfo();
   }
 
@@ -489,7 +502,39 @@ export class PlayerController {
     return intent;
   }
 
-  open(queue: MediaItem[], index: number, sourceId: string, sourceName: string, startAt = 0): void {
+  private resolveStreamUrl(rawUrl: string): string {
+    const udpxy = settings.value.udpxyUrl?.trim();
+    const udpMatch = udpxy ? rawUrl.match(/^(udp|rtp):\/\/@?([^/?#\s]+)(.*)$/i) : null;
+    return udpMatch
+      ? `${/^https?:\/\//i.test(udpxy) ? udpxy : `http://${udpxy}`}/${udpMatch[1].toLowerCase()}/${udpMatch[2]}${udpMatch[3] || ''}`
+      : rawUrl;
+  }
+
+  private async dispatchWebosExternal(
+    appId: string,
+    appName: string,
+    url: string,
+    item: MediaItem,
+    positionSec = 0,
+  ): Promise<boolean> {
+    toast(t('player.externalLaunching', { name: appName }), 'info', 2500);
+    const res = await launchWebosExternalPlayer(appId, {
+      url,
+      title: item.name,
+      poster: item.logo,
+      positionSec,
+    });
+    if (!res.launched) {
+      toast(t('player.externalFailed', { name: appName }), 'error', 3000);
+      return false;
+    }
+    if (res.mode === 'kodi' && res.rpcOk === false) {
+      toast(t('player.externalKodiHint'), 'info', 6000);
+    }
+    return true;
+  }
+
+  open(queue: MediaItem[], index: number, sourceId: string, sourceName: string, startAt = 0, forceBuiltin = false): void {
     setPreparingCancel(null);
     patchPlayer({ preparing: undefined });
     this.seriesContext = null;
@@ -497,6 +542,39 @@ export class PlayerController {
     const initialRaw = queue[index];
     if (!initialRaw) {
       logger.warn('player', 'Пустая очередь воспроизведения');
+      return;
+    }
+    if (!forceBuiltin && platformInfo().isWebOS && settings.value.externalPlayerId && initialRaw.url) {
+      const targetUrl = this.resolveStreamUrl(initialRaw.url);
+      const historySourceId = sourceId || intent?.sourceId || '';
+      const wantedId = intent?.itemId || initialRaw.id;
+      const savedEntry =
+        history.value.find((entry) => entry.sourceId === historySourceId && entry.itemId === wantedId) ??
+        history.value.find((entry) => entry.sourceId === historySourceId && entry.itemId === initialRaw.id) ??
+        history.value.find((entry) => entry.sourceId === historySourceId && entry.url === initialRaw.url);
+      const startPos = Math.max(startAt, intent?.startAt ?? 0, savedEntry?.position ?? 0);
+      const configured = settings.value.externalPlayerId;
+      if (configured === 'ask') {
+        void openWebosPlayerPicker({
+          title: t('player.externalChooseTitle'),
+          selectedId: '__builtin__',
+          includeBuiltin: true,
+          onSelect: (choice) => {
+            if (choice.id === '__builtin__') {
+              this.open(queue, index, sourceId, sourceName, startAt, true);
+              return;
+            }
+            recordPlay(initialRaw.sourceId || sourceId, initialRaw);
+            void this.dispatchWebosExternal(choice.id, choice.title, targetUrl, initialRaw, startPos);
+          },
+        });
+        return;
+      }
+      recordPlay(initialRaw.sourceId || sourceId, initialRaw);
+      const appName = settings.value.externalPlayerName || configured;
+      void this.dispatchWebosExternal(configured, appName, targetUrl, initialRaw, startPos).then((ok) => {
+        if (!ok) this.open(queue, index, sourceId, sourceName, startAt, true);
+      });
       return;
     }
     const intentPoster = intent?.list?.poster || intent?.logo;
@@ -657,6 +735,7 @@ export class PlayerController {
     this.promptingResume = false;
     this.teardownEngine(true);
     this.clearTimers();
+    this.lastStreamInfo = null;
     this.stopStreamInfo();
     this.controlsPinned = false;
     this.currentStreamUrl = '';
@@ -806,7 +885,10 @@ export class PlayerController {
       this.showControls();
       return;
     }
-    if (this.video) this.video.currentTime = target;
+    if (this.video) {
+      this.syncSeekBuffering(this.video, target);
+      this.video.currentTime = target;
+    }
     this.showControls();
   }
 
@@ -1225,6 +1307,7 @@ export class PlayerController {
     const video = this.video;
     if (!video) return;
     try {
+      this.syncSeekBuffering(video, bounded);
       video.currentTime = bounded;
       patchPlayer({ currentTime: bounded });
     } catch {
@@ -1241,6 +1324,7 @@ export class PlayerController {
     this.lastSeekTarget = null;
     this.seekAppliedAt = 0;
     this.item = null;
+    this.lastStreamInfo = null;
     this.resumeAt = 0;
     this.promptingResume = false;
     this.historyIntent = null;
@@ -1434,18 +1518,37 @@ export class PlayerController {
     const url = this.currentStreamUrl || this.item?.url;
     if (!url) return;
     const host = getAndroidHost();
-    if (typeof host?.openExternalPlayer !== 'function') return;
-    if (this.androidActive) {
-      this.androidPaused = true;
-      host.nativePlayerPause?.();
-      patchPlayer({ status: 'paused', controls: true });
-      this.clearHideTimer();
-    } else if (this.video && !this.video.paused) {
-      this.video.pause();
+    if (typeof host?.openExternalPlayer === 'function') {
+      if (this.androidActive) {
+        this.androidPaused = true;
+        host.nativePlayerPause?.();
+        patchPlayer({ status: 'paused', controls: true });
+        this.clearHideTimer();
+      } else if (this.video && !this.video.paused) {
+        this.video.pause();
+      }
+      const launched = host.openExternalPlayer(url, this.item?.name || 'sergPlayer');
+      if (!launched) {
+        toast(t('player.error'), 'error', 2200);
+      }
+      return;
     }
-    const launched = host.openExternalPlayer(url, this.item?.name || 'sergPlayer');
-    if (!launched) {
-      toast(t('player.error'), 'error', 2200);
+    if (platformInfo().isWebOS && this.item) {
+      if (this.video && !this.video.paused) {
+        this.video.pause();
+      }
+      this.savePosition(true);
+      const item = this.item;
+      const posSec = this.video?.currentTime || 0;
+      void openWebosPlayerPicker({
+        title: t('player.externalChooseTitle'),
+        selectedId: settings.value.externalPlayerId && settings.value.externalPlayerId !== 'ask'
+          ? settings.value.externalPlayerId
+          : undefined,
+        onSelect: (choice) => {
+          void this.dispatchWebosExternal(choice.id, choice.title, url, item, posSec);
+        },
+      });
     }
   }
 
@@ -1847,6 +1950,14 @@ export class PlayerController {
     this.saveTimer = undefined;
     if (this.stallTimer) clearTimeout(this.stallTimer);
     this.stallTimer = undefined;
+    if (this.waitingDebounceTimer) clearTimeout(this.waitingDebounceTimer);
+    this.waitingDebounceTimer = undefined;
+    if (this.playbackWatchTimer) clearInterval(this.playbackWatchTimer);
+    this.playbackWatchTimer = undefined;
+    this.hasAdvancedInPlay = false;
+    this.lastPlayCheckPos = null;
+    this.lastPlayCheckAt = 0;
+    this.freezeDetectedAtPos = null;
     if (this.decodeTimer) clearInterval(this.decodeTimer);
     this.decodeTimer = undefined;
     if (this.vfcFallbackTimer) clearTimeout(this.vfcFallbackTimer);
@@ -2038,10 +2149,11 @@ export class PlayerController {
    * show; the core knows nothing about the payload semantics.
    */
   private startStreamInfo(url: string, generation: number): void {
+    const retained = this.lastStreamInfo;
     this.stopStreamInfo();
     const provider = providerForUrl(url);
     if (!provider) return;
-    patchPlayer({ streamInfo: { info: null } });
+    patchPlayer({ streamInfo: { info: retained } });
     const poll = async (): Promise<void> => {
       this.streamInfoController?.abort();
       const controller = new AbortController();
@@ -2049,10 +2161,15 @@ export class PlayerController {
       try {
         const info = await provider.getInfo(url, controller.signal);
         if (generation !== this.generation || this.streamInfoController !== controller || (player.value.status === 'playing' && !player.value.info)) return;
-        patchPlayer({ streamInfo: { info, error: info ? undefined : 'no-data' } });
+        if (info) {
+          this.lastStreamInfo = info;
+          patchPlayer({ streamInfo: { info, error: undefined } });
+        } else {
+          patchPlayer({ streamInfo: { info: this.lastStreamInfo, error: 'no-data' } });
+        }
       } catch (error) {
         if (generation !== this.generation || this.streamInfoController !== controller || (player.value.status === 'playing' && !player.value.info)) return;
-        patchPlayer({ streamInfo: { info: null, error: describeFetchError(error) } });
+        patchPlayer({ streamInfo: { info: this.lastStreamInfo, error: describeFetchError(error) } });
       }
     };
     void poll();
@@ -2210,9 +2327,11 @@ export class PlayerController {
     this.vfcUnsupported = false;
     this.lastDecodeKey = '';
     this.decodeTimer = setInterval(() => this.assessDecode(), 5000);
+    this.playbackWatchTimer = setInterval(() => this.checkPlaybackFreeze(), 1000);
     // Buffering overlay: a module info provider claiming this URL publishes
     // live data while the stream starts. Restart it for the same item too
     // (fail() stops the polling, retry() must bring it back).
+    if (changed) this.lastStreamInfo = null;
     if (changed || !player.value.streamInfo) this.startStreamInfo(item.url, generation);
     const favTarget = this.favoriteTargetFor(item, this.index);
     const effectiveSourceId = item.sourceId || this.sourceId;
@@ -2239,11 +2358,7 @@ export class PlayerController {
     });
 
     const rawUrl = this.altIndex > 0 && item.altUrls?.[this.altIndex - 1] ? item.altUrls[this.altIndex - 1] : item.url;
-    const udpxy = settings.value.udpxyUrl?.trim();
-    const udpMatch = udpxy ? rawUrl.match(/^(udp|rtp):\/\/@?([^/?#\s]+)(.*)$/i) : null;
-    const url = udpMatch
-      ? `${/^https?:\/\//i.test(udpxy) ? udpxy : `http://${udpxy}`}/${udpMatch[1].toLowerCase()}/${udpMatch[2]}${udpMatch[3] || ''}`
-      : rawUrl;
+    const url = this.resolveStreamUrl(rawUrl);
     this.currentStreamUrl = url;
     this.codecProbed = false;
     this.codecProbeAttempts = 0;
@@ -2700,6 +2815,7 @@ export class PlayerController {
 
   private fail(message: string): void {
     this.clearTimers();
+    this.lastStreamInfo = null;
     this.stopStreamInfo();
     this.savePosition(true);
     patchPlayer({ status: 'error', error: message, controls: true, live: player.value.live });
@@ -3107,7 +3223,8 @@ export class PlayerController {
       !video.seeking
     ) {
       const nearTarget = this.lastSeekTarget == null || Math.abs(rawTime - this.lastSeekTarget) < 5;
-      if (nearTarget && video.readyState >= 3) {
+      const pastFreeze = this.freezeDetectedAtPos == null || Math.abs(rawTime - this.freezeDetectedAtPos) > 0.15;
+      if (nearTarget && pastFreeze && video.readyState >= 3) {
         this.onPlaying();
       } else if (nearTarget) {
         if (this.bufferingMediaPos == null) {
@@ -3118,6 +3235,23 @@ export class PlayerController {
       }
     } else {
       this.bufferingMediaPos = null;
+      if (player.value.open && player.value.status === 'playing' && !video.paused && !video.seeking) {
+        if (this.lastPlayCheckPos == null) {
+          this.lastPlayCheckPos = rawTime;
+          this.lastPlayCheckAt = Date.now();
+        } else {
+          const delta = rawTime - this.lastPlayCheckPos;
+          if (Math.abs(delta) > 0.05) {
+            if (delta > 0.05 && delta < 2.5) this.hasAdvancedInPlay = true;
+            this.lastPlayCheckPos = rawTime;
+            this.lastPlayCheckAt = Date.now();
+            if (this.waitingDebounceTimer) {
+              clearTimeout(this.waitingDebounceTimer);
+              this.waitingDebounceTimer = undefined;
+            }
+          }
+        }
+      }
     }
     if (player.value.status === 'playing' && this.stallTimer) {
       clearTimeout(this.stallTimer);
@@ -3304,6 +3438,11 @@ export class PlayerController {
     }
     if (this.stallTimer) clearTimeout(this.stallTimer);
     this.stallTimer = undefined;
+    if (this.waitingDebounceTimer) clearTimeout(this.waitingDebounceTimer);
+    this.waitingDebounceTimer = undefined;
+    this.freezeDetectedAtPos = null;
+    this.lastPlayCheckPos = this.video ? (Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0) : null;
+    this.lastPlayCheckAt = Date.now();
     this.bufferingMediaPos = null;
     this.attempts = 0;
     if (this.watchdog) clearTimeout(this.watchdog);
@@ -3359,14 +3498,83 @@ export class PlayerController {
     if (!player.value.open || player.value.status === 'error') return;
     if (this.stallTimer) clearTimeout(this.stallTimer);
     this.stallTimer = undefined;
+    if (this.waitingDebounceTimer) clearTimeout(this.waitingDebounceTimer);
+    this.waitingDebounceTimer = undefined;
+    this.freezeDetectedAtPos = null;
+    this.lastPlayCheckPos = null;
+    this.lastPlayCheckAt = 0;
     this.savePosition(true);
     patchPlayer({ status: 'paused', controls: true });
     this.clearHideTimer();
   };
 
-  private onWaiting = (): void => {
-    if (!player.value.open || player.value.status === 'error') return;
-    this.bufferingMediaPos = null;
+  private checkPlaybackFreeze(): void {
+    const video = this.video;
+    if (
+      !video ||
+      this.androidActive ||
+      !player.value.open ||
+      player.value.status !== 'playing' ||
+      video.paused ||
+      video.ended ||
+      video.seeking ||
+      video.readyState < 1 ||
+      this.promptingResume ||
+      this.pendingSeek != null ||
+      !this.hasAdvancedInPlay
+    ) {
+      this.lastPlayCheckPos = null;
+      this.lastPlayCheckAt = 0;
+      return;
+    }
+    const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    const now = Date.now();
+    if (this.lastPlayCheckPos == null || Math.abs(cur - this.lastPlayCheckPos) > 0.04) {
+      this.lastPlayCheckPos = cur;
+      this.lastPlayCheckAt = now;
+      return;
+    }
+    if (now - this.lastPlayCheckAt < 1800) return;
+    let ahead = 0;
+    try {
+      for (let i = 0; i < video.buffered.length; i++) {
+        if (video.buffered.start(i) <= cur + 0.5 && video.buffered.end(i) > cur) {
+          ahead = Math.max(ahead, video.buffered.end(i) - cur);
+        }
+      }
+    } catch {
+      ahead = 0;
+    }
+    if (ahead < 0.5) {
+      this.enterBuffering(cur);
+    }
+  }
+
+  private syncSeekBuffering(video: HTMLVideoElement, targetSec: number): void {
+    if (!this.isTimeBuffered(video, targetSec)) {
+      if (this.isLocalTorrent() || Boolean(this.item && providerForUrl(this.item.url))) {
+        this.enterBuffering(null);
+      }
+    } else if (player.value.status === 'buffering') {
+      if (this.stallTimer) clearTimeout(this.stallTimer);
+      this.stallTimer = undefined;
+      if (this.waitingDebounceTimer) clearTimeout(this.waitingDebounceTimer);
+      this.waitingDebounceTimer = undefined;
+      this.freezeDetectedAtPos = null;
+      this.bufferingMediaPos = null;
+      if (!player.value.info) this.stopStreamInfo();
+      patchPlayer({ status: video.paused ? 'paused' : 'playing' });
+    }
+  }
+
+  private enterBuffering(freezePos: number | null = null): void {
+    if (!player.value.open || player.value.status === 'error' || this.promptingResume) return;
+    if (this.waitingDebounceTimer) {
+      clearTimeout(this.waitingDebounceTimer);
+      this.waitingDebounceTimer = undefined;
+    }
+    this.freezeDetectedAtPos = freezePos;
+    this.bufferingMediaPos = freezePos;
     if (this.offerCountdownKind === 'skip') this.stopOfferCountdown();
     patchPlayer({
       status: 'buffering',
@@ -3384,12 +3592,33 @@ export class PlayerController {
       logger.warn('player', 'Буферизация превысила таймаут');
       this.handleFailure(t('player.stalled'));
     }, this.deadlineMs());
+  }
+
+  private onWaiting = (): void => {
+    if (!player.value.open || player.value.status === 'error' || this.promptingResume) return;
+    if (player.value.status !== 'playing' || this.lastSeekTarget != null) {
+      this.enterBuffering(null);
+      return;
+    }
+    if (this.waitingDebounceTimer) return;
+    this.waitingDebounceTimer = setTimeout(() => {
+      this.waitingDebounceTimer = undefined;
+      const v = this.video;
+      if (!player.value.open || player.value.status !== 'playing' || this.promptingResume) return;
+      if (v && (v.paused || v.ended)) return;
+      this.enterBuffering(null);
+    }, 450);
   };
 
   private onEnded = (): void => {
     if (!player.value.open || player.value.status === 'error') return;
     if (this.stallTimer) clearTimeout(this.stallTimer);
     this.stallTimer = undefined;
+    if (this.waitingDebounceTimer) clearTimeout(this.waitingDebounceTimer);
+    this.waitingDebounceTimer = undefined;
+    this.freezeDetectedAtPos = null;
+    this.lastPlayCheckPos = null;
+    this.lastPlayCheckAt = 0;
     // VOD queues (movies/episodes) continue automatically. Live channels keep
     // their old behaviour: the stream can end without switching the channel.
     const nextIndex = !player.value.live && !this.nextEpisodeDismissed ? resolveNextAutoIndex(this.queue, this.index) : null;

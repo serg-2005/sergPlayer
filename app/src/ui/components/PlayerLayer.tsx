@@ -1335,7 +1335,7 @@ export function PlayerLayer(): JSX.Element {
               <button class="btn primary" data-focusable data-autofocus onClick={() => playerController.retry()}>
                 <RotateCcw size={19} /> {t('player.retry')}
               </button>
-              {isAndroid ? (
+              {isAndroid || platformInfo().isWebOS ? (
                 <button class="btn" data-focusable onClick={() => playerController.openInExternalPlayer()}>
                   <ExternalLink size={19} /> {t('player.externalPlayer')}
                 </button>
@@ -1723,7 +1723,7 @@ export function PlayerLayer(): JSX.Element {
               <span class="pbutton-label">{t('player.btnFav')}</span>
             </button>
           ) : null}
-          {isAndroid ? (
+          {isAndroid || platformInfo().isWebOS ? (
             <button
               class="pbutton"
               data-focusable
@@ -1980,7 +1980,9 @@ export function PlayerLayer(): JSX.Element {
                   {streamInfo.info.status ? <div class="stream-stat-line">{streamInfo.info.status}</div> : null}
                 </>
               ) : (
-                <div class="stream-stat-line">{t('player.torrentConnecting')}</div>
+                <div class="stream-stat-line">
+                  {snapshot.status === 'loading' ? t('player.torrentConnecting') : t('player.buffering')}
+                </div>
               )}
             </div>
           ) : (

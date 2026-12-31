@@ -57,7 +57,11 @@ void (async () => {
   routeStack.value = defaultSource ? [{ name: 'sources' }, routeForSource(defaultSource)] : [startRoute()];
 
   const root = document.getElementById('app');
-  if (root) render(<App />, root);
+  if (root) {
+    const bootErr = document.getElementById('boot-error');
+    if (bootErr) bootErr.remove();
+    render(<App />, root);
+  }
 
   // Android TV: expose the bridge callbacks and publish channel snapshots.
   startTvChannelsBridge();

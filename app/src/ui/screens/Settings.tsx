@@ -4,6 +4,7 @@ import {
   Activity,
   Clock,
   Database,
+  ExternalLink,
   FastForward,
   FileText,
   Info,
@@ -42,6 +43,8 @@ import { STORE_SHELL } from '../../core/build';
 import { BackupPanel } from '../components/BackupPanel';
 import { moduleRecords } from '../../modules/registry';
 import { formatTorrentPriority, openTorrentPriorityDialog } from '../components/torrent-priority';
+import { platformInfo } from '../../core/platform';
+import { openWebosPlayerPicker } from '../../core/external-players';
 
 type Category = 'general' | 'playback' | 'interface' | 'data' | 'about';
 
@@ -300,6 +303,38 @@ export function SettingsScreen(): JSX.Element {
               onClick={() => openTorrentPriorityDialog(moduleRecords.value)}
               chevron
             />
+            {platformInfo().isWebOS ? (
+              <ListRow
+                icon={ExternalLink}
+                title={t('settings.externalPlayer')}
+                subtitle={t('settings.externalPlayerDesc')}
+                value={
+                  current.externalPlayerId === 'ask'
+                    ? t('player.externalAsk')
+                    : current.externalPlayerId
+                      ? current.externalPlayerName || current.externalPlayerId
+                      : t('player.externalBuiltin')
+                }
+                onClick={() =>
+                  void openWebosPlayerPicker({
+                    title: t('player.externalChooseTitle'),
+                    selectedId: current.externalPlayerId || '__builtin__',
+                    includeBuiltin: true,
+                    includeAsk: true,
+                    onSelect: (choice) => {
+                      if (choice.id === '__builtin__') {
+                        set({ externalPlayerId: '', externalPlayerName: '' });
+                      } else if (choice.id === 'ask') {
+                        set({ externalPlayerId: 'ask', externalPlayerName: '' });
+                      } else {
+                        set({ externalPlayerId: choice.id, externalPlayerName: choice.title });
+                      }
+                    },
+                  })
+                }
+                chevron
+              />
+            ) : null}
             <ListRow
               icon={FastForward}
               title={t('settings.skipIntro')}

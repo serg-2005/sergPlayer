@@ -33,6 +33,10 @@ export interface Settings {
   playerEngine: PlayerEngine;
   /** Priority order for torrent engines (`sp.seedpipe`, `sp.torrent.local`, `sp.torrserve`). */
   torrentEnginePriority: TorrentEngineId[];
+  /** Empty = built-in player, 'ask' = prompt on play, otherwise a webOS appId. */
+  externalPlayerId: string;
+  /** Cached display name for `externalPlayerId`. */
+  externalPlayerName: string;
   bufferSec: number;
   timeoutSec: number;
   quality: 'auto' | '1080' | '720' | '480';
@@ -115,6 +119,8 @@ export const DEFAULT_SETTINGS: Settings = {
   timezoneOffset: 0,
   playerEngine: 'auto',
   torrentEnginePriority: [...DEFAULT_TORRENT_ENGINE_PRIORITY],
+  externalPlayerId: '',
+  externalPlayerName: '',
   bufferSec: 30,
   timeoutSec: 25,
   quality: 'auto',
@@ -179,6 +185,13 @@ function sanitise(input: Partial<Settings> | null | undefined): Settings {
     }
     value.torrentEnginePriority = deduped;
   }
+  const rawExt = String(value.externalPlayerId || '').trim().slice(0, 80);
+  value.externalPlayerId =
+    rawExt === '' || rawExt === 'ask' || /^[a-z0-9][a-z0-9._-]{2,63}$/i.test(rawExt) ? rawExt : '';
+  value.externalPlayerName =
+    value.externalPlayerId && value.externalPlayerId !== 'ask'
+      ? String(value.externalPlayerName || '').trim().slice(0, 80)
+      : '';
   if (!['auto', '1080', '720', '480'].includes(value.quality as string)) value.quality = DEFAULT_SETTINGS.quality;
   if (![100, 115, 130].includes(value.uiScale)) value.uiScale = DEFAULT_SETTINGS.uiScale;
   value.descriptionFontControls = value.descriptionFontControls !== false;

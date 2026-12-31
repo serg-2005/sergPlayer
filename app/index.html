@@ -25,6 +25,8 @@
           } catch (e) {}
         }
         window.addEventListener('error', function (e) {
+          /* Module scripts run from blob: URLs and are isolated by loader.ts — never block app boot on a module error. */
+          if (e && typeof e.filename === 'string' && e.filename.indexOf('blob:') === 0) return;
           show((e && e.message ? e.message : 'error') + (e && e.filename ? '\n' + e.filename + ':' + e.lineno + ':' + e.colno : ''));
         });
         window.addEventListener('unhandledrejection', function (e) {
