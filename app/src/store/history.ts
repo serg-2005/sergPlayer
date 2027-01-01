@@ -5,20 +5,28 @@ import {
   normalizeSeriesKey,
   parseEpisodeInfo,
 } from '../core/episode-parse';
+import {
+  canonicalWatchId,
+  cleanReleaseTitle,
+  extractInfoHash,
+  isGenericWatchTitle,
+  normalizeTranslitCandidate,
+  pickBestDisplayTitle,
+  transliterateRuToLatKeys,
+} from '../core/watch-identity';
 import type { HistoryEntry, MediaItem, PlaybackListContext, SeriesWatchRecord } from '../data/models';
+import { onBeforeProfileSwitch, onProfileSwitch, profileStorageKey } from './profiles';
 
-const HISTORY_KEY = 'asp4.history.v1';
-const SERIES_PROGRESS_KEY = 'asp4.seriesProgress.v1';
+export const HISTORY_KEY = 'asp4.history.v1';
+export const SERIES_PROGRESS_KEY = 'asp4.seriesProgress.v1';
+export const WATCH_TOMBSTONES_KEY = 'asp4.watch.tombstones.v1';
 const CATALOG_SYNC_VERSION = 2;
 const MAX_ENTRIES = 100;
 const MAX_SERIES_RECORDS = 60;
 const PERSIST_DEBOUNCE_MS = 10_000;
-const GENERIC_WATCH_TITLE_RE = /^(torrent|торрент|смотреть|watch|file|файл|stream|поток|video|видео)$/i;
+const VOLATILE_HASH_ID_RE = /^[0-9a-f]{8}$/i;
 
-export function isGenericWatchTitle(value?: string): boolean {
-  const trimmed = String(value || '').trim();
-  return !trimmed || GENERIC_WATCH_TITLE_RE.test(trimmed);
-}
+export { isGenericWatchTitle, normalizeSeriesKey };
 
 function stripEpisodeSuffix(name: string): string {
   return String(name || '')
@@ -38,17 +46,86 @@ export function cleanHistoryTitle(value?: string): string | undefined {
 }
 
 function titlesCompatible(a?: string, b?: string): boolean {
-  const na = normalizeSeriesKey(a || '');
-  const nb = normalizeSeriesKey(b || '');
+  const na = normalizeSeriesKey(cleanReleaseTitle(a || ''));
+  const nb = normalizeSeriesKey(cleanReleaseTitle(b || ''));
   if (!na || !nb) return true;
-  return na === nb || na.includes(nb) || nb.includes(na);
+  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+  // Cross-alphabet Russian ↔ Latin transliteration compatibility (e.g. `Лиля` ↔ `Lilia`).
+  const aLat = normalizeTranslitCandidate(a);
+  const bLat = normalizeTranslitCandidate(b);
+  const aTrans = transliterateRuToLatKeys(cleanReleaseTitle(a || ''));
+  const bTrans = transliterateRuToLatKeys(cleanReleaseTitle(b || ''));
+  if (aLat && bTrans.some((k) => k === aLat || k.includes(aLat) || aLat.includes(k))) return true;
+  if (bLat && aTrans.some((k) => k === bLat || k.includes(bLat) || bLat.includes(k))) return true;
+  return false;
 }
 
-export { normalizeSeriesKey };
+function seriesKeyPriority(key: string): number {
+  if (key.startsWith('card:')) return 100;
+  if (key.startsWith('kp:')) return 90;
+  if (key.startsWith('imdb:')) return 85;
+  if (key.startsWith('btih:')) return 70;
+  if (key.startsWith('page:') && !/^page:module-items:\/\//i.test(key)) return 50;
+  if (key.startsWith('title:')) return 30;
+  if (key.startsWith('page:module-items://')) return 5;
+  return 10;
+}
 
-function load(): HistoryEntry[] {
+function computeStableSeriesKey(opts: {
+  sourceId: string;
+  name: string;
+  cardId?: string;
+  kpId?: string;
+  imdbId?: string;
+  btih?: string;
+  pageUrl?: string;
+  normalizedTitle?: string;
+}): string {
+  if (opts.cardId) return `card:${opts.cardId}`;
+  if (opts.kpId) return `kp:${String(opts.kpId).replace(/\D+/g, '') || opts.kpId}`;
+  if (opts.imdbId && /^tt\d{5,}$/i.test(opts.imdbId.trim())) return `imdb:${opts.imdbId.trim().toLowerCase()}`;
+  if (opts.btih) return `btih:${opts.btih.toLowerCase()}`;
+  if (opts.pageUrl && !/^module-items:\/\//i.test(opts.pageUrl)) return `page:${opts.pageUrl}`;
+  if (opts.normalizedTitle && !isGenericWatchTitle(opts.normalizedTitle)) return `title:${opts.normalizedTitle}`;
+  return `src:${opts.sourceId}:${opts.name}`;
+}
+
+function isBadgeCoveredByRecord(
+  badgeLabel: string | undefined,
+  rec: Pick<SeriesWatchRecord, 'watchedEpisodes' | 'lastSeason' | 'lastEpisode'>,
+): boolean {
+  if (!badgeLabel) return false;
+  const parsed = parseEpisodeInfo(badgeLabel);
+  if (!parsed) return false;
+  const epKey = parsed.season != null ? `s${parsed.season}e${parsed.episode}` : `e${parsed.episode}`;
+  if (rec.watchedEpisodes.includes(epKey)) return true;
+  if (rec.lastSeason == null && rec.watchedEpisodes.includes(`e${parsed.episode}`)) return true;
+  const badgeOrd = episodeOrdinal(parsed);
+  if (rec.lastEpisode != null && rec.lastSeason != null && parsed.season != null) {
+    if (episodeOrdinal({ season: rec.lastSeason, episode: rec.lastEpisode }) >= badgeOrd) return true;
+  } else if (
+    rec.lastEpisode != null &&
+    rec.lastEpisode >= parsed.episode &&
+    (rec.lastSeason == null || parsed.season == null || rec.lastSeason === parsed.season)
+  ) {
+    return true;
+  }
+  // Check any watched episode key with an equal or higher ordinal when seasons match.
+  for (const w of rec.watchedEpisodes) {
+    const wp = parseEpisodeInfo(w);
+    if (!wp) continue;
+    if (parsed.season != null && wp.season != null) {
+      if (episodeOrdinal(wp) >= badgeOrd) return true;
+    } else if (parsed.season == null && wp.episode >= parsed.episode) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function loadRawHistory(profileId?: string): HistoryEntry[] {
   try {
-    const raw = localStorage.getItem(HISTORY_KEY);
+    const raw = localStorage.getItem(profileStorageKey(HISTORY_KEY, profileId));
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
@@ -76,10 +153,11 @@ export function sanitizeSeriesProgressList(parsed: unknown): SeriesWatchRecord[]
     if (isGenericWatchTitle(rec.title)) {
       const cleaned = cleanHistoryTitle(rec.lastItemName ? stripEpisodeSuffix(rec.lastItemName) : '');
       if (!cleaned) continue;
-      const norm = normalizeSeriesKey(cleaned);
+      const cleanTitle = cleanReleaseTitle(cleaned) || cleaned;
+      const norm = normalizeSeriesKey(cleanTitle);
       repaired.push({
         ...rec,
-        title: cleaned,
+        title: cleanTitle,
         seriesKey: rec.seriesKey === 'title:torrent' && norm ? `title:${norm}` : rec.seriesKey,
       });
       continue;
@@ -89,9 +167,9 @@ export function sanitizeSeriesProgressList(parsed: unknown): SeriesWatchRecord[]
   return repaired.slice(0, MAX_SERIES_RECORDS);
 }
 
-function loadSeriesProgress(): SeriesWatchRecord[] {
+function loadRawSeriesProgress(profileId?: string): SeriesWatchRecord[] {
   try {
-    const raw = localStorage.getItem(SERIES_PROGRESS_KEY);
+    const raw = localStorage.getItem(profileStorageKey(SERIES_PROGRESS_KEY, profileId));
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
     return sanitizeSeriesProgressList(parsed);
   } catch {
@@ -99,8 +177,337 @@ function loadSeriesProgress(): SeriesWatchRecord[] {
   }
 }
 
-export const history = signal<HistoryEntry[]>(load());
-export const seriesProgress = signal<SeriesWatchRecord[]>(loadSeriesProgress());
+function loadTombstones(profileId?: string): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(profileStorageKey(WATCH_TOMBSTONES_KEY, profileId));
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistTombstones(map: Record<string, number>, profileId?: string): void {
+  try {
+    localStorage.setItem(profileStorageKey(WATCH_TOMBSTONES_KEY, profileId), JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function recordsShareIdentity(a: SeriesWatchRecord, b: SeriesWatchRecord): boolean {
+  if (a.seriesKey === b.seriesKey) return true;
+  if (a.cardId && b.cardId && a.cardId === b.cardId) return true;
+  if (a.kpId && b.kpId && String(a.kpId) === String(b.kpId)) return true;
+  if (a.imdbId && b.imdbId && a.imdbId.toLowerCase() === b.imdbId.toLowerCase()) return true;
+  if (a.btih && b.btih && a.btih.toLowerCase() === b.btih.toLowerCase()) return true;
+  // Conflicting explicit cardIds/kpIds must not collapse unrelated shows.
+  if (a.cardId && b.cardId && a.cardId !== b.cardId) return false;
+  if (a.kpId && b.kpId && String(a.kpId) !== String(b.kpId)) return false;
+  const na = normalizeSeriesKey(cleanReleaseTitle(a.title));
+  const nb = normalizeSeriesKey(cleanReleaseTitle(b.title));
+  if (na && nb && !isGenericWatchTitle(na) && na === nb) return true;
+  return false;
+}
+
+function mergeTwoSeriesRecords(a: SeriesWatchRecord, b: SeriesWatchRecord): SeriesWatchRecord {
+  const newer = b.updatedAt >= a.updatedAt ? b : a;
+  const older = newer === b ? a : b;
+  const watchedSet = new Set<string>([...(a.watchedEpisodes || []), ...(b.watchedEpisodes || [])]);
+  const title = pickBestDisplayTitle(a.title, b.title, a.lastItemName ? stripEpisodeSuffix(a.lastItemName) : '', b.lastItemName ? stripEpisodeSuffix(b.lastItemName) : '') || newer.title;
+  const cardId = newer.cardId || older.cardId;
+  const kpId = newer.kpId || older.kpId;
+  const imdbId = newer.imdbId || older.imdbId;
+  const btih = newer.btih || older.btih || extractInfoHash(newer.lastItemUrl) || extractInfoHash(older.lastItemUrl) || extractInfoHash(newer.pageUrl) || extractInfoHash(older.pageUrl);
+  const pageUrl =
+    (newer.pageUrl && !/^module-items:\/\//i.test(newer.pageUrl) ? newer.pageUrl : undefined) ||
+    (older.pageUrl && !/^module-items:\/\//i.test(older.pageUrl) ? older.pageUrl : undefined) ||
+    newer.pageUrl ||
+    older.pageUrl;
+  const bestKey =
+    seriesKeyPriority(a.seriesKey) >= seriesKeyPriority(b.seriesKey)
+      ? a.seriesKey
+      : b.seriesKey;
+  const canonicalKey =
+    seriesKeyPriority(bestKey) >= 70
+      ? bestKey
+      : computeStableSeriesKey({
+          sourceId: newer.sourceId,
+          name: title,
+          cardId,
+          kpId,
+          imdbId,
+          btih,
+          pageUrl,
+          normalizedTitle: normalizeSeriesKey(title),
+        });
+
+  const knownLatestNum = Math.max(a.knownLatestNum || 0, b.knownLatestNum || 0);
+  const totalEpisodes = Math.max(a.totalEpisodes || 0, b.totalEpisodes || 0, watchedSet.size) || undefined;
+  const lastSeason = newer.lastSeason ?? older.lastSeason;
+  const lastEpisode = newer.lastEpisode ?? older.lastEpisode;
+
+  const mergedBase: SeriesWatchRecord = {
+    seriesKey: canonicalKey,
+    ...(cardId ? { cardId } : {}),
+    ...(kpId ? { kpId } : {}),
+    ...(imdbId ? { imdbId } : {}),
+    ...(btih ? { btih } : {}),
+    title,
+    ...(newer.logo || older.logo ? { logo: newer.logo || older.logo } : {}),
+    sourceId: newer.sourceId,
+    ...(pageUrl ? { pageUrl } : {}),
+    ...(newer.lastEntryKey || older.lastEntryKey ? { lastEntryKey: newer.lastEntryKey || older.lastEntryKey } : {}),
+    ...(newer.lastItemUrl || older.lastItemUrl ? { lastItemUrl: newer.lastItemUrl || older.lastItemUrl } : {}),
+    ...(newer.lastItemName || older.lastItemName ? { lastItemName: newer.lastItemName || older.lastItemName } : {}),
+    lastPosition: newer.lastPosition,
+    lastDuration: newer.lastDuration,
+    watchedEpisodes: Array.from(watchedSet),
+    ...(lastSeason != null ? { lastSeason } : {}),
+    ...(lastEpisode != null ? { lastEpisode } : {}),
+    ...(totalEpisodes ? { totalEpisodes } : {}),
+    knownLatestNum,
+    syncVer: Math.max(a.syncVer || 0, b.syncVer || 0) || CATALOG_SYNC_VERSION,
+    updatedAt: newer.updatedAt,
+  };
+
+  // Pick candidate badge only if NOT already covered by the united progress!
+  const candidateBadge = newer.newEpisodeLabel || older.newEpisodeLabel;
+  if (candidateBadge && !isBadgeCoveredByRecord(candidateBadge, mergedBase)) {
+    mergedBase.newEpisodeLabel = candidateBadge;
+  }
+
+  return mergedBase;
+}
+
+function historyDedupeKey(entry: HistoryEntry): string | null {
+  if (entry.kind === 'page' || entry.kind === 'live') return null;
+  const btih = entry.btih || extractInfoHash(entry.url) || extractInfoHash(entry.list?.pageUrl);
+  const ep = entry.season != null && entry.episode != null
+    ? `s${entry.season}e${entry.episode}`
+    : entry.episode != null
+      ? `e${entry.episode}`
+      : '';
+  if (entry.cardId && ep) return `card:${entry.cardId}:${ep}`;
+  if (btih && ep) return `btih:${btih}:${ep}`;
+  if (btih && VOLATILE_HASH_ID_RE.test(entry.itemId)) return `btih:${btih}:0`;
+  if (btih && !entry.seriesKey && !ep) return `btih:${btih}:single`;
+  if (entry.cardId && !ep) return `card:${entry.cardId}:single`;
+  return null;
+}
+
+function mergeTwoHistoryEntries(a: HistoryEntry, b: HistoryEntry): HistoryEntry {
+  const newer = b.updatedAt >= a.updatedAt ? b : a;
+  const older = newer === b ? a : b;
+  const btih = newer.btih || older.btih || extractInfoHash(newer.url) || extractInfoHash(older.url);
+  const cardId = newer.cardId || older.cardId;
+  const kpId = newer.kpId || older.kpId;
+  const imdbId = newer.imdbId || older.imdbId;
+  const logo = newer.logo || older.logo || newer.list?.poster || older.list?.poster;
+  const list = newer.list || older.list;
+  const seriesTitle = pickBestDisplayTitle(
+    newer.seriesTitle,
+    older.seriesTitle,
+    list?.seriesTitle,
+    list?.pageTitle,
+  ) || newer.seriesTitle || older.seriesTitle;
+  // Prefer deterministic key over volatile 8-hex key.
+  const keepOlderKey = VOLATILE_HASH_ID_RE.test(newer.itemId) && !VOLATILE_HASH_ID_RE.test(older.itemId);
+  const mergedKey = keepOlderKey ? older.key : newer.key;
+  const mergedItemId = keepOlderKey ? older.itemId : newer.itemId;
+  const watched = Boolean(a.watched || b.watched);
+  const position = newer.position > 0 ? newer.position : older.position;
+  const duration = Math.max(newer.duration || 0, older.duration || 0);
+  return {
+    ...older,
+    ...newer,
+    key: mergedKey,
+    itemId: mergedItemId,
+    ...(logo ? { logo } : {}),
+    ...(list ? { list } : {}),
+    ...(cardId ? { cardId } : {}),
+    ...(kpId ? { kpId } : {}),
+    ...(imdbId ? { imdbId } : {}),
+    ...(btih ? { btih } : {}),
+    ...(seriesTitle ? { seriesTitle } : {}),
+    ...(watched ? { watched: true } : {}),
+    position,
+    duration,
+    updatedAt: Math.max(a.updatedAt, b.updatedAt),
+  };
+}
+
+/**
+ * One-time / idempotent compaction of legacy `page:module-items://...` keys,
+ * volatile torrent-hash duplicates, release-garbage titles and stuck
+ * `newEpisodeLabel` badges across merged series records.
+ */
+export function compactWatchData(
+  rawHistory: HistoryEntry[],
+  rawSeries: SeriesWatchRecord[],
+): { history: HistoryEntry[]; series: SeriesWatchRecord[]; changed: boolean } {
+  let changed = false;
+
+  // 1. Enrich & compact history entries.
+  const enrichedHistory: HistoryEntry[] = rawHistory.map((orig) => {
+    const btih = orig.btih || extractInfoHash(orig.url) || extractInfoHash(orig.list?.pageUrl);
+    const cardId = orig.cardId || orig.list?.cardId;
+    const kpId = orig.kpId || orig.list?.kpId;
+    const imdbId = orig.imdbId || orig.list?.imdbId;
+    const logo = orig.logo || orig.list?.poster;
+    const cleanTitle = orig.seriesTitle ? cleanReleaseTitle(orig.seriesTitle) : undefined;
+    const nextSeriesKey =
+      orig.seriesKey && /^page:module-items:\/\//i.test(orig.seriesKey)
+        ? computeStableSeriesKey({
+            sourceId: orig.sourceId,
+            name: orig.name,
+            cardId,
+            kpId,
+            imdbId,
+            btih,
+            pageUrl: orig.list?.pageUrl,
+            normalizedTitle: normalizeSeriesKey(cleanTitle || cleanReleaseTitle(stripEpisodeSuffix(orig.name))),
+          })
+        : orig.seriesKey;
+    if (
+      btih !== orig.btih ||
+      cardId !== orig.cardId ||
+      kpId !== orig.kpId ||
+      imdbId !== orig.imdbId ||
+      logo !== orig.logo ||
+      nextSeriesKey !== orig.seriesKey ||
+      (cleanTitle && cleanTitle !== orig.seriesTitle)
+    ) {
+      changed = true;
+      return {
+        ...orig,
+        ...(btih ? { btih } : {}),
+        ...(cardId ? { cardId } : {}),
+        ...(kpId ? { kpId } : {}),
+        ...(imdbId ? { imdbId } : {}),
+        ...(logo ? { logo } : {}),
+        ...(nextSeriesKey ? { seriesKey: nextSeriesKey } : {}),
+        ...(cleanTitle ? { seriesTitle: cleanTitle } : {}),
+      };
+    }
+    return orig;
+  });
+
+  const histOut: HistoryEntry[] = [];
+  const histByKey = new Map<string, number>();
+  const histByDedupe = new Map<string, number>();
+  for (const entry of enrichedHistory) {
+    const existingKeyIdx = histByKey.get(entry.key);
+    if (existingKeyIdx != null) {
+      histOut[existingKeyIdx] = mergeTwoHistoryEntries(histOut[existingKeyIdx], entry);
+      changed = true;
+      continue;
+    }
+    const dk = historyDedupeKey(entry);
+    const existingDedupeIdx = dk ? histByDedupe.get(dk) : undefined;
+    if (existingDedupeIdx != null) {
+      histOut[existingDedupeIdx] = mergeTwoHistoryEntries(histOut[existingDedupeIdx], entry);
+      histByKey.set(entry.key, existingDedupeIdx);
+      changed = true;
+      continue;
+    }
+    const idx = histOut.length;
+    histOut.push(entry);
+    histByKey.set(entry.key, idx);
+    if (dk) histByDedupe.set(dk, idx);
+  }
+  histOut.sort((a, b) => b.updatedAt - a.updatedAt);
+
+  // 2. Normalize & merge duplicate series records.
+  const seriesOut: SeriesWatchRecord[] = [];
+  for (const orig of rawSeries) {
+    const btih = orig.btih || extractInfoHash(orig.lastItemUrl) || extractInfoHash(orig.pageUrl);
+    const cleanedTitle = cleanReleaseTitle(orig.title) || orig.title;
+    const isLegacyKey = /^page:module-items:\/\//i.test(orig.seriesKey);
+    const nextKey = isLegacyKey
+      ? computeStableSeriesKey({
+          sourceId: orig.sourceId,
+          name: cleanedTitle,
+          cardId: orig.cardId,
+          kpId: orig.kpId,
+          imdbId: orig.imdbId,
+          btih,
+          pageUrl: orig.pageUrl,
+          normalizedTitle: normalizeSeriesKey(cleanedTitle),
+        })
+      : orig.seriesKey;
+    const normalized: SeriesWatchRecord = {
+      ...orig,
+      seriesKey: nextKey,
+      title: cleanedTitle,
+      ...(btih ? { btih } : {}),
+    };
+    if (
+      normalized.seriesKey !== orig.seriesKey ||
+      normalized.title !== orig.title ||
+      normalized.btih !== orig.btih
+    ) {
+      changed = true;
+    }
+    if (normalized.newEpisodeLabel && isBadgeCoveredByRecord(normalized.newEpisodeLabel, normalized)) {
+      delete normalized.newEpisodeLabel;
+      changed = true;
+    }
+
+    const matchIdx = seriesOut.findIndex((candidate) => recordsShareIdentity(candidate, normalized));
+    if (matchIdx >= 0) {
+      seriesOut[matchIdx] = mergeTwoSeriesRecords(seriesOut[matchIdx], normalized);
+      changed = true;
+    } else {
+      seriesOut.push(normalized);
+    }
+  }
+  seriesOut.sort((a, b) => b.updatedAt - a.updatedAt);
+
+  // Check if any stale key changed vs original input order/length.
+  if (histOut.length !== rawHistory.length || seriesOut.length !== rawSeries.length) {
+    changed = true;
+  }
+  // Truncation below must persist too, otherwise the cut tail is lost on the next write.
+  if (histOut.length > MAX_ENTRIES || seriesOut.length > MAX_SERIES_RECORDS) {
+    changed = true;
+  }
+
+  return {
+    history: histOut.slice(0, MAX_ENTRIES),
+    series: seriesOut.slice(0, MAX_SERIES_RECORDS),
+    changed,
+  };
+}
+
+function loadAndCompact(profileId?: string): { history: HistoryEntry[]; series: SeriesWatchRecord[] } {
+  const rawH = loadRawHistory(profileId);
+  const rawS = loadRawSeriesProgress(profileId);
+  if (!rawH.length && !rawS.length) return { history: [], series: [] };
+  const compacted = compactWatchData(rawH, rawS);
+  if (compacted.changed) {
+    try {
+      localStorage.setItem(profileStorageKey(HISTORY_KEY, profileId), JSON.stringify(compacted.history));
+    } catch {
+      /* ignore */
+    }
+    try {
+      localStorage.setItem(profileStorageKey(SERIES_PROGRESS_KEY, profileId), JSON.stringify(compacted.series));
+    } catch {
+      /* ignore */
+    }
+  }
+  return { history: compacted.history, series: compacted.series };
+}
+
+const initialWatch = loadAndCompact();
+export const history = signal<HistoryEntry[]>(initialWatch.history);
+export const seriesProgress = signal<SeriesWatchRecord[]>(initialWatch.series);
 
 export const continueList = computed(() =>
   history.value
@@ -113,20 +520,28 @@ let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let dirtyHistory = false;
 let dirtySeries = false;
 
-function writeNow(): void {
-  if (persistTimer) {
-    clearTimeout(persistTimer);
-    persistTimer = undefined;
+function writeNow(profileId?: string): void {
+  if (!profileId) {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = undefined;
+    }
+    dirtyHistory = false;
+    dirtySeries = false;
   }
-  dirtyHistory = false;
-  dirtySeries = false;
   try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value.slice(0, MAX_ENTRIES)));
+    localStorage.setItem(
+      profileStorageKey(HISTORY_KEY, profileId),
+      JSON.stringify(history.value.slice(0, MAX_ENTRIES)),
+    );
   } catch {
     /* ignore */
   }
   try {
-    localStorage.setItem(SERIES_PROGRESS_KEY, JSON.stringify(seriesProgress.value.slice(0, MAX_SERIES_RECORDS)));
+    localStorage.setItem(
+      profileStorageKey(SERIES_PROGRESS_KEY, profileId),
+      JSON.stringify(seriesProgress.value.slice(0, MAX_SERIES_RECORDS)),
+    );
   } catch {
     /* ignore */
   }
@@ -146,6 +561,73 @@ export function flushHistoryPersist(): void {
   if (dirtyHistory || dirtySeries || persistTimer) writeNow();
 }
 
+export function reloadHistoryFromStorage(profileId?: string): void {
+  const loaded = loadAndCompact(profileId);
+  history.value = loaded.history;
+  seriesProgress.value = loaded.series;
+}
+
+export interface ProfileWatchSnapshot {
+  history: HistoryEntry[];
+  seriesProgress: SeriesWatchRecord[];
+  tombstones: Record<string, number>;
+}
+
+export function readProfileWatchSnapshot(profileId?: string): ProfileWatchSnapshot {
+  if (!profileId) {
+    return {
+      history: [...history.value],
+      seriesProgress: [...seriesProgress.value],
+      tombstones: loadTombstones(),
+    };
+  }
+  const activeKey = profileStorageKey(HISTORY_KEY);
+  const targetKey = profileStorageKey(HISTORY_KEY, profileId);
+  if (activeKey === targetKey) {
+    return {
+      history: [...history.value],
+      seriesProgress: [...seriesProgress.value],
+      tombstones: loadTombstones(profileId),
+    };
+  }
+  const loaded = loadAndCompact(profileId);
+  return {
+    history: loaded.history,
+    seriesProgress: loaded.series,
+    tombstones: loadTombstones(profileId),
+  };
+}
+
+export function writeProfileWatchSnapshot(profileId: string, snapshot: ProfileWatchSnapshot): void {
+  const compacted = compactWatchData(
+    snapshot.history || [],
+    sanitizeSeriesProgressList(snapshot.seriesProgress || []),
+  );
+  try {
+    localStorage.setItem(profileStorageKey(HISTORY_KEY, profileId), JSON.stringify(compacted.history));
+  } catch {
+    /* ignore */
+  }
+  try {
+    localStorage.setItem(profileStorageKey(SERIES_PROGRESS_KEY, profileId), JSON.stringify(compacted.series));
+  } catch {
+    /* ignore */
+  }
+  persistTombstones(snapshot.tombstones || {}, profileId);
+  if (profileStorageKey(HISTORY_KEY, profileId) === profileStorageKey(HISTORY_KEY)) {
+    history.value = compacted.history;
+    seriesProgress.value = compacted.series;
+  }
+}
+
+onBeforeProfileSwitch(() => {
+  flushHistoryPersist();
+});
+
+onProfileSwitch((newId) => {
+  reloadHistoryFromStorage(newId);
+});
+
 export function historyKey(sourceId: string, itemId: string): string {
   return `${sourceId}|${itemId}`;
 }
@@ -160,13 +642,15 @@ export interface RecordPlayMeta {
 
 function deriveSeriesInfo(
   sourceId: string,
-  item: Pick<MediaItem, 'name' | 'group' | 'logo'>,
+  item: Pick<MediaItem, 'name' | 'group' | 'logo' | 'url'>,
   list?: PlaybackListContext,
 ): {
   seriesKey: string;
   seriesTitle: string;
   cardId?: string;
   kpId?: string;
+  imdbId?: string;
+  btih?: string;
   season?: number;
   episode?: number;
   episodeKey?: string;
@@ -177,23 +661,29 @@ function deriveSeriesInfo(
   const hasMultiEpisodes = Boolean(hintTotal && hintTotal > 1);
   if (!parsed && !hasMultiEpisodes) return null;
 
-  const rawTitle =
-    cleanHistoryTitle(list?.seriesTitle) ||
-    cleanHistoryTitle(list?.pageTitle) ||
-    cleanHistoryTitle(item.group) ||
-    cleanHistoryTitle(stripEpisodeSuffix(item.name)) ||
-    cleanHistoryTitle(item.name) ||
-    '';
+  const rawTitle = pickBestDisplayTitle(
+    list?.seriesTitle,
+    list?.pageTitle,
+    item.group,
+    stripEpisodeSuffix(item.name),
+    item.name,
+  );
   if (!rawTitle) return null;
   const normalized = normalizeSeriesKey(rawTitle);
   const cardId = list?.cardId;
-  const seriesKey = cardId
-    ? `card:${cardId}`
-    : list?.pageUrl
-      ? `page:${list.pageUrl}`
-      : normalized && !isGenericWatchTitle(normalized)
-        ? `title:${normalized}`
-        : `src:${sourceId}:${item.name}`;
+  const kpId = list?.kpId;
+  const imdbId = list?.imdbId;
+  const btih = extractInfoHash(item.url) || extractInfoHash(list?.pageUrl);
+  const seriesKey = computeStableSeriesKey({
+    sourceId,
+    name: rawTitle,
+    cardId,
+    kpId,
+    imdbId,
+    btih,
+    pageUrl: list?.pageUrl,
+    normalizedTitle: normalized,
+  });
 
   const ep = parsed?.episode ?? (list?.index != null ? list.index + 1 : 1);
   const season = parsed?.season;
@@ -205,7 +695,9 @@ function deriveSeriesInfo(
     seriesKey,
     seriesTitle: rawTitle,
     cardId,
-    kpId: list?.kpId,
+    kpId,
+    imdbId,
+    btih,
     season,
     episode: ep,
     episodeKey,
@@ -220,64 +712,124 @@ function upsertSeriesRecord(
 ): void {
   if (!entry.seriesKey) return;
   const list = seriesProgress.value;
-  const existing = list.find((rec) => rec.seriesKey === entry.seriesKey);
   const epKey =
     entry.season != null && entry.episode != null
       ? `s${entry.season}e${entry.episode}`
       : entry.episode != null
         ? `e${entry.episode}`
         : `item:${entry.itemId}`;
-  const watchedSet = new Set(existing?.watchedEpisodes || []);
-  if (markWatched) watchedSet.add(epKey);
 
   const curNum = entry.episode != null ? episodeOrdinal({ season: entry.season, episode: entry.episode }) : 0;
-  const knownLatestNum = Math.max(existing?.knownLatestNum || 0, curNum, entry.list?.catalogLatestNum || 0);
-  const totalEpisodes =
-    Math.max(existing?.totalEpisodes || 0, entry.totalEpisodes || 0, watchedSet.size) || undefined;
+  const btih = entry.btih || extractInfoHash(entry.url) || extractInfoHash(entry.list?.pageUrl);
+  const candidateTitle = cleanReleaseTitle(entry.seriesTitle || '') || cleanReleaseTitle(stripEpisodeSuffix(entry.name)) || entry.name;
 
-  // Clear "new episode" badge once the user opens or watches an episode >= knownLatestNum.
-  let newEpisodeLabel = existing?.newEpisodeLabel;
-  if (newEpisodeLabel && curNum >= (existing?.knownLatestNum || 0)) {
-    newEpisodeLabel = undefined;
+  const probe: SeriesWatchRecord = {
+    seriesKey: entry.seriesKey,
+    ...(entry.cardId ? { cardId: entry.cardId } : {}),
+    ...(entry.kpId ? { kpId: entry.kpId } : {}),
+    ...(entry.imdbId ? { imdbId: entry.imdbId } : {}),
+    ...(btih ? { btih } : {}),
+    title: candidateTitle,
+    sourceId: entry.sourceId,
+    lastPosition: entry.position,
+    lastDuration: entry.duration,
+    watchedEpisodes: [],
+    knownLatestNum: 0,
+    updatedAt: entry.updatedAt,
+  };
+
+  const matched = list.filter((rec) => recordsShareIdentity(rec, probe));
+  const unmatched = list.filter((rec) => !recordsShareIdentity(rec, probe));
+
+  // Merge all matched legacy/duplicate records together first.
+  let mergedPrev: SeriesWatchRecord | undefined;
+  for (const rec of matched) {
+    mergedPrev = mergedPrev ? mergeTwoSeriesRecords(mergedPrev, rec) : rec;
   }
 
-  const next: SeriesWatchRecord = {
-    seriesKey: entry.seriesKey,
-    cardId: entry.cardId || existing?.cardId,
-    kpId: entry.kpId || existing?.kpId,
-    title: cleanHistoryTitle(entry.seriesTitle) || cleanHistoryTitle(existing?.title) || cleanHistoryTitle(stripEpisodeSuffix(entry.name)) || entry.name,
-    logo: entry.list?.poster || entry.logo || existing?.logo,
+  const watchedSet = new Set(mergedPrev?.watchedEpisodes || []);
+  if (markWatched) watchedSet.add(epKey);
+
+  const prevKnownLatest = mergedPrev?.knownLatestNum || 0;
+  const knownLatestNum = Math.max(prevKnownLatest, curNum, entry.list?.catalogLatestNum || 0);
+  const totalEpisodes =
+    Math.max(mergedPrev?.totalEpisodes || 0, entry.totalEpisodes || 0, watchedSet.size) || undefined;
+
+  const cardId = entry.cardId || mergedPrev?.cardId;
+  const kpId = entry.kpId || mergedPrev?.kpId;
+  const imdbId = entry.imdbId || mergedPrev?.imdbId;
+  const finalBtih = btih || mergedPrev?.btih;
+  const pageUrl =
+    (entry.list?.pageUrl && !/^module-items:\/\//i.test(entry.list.pageUrl) ? entry.list.pageUrl : undefined) ||
+    mergedPrev?.pageUrl ||
+    entry.list?.pageUrl;
+  const bestTitle =
+    pickBestDisplayTitle(entry.seriesTitle, mergedPrev?.title, stripEpisodeSuffix(entry.name), entry.name) ||
+    entry.name;
+  const canonicalSeriesKey = computeStableSeriesKey({
     sourceId: entry.sourceId,
-    pageUrl: entry.list?.pageUrl || existing?.pageUrl,
+    name: bestTitle,
+    cardId,
+    kpId,
+    imdbId,
+    btih: finalBtih,
+    pageUrl,
+    normalizedTitle: normalizeSeriesKey(bestTitle),
+  });
+
+  const next: SeriesWatchRecord = {
+    seriesKey: canonicalSeriesKey,
+    ...(cardId ? { cardId } : {}),
+    ...(kpId ? { kpId } : {}),
+    ...(imdbId ? { imdbId } : {}),
+    ...(finalBtih ? { btih: finalBtih } : {}),
+    title: bestTitle,
+    logo: entry.list?.poster || entry.logo || mergedPrev?.logo,
+    sourceId: entry.sourceId,
+    ...(pageUrl ? { pageUrl } : {}),
     lastEntryKey: entry.key,
     lastItemUrl: entry.url,
     lastItemName: entry.name,
     lastPosition: entry.position,
     lastDuration: entry.duration,
     watchedEpisodes: Array.from(watchedSet),
-    lastSeason: entry.season ?? existing?.lastSeason,
-    lastEpisode: entry.episode ?? existing?.lastEpisode,
+    lastSeason: entry.season ?? mergedPrev?.lastSeason,
+    lastEpisode: entry.episode ?? mergedPrev?.lastEpisode,
     totalEpisodes,
     knownLatestNum,
-    ...(newEpisodeLabel ? { newEpisodeLabel } : {}),
-    syncVer: existing?.syncVer ?? CATALOG_SYNC_VERSION,
+    syncVer: mergedPrev?.syncVer ?? CATALOG_SYNC_VERSION,
     updatedAt: entry.updatedAt,
   };
 
-  seriesProgress.value = [next, ...list.filter((r) => r.seriesKey !== entry.seriesKey)].slice(
-    0,
-    MAX_SERIES_RECORDS,
-  );
+  // Clear "new episode" badge once the user opens or watches an episode >= prevKnownLatest
+  // or covering the badge label itself.
+  const prevBadge = mergedPrev?.newEpisodeLabel;
+  if (prevBadge && curNum < prevKnownLatest && !isBadgeCoveredByRecord(prevBadge, next)) {
+    next.newEpisodeLabel = prevBadge;
+  }
+
+  seriesProgress.value = [next, ...unmatched].slice(0, MAX_SERIES_RECORDS);
   if (persistImmediately) writeNow();
   else schedulePersist();
 }
 
 export function recordPlay(sourceId: string, item: MediaItem, meta?: RecordPlayMeta): HistoryEntry {
-  const itemId = meta?.itemId || item.id;
+  const btih = extractInfoHash(item.url) || extractInfoHash(meta?.list?.pageUrl);
+  const preliminaryDerived = deriveSeriesInfo(sourceId, item, meta?.list);
+  let itemId = meta?.itemId || item.id;
+  // Stabilize volatile 8-hex stream-hash ids using the torrent's btih so
+  // replaying across restarts (with a new `?room=` token) never duplicates.
+  if (!meta?.itemId && VOLATILE_HASH_ID_RE.test(item.id) && btih) {
+    itemId = preliminaryDerived?.episodeKey ? `${btih}:${preliminaryDerived.episodeKey}` : `${btih}:0`;
+  }
   const key = historyKey(sourceId, itemId);
   const existing = history.value.find((entry) => entry.key === key);
   const list = meta?.list ?? existing?.list;
   const derived = deriveSeriesInfo(sourceId, item, list);
+
+  const movieDisplayTitle = !derived
+    ? pickBestDisplayTitle(list?.seriesTitle, list?.pageTitle, existing?.seriesTitle) || undefined
+    : undefined;
 
   const entry: HistoryEntry = {
     key,
@@ -285,17 +837,19 @@ export function recordPlay(sourceId: string, item: MediaItem, meta?: RecordPlayM
     itemId,
     name: item.name,
     url: item.url,
-    logo: list?.poster || item.logo,
+    logo: list?.poster || item.logo || existing?.logo,
     group: item.group,
     kind: item.kind,
     position: existing?.position ?? 0,
     duration: item.duration ?? existing?.duration ?? 0,
     updatedAt: Date.now(),
     ...(list ? { list } : {}),
+    ...(btih || existing?.btih ? { btih: btih || existing?.btih } : {}),
     ...(derived
       ? {
-          cardId: derived.cardId ?? existing?.cardId,
-          kpId: derived.kpId ?? existing?.kpId,
+          cardId: derived.cardId ?? list?.cardId ?? existing?.cardId,
+          kpId: derived.kpId ?? list?.kpId ?? existing?.kpId,
+          imdbId: derived.imdbId ?? list?.imdbId ?? existing?.imdbId,
           seriesKey: derived.seriesKey,
           seriesTitle: derived.seriesTitle,
           season: derived.season,
@@ -303,8 +857,33 @@ export function recordPlay(sourceId: string, item: MediaItem, meta?: RecordPlayM
           totalEpisodes: derived.totalEpisodes,
           watched: existing?.watched,
         }
-      : {}),
+      : {
+          cardId: list?.cardId ?? existing?.cardId,
+          kpId: list?.kpId ?? existing?.kpId,
+          imdbId: list?.imdbId ?? existing?.imdbId,
+          ...(movieDisplayTitle ? { seriesTitle: movieDisplayTitle } : {}),
+          ...(existing?.watched ? { watched: true } : {}),
+        }),
   };
+
+  // Clear watch tombstone when user plays this item again.
+  const tombs = loadTombstones();
+  const cid = canonicalWatchId({
+    kpId: entry.kpId,
+    imdbId: entry.imdbId,
+    cardId: entry.cardId,
+    url: entry.url,
+    pageUrl: entry.list?.pageUrl,
+    title: entry.seriesTitle || entry.name,
+    sourceId: entry.sourceId,
+    itemId: entry.itemId,
+  });
+  let tombChanged = false;
+  if (key in tombs) { delete tombs[key]; tombChanged = true; }
+  if (cid && cid in tombs) { delete tombs[cid]; tombChanged = true; }
+  if (entry.seriesKey && entry.seriesKey in tombs) { delete tombs[entry.seriesKey]; tombChanged = true; }
+  if (tombChanged) persistTombstones(tombs);
+
   history.value = [entry, ...history.value.filter((item2) => item2.key !== key)].slice(0, MAX_ENTRIES);
   if (entry.seriesKey) {
     upsertSeriesRecord(entry, Boolean(entry.watched), true);
@@ -350,13 +929,104 @@ export function markEntryWatched(key: string): void {
 }
 
 export function clearHistory(): void {
+  const tombs = loadTombstones();
+  const now = Date.now();
+  for (const e of history.value) {
+    tombs[e.key] = now;
+    const cid = canonicalWatchId({
+      kpId: e.kpId,
+      imdbId: e.imdbId,
+      cardId: e.cardId,
+      url: e.url,
+      pageUrl: e.list?.pageUrl,
+      title: e.seriesTitle || e.name,
+      sourceId: e.sourceId,
+      itemId: e.itemId,
+    });
+    if (cid) tombs[cid] = now;
+    if (e.cardId) tombs[`card:${e.cardId}`] = now;
+    if (e.kpId) tombs[`kp:${e.kpId}`] = now;
+  }
+  for (const r of seriesProgress.value) {
+    tombs[r.seriesKey] = now;
+    const cid = canonicalWatchId({
+      kpId: r.kpId,
+      imdbId: r.imdbId,
+      cardId: r.cardId,
+      url: r.lastItemUrl,
+      pageUrl: r.pageUrl,
+      title: r.title,
+      sourceId: r.sourceId,
+      itemId: r.seriesKey,
+    });
+    if (cid) tombs[cid] = now;
+    if (r.cardId) tombs[`card:${r.cardId}`] = now;
+    if (r.kpId) tombs[`kp:${r.kpId}`] = now;
+  }
+  if (Object.keys(tombs).length) persistTombstones(tombs);
   history.value = [];
   seriesProgress.value = [];
   writeNow();
 }
 
 export function removeHistory(key: string): void {
+  const target = history.value.find((entry) => entry.key === key);
+  const tombs = loadTombstones();
+  const now = Date.now();
+  tombs[key] = now;
+  if (target) {
+    const cid = canonicalWatchId({
+      kpId: target.kpId,
+      imdbId: target.imdbId,
+      cardId: target.cardId,
+      url: target.url,
+      pageUrl: target.list?.pageUrl,
+      title: target.seriesTitle || target.name,
+      sourceId: target.sourceId,
+      itemId: target.itemId,
+    });
+    if (cid) tombs[cid] = now;
+  }
+  persistTombstones(tombs);
   history.value = history.value.filter((entry) => entry.key !== key);
+  if (target?.seriesKey) {
+    const remainingForSeries = history.value.some((entry) => entry.seriesKey === target.seriesKey);
+    if (!remainingForSeries) {
+      tombs[target.seriesKey] = now;
+      persistTombstones(tombs);
+      seriesProgress.value = seriesProgress.value.filter((rec) => rec.seriesKey !== target.seriesKey);
+    }
+  }
+  writeNow();
+}
+
+export function removeWatchedShowcaseItem(item: WatchedShowcaseItem): void {
+  const tombs = loadTombstones();
+  const now = Date.now();
+  if (item.series) {
+    tombs[item.series.seriesKey] = now;
+    if (item.series.cardId) tombs[`card:${item.series.cardId}`] = now;
+    if (item.series.kpId) tombs[`kp:${item.series.kpId}`] = now;
+    seriesProgress.value = seriesProgress.value.filter(
+      (rec) => !recordsShareIdentity(rec, item.series!),
+    );
+    history.value = history.value.filter((entry) => {
+      if (item.series!.seriesKey && entry.seriesKey === item.series!.seriesKey) {
+        tombs[entry.key] = now;
+        return false;
+      }
+      if (item.series!.cardId && entry.cardId === item.series!.cardId) {
+        tombs[entry.key] = now;
+        return false;
+      }
+      return true;
+    });
+  } else if (item.entry) {
+    tombs[item.entry.key] = now;
+    if (item.cardId) tombs[`card:${item.cardId}`] = now;
+    history.value = history.value.filter((entry) => entry.key !== item.entry!.key);
+  }
+  persistTombstones(tombs);
   writeNow();
 }
 
@@ -364,7 +1034,9 @@ export interface CatalogSeriesMeta {
   id: string;
   kind?: string;
   title: string;
+  origTitle?: string;
   kpId?: string;
+  imdbId?: string;
   badge?: string;
   poster?: string;
   lastSeason?: number;
@@ -372,29 +1044,78 @@ export interface CatalogSeriesMeta {
   totalEpisodes?: number;
 }
 
+function findCatalogMatch(
+  title: string,
+  cardId: string | undefined,
+  kpId: string | undefined,
+  imdbId: string | undefined,
+  byCardId: Map<string, CatalogSeriesMeta>,
+  byKpId: Map<string, CatalogSeriesMeta>,
+  byImdbId: Map<string, CatalogSeriesMeta>,
+  byTitle: Map<string, CatalogSeriesMeta>,
+  byTranslit: Map<string, CatalogSeriesMeta>,
+): CatalogSeriesMeta | undefined {
+  if (cardId && byCardId.has(cardId)) return byCardId.get(cardId);
+  if (kpId && byKpId.has(String(kpId))) return byKpId.get(String(kpId));
+  if (imdbId && byImdbId.has(imdbId.toLowerCase())) return byImdbId.get(imdbId.toLowerCase());
+  const cleaned = cleanReleaseTitle(title);
+  const norm = normalizeSeriesKey(cleaned);
+  if (norm && byTitle.has(norm)) return byTitle.get(norm);
+  const latNorm = normalizeTranslitCandidate(cleaned);
+  if (latNorm && latNorm.length >= 3 && byTranslit.has(latNorm)) return byTranslit.get(latNorm);
+  return undefined;
+}
+
 /**
- * Compares saved series progress against catalog items from the server and
- * sets `newEpisodeLabel` when a newer episode appears.
+ * Compares saved series progress against catalog items from the server,
+ * upgrades Latin release titles using `origTitle` / Russian transliteration,
+ * backfills missing posters/IDs, and sets `newEpisodeLabel` when a newer
+ * episode appears.
  */
 export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boolean {
   if (!catalogItems.length || (!seriesProgress.value.length && !history.value.length)) return false;
 
   const byCardId = new Map<string, CatalogSeriesMeta>();
   const byKpId = new Map<string, CatalogSeriesMeta>();
+  const byImdbId = new Map<string, CatalogSeriesMeta>();
   const byTitle = new Map<string, CatalogSeriesMeta>();
+  const byTranslit = new Map<string, CatalogSeriesMeta>();
+
   const allByCardId = new Map<string, CatalogSeriesMeta>();
   const allByKpId = new Map<string, CatalogSeriesMeta>();
+  const allByImdbId = new Map<string, CatalogSeriesMeta>();
   const allByTitle = new Map<string, CatalogSeriesMeta>();
-  for (const item of catalogItems) {
-    allByCardId.set(item.id, item);
-    if (item.kpId) allByKpId.set(String(item.kpId), item);
-    const allNorm = normalizeSeriesKey(item.title);
-    if (allNorm && !allByTitle.has(allNorm)) allByTitle.set(allNorm, item);
-    if (item.kind && item.kind !== 'series' && item.kind !== 'tvshow') continue;
-    byCardId.set(item.id, item);
-    if (item.kpId) byKpId.set(String(item.kpId), item);
+  const allByTranslit = new Map<string, CatalogSeriesMeta>();
+
+  const indexInto = (
+    item: CatalogSeriesMeta,
+    mCard: Map<string, CatalogSeriesMeta>,
+    mKp: Map<string, CatalogSeriesMeta>,
+    mImdb: Map<string, CatalogSeriesMeta>,
+    mTitle: Map<string, CatalogSeriesMeta>,
+    mTrans: Map<string, CatalogSeriesMeta>,
+  ): void => {
+    mCard.set(item.id, item);
+    if (item.kpId) mKp.set(String(item.kpId), item);
+    if (item.imdbId) mImdb.set(item.imdbId.toLowerCase(), item);
     const norm = normalizeSeriesKey(item.title);
-    if (norm && !byTitle.has(norm)) byTitle.set(norm, item);
+    if (norm && !mTitle.has(norm)) mTitle.set(norm, item);
+    if (item.origTitle) {
+      const origNorm = normalizeSeriesKey(item.origTitle);
+      if (origNorm && !mTitle.has(origNorm)) mTitle.set(origNorm, item);
+      const origTrans = normalizeTranslitCandidate(item.origTitle);
+      if (origTrans && origTrans.length >= 3 && !mTrans.has(origTrans)) mTrans.set(origTrans, item);
+    }
+    for (const tk of transliterateRuToLatKeys(item.title)) {
+      const nt = normalizeTranslitCandidate(tk);
+      if (nt && nt.length >= 3 && !mTrans.has(nt)) mTrans.set(nt, item);
+    }
+  };
+
+  for (const item of catalogItems) {
+    indexInto(item, allByCardId, allByKpId, allByImdbId, allByTitle, allByTranslit);
+    if (item.kind && item.kind !== 'series' && item.kind !== 'tvshow') continue;
+    indexInto(item, byCardId, byKpId, byImdbId, byTitle, byTranslit);
   }
 
   let changedSeries = false;
@@ -404,7 +1125,7 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
     const idMatch =
       (rec.cardId ? byCardId.get(rec.cardId) : undefined) ||
       (rec.kpId ? byKpId.get(String(rec.kpId)) : undefined);
-    if (idMatch && !titlesCompatible(rec.title, idMatch.title)) {
+    if (idMatch && !titlesCompatible(rec.title, idMatch.title) && !titlesCompatible(rec.title, idMatch.origTitle)) {
       repairedMismatch = true;
       changedSeries = true;
       rec = {
@@ -417,10 +1138,17 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
       };
     }
 
-    const match =
-      (rec.cardId ? byCardId.get(rec.cardId) : undefined) ||
-      (rec.kpId ? byKpId.get(String(rec.kpId)) : undefined) ||
-      byTitle.get(normalizeSeriesKey(rec.title));
+    const match = findCatalogMatch(
+      rec.title,
+      rec.cardId,
+      rec.kpId,
+      rec.imdbId,
+      byCardId,
+      byKpId,
+      byImdbId,
+      byTitle,
+      byTranslit,
+    );
     if (!match) return rec;
 
     const parsedBadge = match.badge ? parseEpisodeInfo(match.badge) : null;
@@ -435,17 +1163,19 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
       ) || undefined;
     const nextCardId = rec.cardId || match.id;
     const nextKpId = rec.kpId || match.kpId;
+    const nextImdbId = rec.imdbId || match.imdbId;
     const nextLogo = rec.logo || match.poster;
+    const nextTitle = pickBestDisplayTitle(rec.title, match.title) || rec.title;
     const catalogNum = latestEp ? episodeOrdinal({ season: latestSeason, episode: latestEp }) : 0;
 
-    // One-time re-baseline for legacy records created before catalogSyncVersion 2:
-    // clears accumulated false "new episode" badges and sets knownLatestNum to current catalog state.
     if ((rec.syncVer || 0) < CATALOG_SYNC_VERSION) {
       changedSeries = true;
       return {
         ...rec,
+        title: nextTitle,
         cardId: nextCardId,
         kpId: nextKpId,
+        ...(nextImdbId ? { imdbId: nextImdbId } : {}),
         logo: nextLogo,
         totalEpisodes,
         knownLatestNum: Math.max(rec.knownLatestNum || 0, catalogNum),
@@ -456,25 +1186,16 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
 
     const metaBackfillNeeded =
       repairedMismatch ||
+      nextTitle !== rec.title ||
       nextCardId !== rec.cardId ||
       nextKpId !== rec.kpId ||
+      nextImdbId !== rec.imdbId ||
       nextLogo !== rec.logo ||
       totalEpisodes !== rec.totalEpisodes;
 
-    // Clear stale/impossible "new episode" badge if catalog has no such episode/season
-    // or if the user already watched/opened that episode (including seasonless `eN` keys).
     const maxCatalogSeason = latestSeason ?? (match.lastSeason || undefined);
     const parsedNewBadge = rec.newEpisodeLabel ? parseEpisodeInfo(rec.newEpisodeLabel) : null;
-    const badgeAlreadyCovered = Boolean(
-      parsedNewBadge &&
-        (rec.watchedEpisodes.includes(
-          parsedNewBadge.season != null ? `s${parsedNewBadge.season}e${parsedNewBadge.episode}` : `e${parsedNewBadge.episode}`,
-        ) ||
-          (rec.lastSeason == null && rec.watchedEpisodes.includes(`e${parsedNewBadge.episode}`)) ||
-          (rec.lastEpisode != null &&
-            rec.lastEpisode >= parsedNewBadge.episode &&
-            (rec.lastSeason == null || parsedNewBadge.season == null || rec.lastSeason === parsedNewBadge.season))),
-    );
+    const badgeAlreadyCovered = isBadgeCoveredByRecord(rec.newEpisodeLabel, rec);
     let clearedInvalidBadge = false;
     if (
       rec.newEpisodeLabel &&
@@ -496,8 +1217,10 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
         changedSeries = true;
         return {
           ...rec,
+          title: nextTitle,
           cardId: nextCardId,
           kpId: nextKpId,
+          ...(nextImdbId ? { imdbId: nextImdbId } : {}),
           logo: nextLogo,
           totalEpisodes,
         };
@@ -505,10 +1228,7 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
       return rec;
     }
 
-    const epKey = latestSeason != null ? `s${latestSeason}e${latestEp}` : `e${latestEp}`;
-    const alreadyWatched =
-      rec.watchedEpisodes.includes(epKey) ||
-      (rec.lastSeason == null && rec.watchedEpisodes.includes(`e${latestEp}`));
+    const alreadyWatched = isBadgeCoveredByRecord(formatEpisodeBadge(latestSeason, latestEp) || String(latestEp), rec);
     const sameOrHigherInUserView = Boolean(
       rec.lastEpisode != null &&
         rec.lastEpisode >= latestEp &&
@@ -520,8 +1240,10 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
       const label = formatEpisodeBadge(latestSeason, latestEp) || String(latestEp);
       return {
         ...rec,
+        title: nextTitle,
         cardId: nextCardId,
         kpId: nextKpId,
+        ...(nextImdbId ? { imdbId: nextImdbId } : {}),
         logo: nextLogo,
         totalEpisodes,
         knownLatestNum: catalogNum,
@@ -534,8 +1256,10 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
       changedSeries = true;
       return {
         ...rec,
+        title: nextTitle,
         cardId: nextCardId,
         kpId: nextKpId,
+        ...(nextImdbId ? { imdbId: nextImdbId } : {}),
         logo: nextLogo,
         totalEpisodes,
         knownLatestNum: nextKnownLatest,
@@ -551,7 +1275,7 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
     const idMatch =
       (entry.cardId ? allByCardId.get(entry.cardId) : undefined) ||
       (entry.kpId ? allByKpId.get(String(entry.kpId)) : undefined);
-    if (idMatch && !titlesCompatible(entryTitle, idMatch.title)) {
+    if (idMatch && !titlesCompatible(entryTitle, idMatch.title) && !titlesCompatible(entryTitle, idMatch.origTitle)) {
       changedHistory = true;
       entry = {
         ...entry,
@@ -561,33 +1285,48 @@ export function syncSeriesCatalogUpdates(catalogItems: CatalogSeriesMeta[]): boo
         ...(entry.list ? { list: { ...entry.list, cardId: undefined, kpId: undefined, poster: undefined } } : {}),
       };
     }
-    if (entry.logo && entry.cardId && entry.kpId) return entry;
-    const match =
-      (entry.cardId ? allByCardId.get(entry.cardId) : undefined) ||
-      (entry.list?.cardId ? allByCardId.get(entry.list.cardId) : undefined) ||
-      (entry.kpId ? allByKpId.get(String(entry.kpId)) : undefined) ||
-      allByTitle.get(normalizeSeriesKey(entryTitle));
+    const match = findCatalogMatch(
+      entryTitle,
+      entry.cardId || entry.list?.cardId,
+      entry.kpId || entry.list?.kpId,
+      entry.imdbId || entry.list?.imdbId,
+      allByCardId,
+      allByKpId,
+      allByImdbId,
+      allByTitle,
+      allByTranslit,
+    );
     if (!match) return entry;
     const nextLogo = entry.logo || match.poster;
     const nextCardId = entry.cardId || match.id;
     const nextKpId = entry.kpId || match.kpId;
-    if (nextLogo === entry.logo && nextCardId === entry.cardId && nextKpId === entry.kpId) return entry;
+    const nextImdbId = entry.imdbId || match.imdbId;
+    const upgradedSeriesTitle = pickBestDisplayTitle(entry.seriesTitle, match.title) || entry.seriesTitle;
+    if (
+      nextLogo === entry.logo &&
+      nextCardId === entry.cardId &&
+      nextKpId === entry.kpId &&
+      nextImdbId === entry.imdbId &&
+      upgradedSeriesTitle === entry.seriesTitle
+    ) {
+      return entry;
+    }
     changedHistory = true;
     return {
       ...entry,
       logo: nextLogo,
       cardId: nextCardId,
       kpId: nextKpId,
+      ...(nextImdbId ? { imdbId: nextImdbId } : {}),
+      ...(upgradedSeriesTitle ? { seriesTitle: upgradedSeriesTitle } : {}),
     };
   });
 
-  if (changedSeries) {
-    seriesProgress.value = next;
-  }
-  if (changedHistory) {
-    history.value = nextHistory;
-  }
   if (changedSeries || changedHistory) {
+    // Re-compact in case newly backfilled cardIds / Russian titles now unite duplicates!
+    const compacted = compactWatchData(changedHistory ? nextHistory : history.value, changedSeries ? next : seriesProgress.value);
+    history.value = compacted.history;
+    seriesProgress.value = compacted.series;
     writeNow();
     return true;
   }
@@ -604,6 +1343,8 @@ export interface WatchedShowcaseItem {
   newEpisodeLabel?: string;
   updatedAt: number;
   cardId?: string;
+  kpId?: string;
+  btih?: string;
   sourceId: string;
   pageUrl?: string;
   entry?: HistoryEntry;
@@ -611,12 +1352,14 @@ export interface WatchedShowcaseItem {
 }
 
 export const watchedShowcaseEntries = computed<WatchedShowcaseItem[]>(() => {
-  const items: WatchedShowcaseItem[] = [];
+  const candidates: WatchedShowcaseItem[] = [];
   const coveredSeries = new Set<string>();
+  const coveredCardIds = new Set<string>();
   const historyByKey = new Map(history.value.map((e) => [e.key, e]));
 
   for (const rec of seriesProgress.value) {
     coveredSeries.add(rec.seriesKey);
+    if (rec.cardId) coveredCardIds.add(rec.cardId);
     const linkedEntry = rec.lastEntryKey ? historyByKey.get(rec.lastEntryKey) : undefined;
     const total = rec.totalEpisodes || 0;
     const watchedCount = rec.watchedEpisodes.length;
@@ -632,16 +1375,22 @@ export const watchedShowcaseEntries = computed<WatchedShowcaseItem[]>(() => {
     } else if (rec.lastDuration > 0) {
       progress = Math.min(1, rec.lastPosition / rec.lastDuration);
     }
-    items.push({
+    const cleanBadge =
+      rec.newEpisodeLabel && !isBadgeCoveredByRecord(rec.newEpisodeLabel, rec)
+        ? rec.newEpisodeLabel
+        : undefined;
+    candidates.push({
       id: `series:${rec.seriesKey}`,
       kind: 'series',
-      title: rec.title,
+      title: cleanReleaseTitle(rec.title) || rec.title,
       logo: rec.logo || linkedEntry?.logo,
       progress,
       progressText,
-      newEpisodeLabel: rec.newEpisodeLabel,
+      newEpisodeLabel: cleanBadge,
       updatedAt: rec.updatedAt,
       cardId: rec.cardId,
+      kpId: rec.kpId,
+      btih: rec.btih,
       sourceId: rec.sourceId,
       pageUrl: rec.pageUrl,
       entry: linkedEntry,
@@ -652,43 +1401,70 @@ export const watchedShowcaseEntries = computed<WatchedShowcaseItem[]>(() => {
   for (const entry of history.value) {
     if (entry.kind === 'page' || entry.kind === 'live') continue;
     if (entry.seriesKey && coveredSeries.has(entry.seriesKey)) continue;
+    if (entry.cardId && coveredCardIds.has(entry.cardId)) continue;
     if (entry.position <= 5 && !entry.watched) continue;
     const progress =
       entry.watched ? 1 : entry.duration > 0 ? Math.min(1, Math.max(0, entry.position / entry.duration)) : 0;
-    items.push({
+    const displayTitle =
+      pickBestDisplayTitle(entry.seriesTitle, entry.list?.seriesTitle, entry.list?.pageTitle, entry.name) ||
+      cleanReleaseTitle(entry.name) ||
+      entry.name;
+    candidates.push({
       id: `movie:${entry.key}`,
       kind: 'movie',
-      title: entry.seriesTitle || entry.name,
+      title: displayTitle,
       logo: entry.list?.poster || entry.logo,
       progress,
       updatedAt: entry.updatedAt,
       cardId: entry.cardId,
+      kpId: entry.kpId,
+      btih: entry.btih || extractInfoHash(entry.url) || extractInfoHash(entry.list?.pageUrl),
       sourceId: entry.sourceId,
       pageUrl: entry.list?.pageUrl,
       entry,
     });
   }
 
+  // Deduplicate/merge BEFORE sorting so a stale zombie record with an old
+  // `newEpisodeLabel` can NEVER eclipse a newer watched record for the same show!
+  const merged: WatchedShowcaseItem[] = [];
+  for (const item of candidates) {
+    const tKey = normalizeSeriesKey(cleanReleaseTitle(item.title));
+    const idx = merged.findIndex((existing) => {
+      if (item.cardId && existing.cardId && item.cardId === existing.cardId) return true;
+      if (item.kpId && existing.kpId && String(item.kpId) === String(existing.kpId)) return true;
+      if (item.btih && existing.btih && item.btih === existing.btih) return true;
+      if (item.cardId && existing.cardId && item.cardId !== existing.cardId) return false;
+      if (item.kpId && existing.kpId && String(item.kpId) !== String(existing.kpId)) return false;
+      const eKey = normalizeSeriesKey(cleanReleaseTitle(existing.title));
+      return Boolean(tKey && eKey && !isGenericWatchTitle(tKey) && tKey === eKey);
+    });
+    if (idx < 0) {
+      merged.push(item);
+      continue;
+    }
+    const prev = merged[idx];
+    const newer = item.updatedAt >= prev.updatedAt ? item : prev;
+    const older = newer === item ? prev : item;
+    merged[idx] = {
+      ...newer,
+      title: pickBestDisplayTitle(newer.title, older.title) || newer.title,
+      logo: newer.logo || older.logo,
+      cardId: newer.cardId || older.cardId,
+      kpId: newer.kpId || older.kpId,
+      btih: newer.btih || older.btih,
+      // Only keep a badge from the newer item (or if older's series was merged and still uncovered).
+      newEpisodeLabel: newer.newEpisodeLabel,
+    };
+  }
+
   // Series with new episodes always come first; then sort by recency.
-  items.sort((a, b) => {
+  merged.sort((a, b) => {
     const aNew = a.newEpisodeLabel ? 1 : 0;
     const bNew = b.newEpisodeLabel ? 1 : 0;
     if (aNew !== bNew) return bNew - aNew;
     return b.updatedAt - a.updatedAt;
   });
 
-  const deduped: WatchedShowcaseItem[] = [];
-  const seenCardIds = new Set<string>();
-  const seenTitleKeys = new Set<string>();
-  for (const item of items) {
-    const tKey = normalizeSeriesKey(item.title);
-    if (item.cardId && seenCardIds.has(item.cardId)) continue;
-    if (tKey && !isGenericWatchTitle(tKey) && seenTitleKeys.has(tKey)) continue;
-    if (item.cardId) seenCardIds.add(item.cardId);
-    if (tKey && !isGenericWatchTitle(tKey)) seenTitleKeys.add(tKey);
-    deduped.push(item);
-    if (deduped.length >= 24) break;
-  }
-
-  return deduped;
+  return merged.slice(0, 24);
 });

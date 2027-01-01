@@ -55,6 +55,14 @@ export function phoneServiceSupported(): boolean {
   return !!(current.webOS?.service?.request || current.PalmServiceBridge || current.AndroidHost?.serviceRequest);
 }
 
+export function callPhoneServiceMethod(
+  method: string,
+  parameters: Record<string, unknown>,
+  timeoutMs = 20_000,
+): Promise<ServiceReply> {
+  return request(method, parameters, timeoutMs);
+}
+
 function errorText(error: unknown): string {
   if (error && typeof error === 'object') {
     const value = error as { errorText?: string; errorCode?: number; errorMessage?: string };
@@ -931,4 +939,103 @@ export async function pendingPhonePlaylists(
 export async function stopPhoneServer(token: string): Promise<void> {
   if (!token) return;
   await request('stop', { token });
+}
+
+export interface WebdavRequestOptions {
+  url: string;
+  method: 'GET' | 'PUT' | 'MKCOL' | 'PROPFIND' | 'DELETE' | 'HEAD';
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+}
+
+export interface WebdavResponse {
+  ok: boolean;
+  status: number;
+  etag?: string;
+  bodyText: string;
+  error?: string;
+}
+
+function encodeUtf8Base64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function decodeUtf8Base64(b64: string): string {
+  if (!b64) return '';
+  const bytes = base64ToBytes(b64);
+  return new TextDecoder().decode(bytes);
+}
+
+/**
+ * Performs a WebDAV request via the background Node service (bypassing webOS
+ * CORS restrictions) or falls back to direct `fetch` in browser/dev mode.
+ */
+export async function webdavServiceRequest(opts: WebdavRequestOptions): Promise<WebdavResponse> {
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+  if (phoneServiceSupported()) {
+    const reply = await request(
+      'webdavRequest',
+      {
+        url: opts.url,
+        method: opts.method,
+        headers: opts.headers || {},
+        ...(opts.body != null && opts.body.length > 0 ? { bodyBase64: encodeUtf8Base64(opts.body) } : {}),
+        timeoutMs,
+      },
+      timeoutMs + 4_000,
+    );
+    if (!reply.ok || !reply.data) {
+      return { ok: false, status: 0, bodyText: '', error: reply.error || t('phone.err.unavailable') };
+    }
+    const status = Number(reply.data.status) || 0;
+    const bodyBase64 = typeof reply.data.bodyBase64 === 'string' ? reply.data.bodyBase64 : '';
+    let bodyText = '';
+    try {
+      bodyText = bodyBase64 ? decodeUtf8Base64(bodyBase64) : '';
+    } catch {
+      bodyText = '';
+    }
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      etag: typeof reply.data.etag === 'string' ? reply.data.etag : undefined,
+      bodyText,
+    };
+  }
+
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+    try {
+      const response = await fetch(opts.url, {
+        method: opts.method,
+        headers: opts.headers,
+        body: opts.body,
+        signal: controller?.signal,
+      });
+      const bodyText = await response.text();
+      return {
+        ok: response.ok,
+        status: response.status,
+        etag: response.headers.get('etag') || undefined,
+        bodyText,
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      bodyText: '',
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }

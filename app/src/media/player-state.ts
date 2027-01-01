@@ -47,6 +47,8 @@ export interface PlayerTrack {
   name: string;
   lang?: string;
   detail?: string;
+  channels?: number;
+  codec?: string;
 }
 
 export interface PlayerLevel {

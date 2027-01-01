@@ -1,6 +1,8 @@
 import type { MediaItem, PlaybackListContext } from '../data/models';
 import type { PlayerTrack } from './player-state';
 
+import { profileStorageKey } from '../store/profiles';
+
 export const SERIES_TRACK_PREFS_KEY = 'asp4.seriesTracks.v1';
 export const SERIES_TRACK_PREFS_MAX_ENTRIES = 60;
 
@@ -23,7 +25,7 @@ export interface SeriesTrackPref {
   updatedAt: number;
 }
 
-type SeriesTrackPrefMap = Record<string, SeriesTrackPref>;
+export type SeriesTrackPrefMap = Record<string, SeriesTrackPref>;
 
 const GENERIC_TRACK_NAME_RE = /^(?:track|дорожка|audio|sub|subtitle|und|unk|unknown)\s*\d*$/i;
 
@@ -104,25 +106,43 @@ export function matchSubtitleTrackIndex(tracks: PlayerTrack[], pref?: SavedSubti
   return null;
 }
 
-function readPrefMap(): SeriesTrackPrefMap {
+function readPrefMap(profileId?: string): SeriesTrackPrefMap {
   try {
     if (typeof localStorage === 'undefined') return {};
-    const raw = localStorage.getItem(SERIES_TRACK_PREFS_KEY);
+    const raw = localStorage.getItem(profileStorageKey(SERIES_TRACK_PREFS_KEY, profileId));
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as SeriesTrackPrefMap) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as SeriesTrackPrefMap) : {};
   } catch {
     return {};
   }
 }
 
-function writePrefMap(map: SeriesTrackPrefMap): void {
+function writePrefMap(map: SeriesTrackPrefMap, profileId?: string): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(SERIES_TRACK_PREFS_KEY, JSON.stringify(map));
+    localStorage.setItem(profileStorageKey(SERIES_TRACK_PREFS_KEY, profileId), JSON.stringify(map));
   } catch {
     /* ignore storage quota / privacy mode errors */
   }
+}
+
+export function exportProfileTrackPrefs(profileId?: string): SeriesTrackPrefMap {
+  return readPrefMap(profileId);
+}
+
+export function importProfileTrackPrefs(map: SeriesTrackPrefMap, profileId?: string): void {
+  const clean: SeriesTrackPrefMap = {};
+  if (map && typeof map === 'object' && !Array.isArray(map)) {
+    for (const [k, v] of Object.entries(map)) {
+      if (!v || typeof v !== 'object') continue;
+      clean[k] = {
+        ...v,
+        updatedAt: typeof v.updatedAt === 'number' && Number.isFinite(v.updatedAt) ? v.updatedAt : Date.now(),
+      };
+    }
+  }
+  writePrefMap(clean, profileId);
 }
 
 export function loadSeriesTrackPref(key: string): SeriesTrackPref | null {

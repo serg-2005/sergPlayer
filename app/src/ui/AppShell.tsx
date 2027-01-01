@@ -16,6 +16,8 @@ import { t } from '../core/i18n';
 import { formatCalendar, formatClock } from '../core/utils';
 import type { IconComponent } from './components/common';
 import { HomeScreen } from './screens/Home';
+import { activeProfile, activeProfiles } from '../store/profiles';
+import { openProfileSwitcherDialog } from './components/Dialogs';
 import { TvScreen } from './screens/Tv';
 import { SourcesScreen } from './screens/Sources';
 import { PortalScreen } from './screens/Portal';
@@ -191,6 +193,21 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
               <span>{t(item.label)}</span>
             </button>
           ))}
+          {activeProfiles.value.length > 1 ? (
+            <button
+              class="topbar-nav-item rail-item topbar-profile-btn"
+              data-focusable
+              onClick={() => openProfileSwitcherDialog(false)}
+              aria-label={t('profiles.switcherLabel', { name: activeProfile.value.name })}
+            >
+              <span
+                class="topbar-profile-dot"
+                style={{ background: activeProfile.value.color }}
+                aria-hidden="true"
+              />
+              <span>{activeProfile.value.name}</span>
+            </button>
+          ) : null}
         </nav>
 
         <TopbarStatus />

@@ -1,6 +1,6 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ArrowDown, ArrowUp, Check, ChevronRight, RotateCcw, Send, Smartphone } from 'lucide-preact';
+import { ArrowDown, ArrowUp, Check, ChevronRight, Lock, Pencil, Plus, RotateCcw, Send, Smartphone } from 'lucide-preact';
 import type { SourceConfig, SourceType } from '../../data/models';
 import { activeScopeId, focusElement, focusFirst, focusedElement, recoverFocusInScope, setActiveScope, type ScopeId } from '../../core/focus';
 import { t, lang, localizeText } from '../../core/i18n';
@@ -48,6 +48,17 @@ import { QrCode } from './QrCode';
 import { Spinner } from './common';
 import { VirtualKeyboard } from './VirtualKeyboard';
 import { launchHomebrewChannel, skipUpdateVersion, type UpdateInfo } from '../../core/updates';
+import {
+  activeProfileId,
+  activeProfiles,
+  createProfile,
+  DEFAULT_PROFILE_ID,
+  deleteProfile,
+  PROFILE_COLORS,
+  switchProfile,
+  updateProfile,
+  type FamilyProfile,
+} from '../../store/profiles';
 
 function DialogShell({
   title,
@@ -142,9 +153,23 @@ function SelectDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: '
                 dialog.onSelect(option.value);
               }}
             >
+              {option.badge ? <span class="option-lang-badge">{option.badge}</span> : null}
               <span class="list-main">
                 <span class="list-title">{renderSelectOptionLabel(option.label)}</span>
-                {option.description ? <span class="list-sub">{option.description}</span> : null}
+                {option.description || option.chips?.length ? (
+                  <span class="list-sub option-meta-row">
+                    {option.description ? <span>{option.description}</span> : null}
+                    {option.chips?.length ? (
+                      <span class="option-chips">
+                        {option.chips.map((chip) => (
+                          <span class="option-chip" key={chip}>
+                            {chip}
+                          </span>
+                        ))}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
               </span>
               {selected ? (
                 <span class="option-check">
@@ -1090,6 +1115,212 @@ function QrDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'qr' 
   );
 }
 
+function ProfilesDialogView({ initialManage }: { initialManage: boolean }): JSX.Element {
+  const [manage, setManage] = useState(initialManage);
+  const profiles = activeProfiles.value;
+  const currentId = activeProfileId.value;
+
+  const COLOR_LABELS: Record<string, string> = {
+    '#3b82f6': t('profiles.colors.blue'),
+    '#8b5cf6': t('profiles.colors.violet'),
+    '#10b981': t('profiles.colors.green'),
+    '#f59e0b': t('profiles.colors.amber'),
+    '#ef4444': t('profiles.colors.red'),
+    '#ec4899': t('profiles.colors.pink'),
+  };
+
+  const askPin = (profile: FamilyProfile, onOk: () => void): void => {
+    if (!profile.pin) {
+      onOk();
+      return;
+    }
+    openDialog({
+      kind: 'input',
+      title: t('profiles.pinEnter', { name: profile.name }),
+      value: '',
+      password: true,
+      maxLength: 4,
+      language: 'en',
+      onApply: (entered) => {
+        if (entered.trim() === profile.pin) {
+          // InputDialogView closes itself right after onApply; open the next dialog afterwards.
+          setTimeout(onOk, 0);
+        } else {
+          toast(t('profiles.pinWrong'), 'error', 2500);
+        }
+      },
+    });
+  };
+
+  const askPinThenSwitch = (profile: FamilyProfile): void => {
+    if (!profile.pin || profile.id === currentId) {
+      switchProfile(profile.id);
+      closeDialog();
+      toast(t('profiles.switched', { name: profile.name }), 'success', 2000);
+      return;
+    }
+    askPin(profile, () => {
+      switchProfile(profile.id);
+      closeDialog();
+      toast(t('profiles.switched', { name: profile.name }), 'success', 2000);
+    });
+  };
+
+  const askAddProfile = (): void => {
+    openDialog({
+      kind: 'input',
+      title: t('profiles.add'),
+      value: '',
+      placeholder: t('profiles.namePlaceholder'),
+      maxLength: 32,
+      onApply: (rawName) => {
+        const name = rawName.trim();
+        if (!name) return;
+        const created = createProfile({ name });
+        toast(t('profiles.created', { name: created.name }), 'success', 2500);
+      },
+    });
+  };
+
+  const openEditMenu = (profile: FamilyProfile): void => {
+    const options: SelectOption[] = [
+      { value: 'rename', label: t('profiles.rename') },
+      { value: 'color', label: t('profiles.color') },
+      {
+        value: 'kids',
+        label: `${profile.kids ? '✓ ' : ''}${t('profiles.kidsToggle')}`,
+      },
+      {
+        value: 'pin',
+        label: profile.pin ? t('profiles.pinRemove') : t('profiles.pinSet'),
+      },
+    ];
+    if (profile.id !== DEFAULT_PROFILE_ID && profiles.length > 1) {
+      options.push({ value: 'delete', label: t('profiles.delete') });
+    }
+    openDialog({
+      kind: 'select',
+      title: profile.name,
+      options,
+      onSelect: (action) => {
+        if (action === 'rename') {
+          openDialog({
+            kind: 'input',
+            title: t('profiles.rename'),
+            value: profile.name,
+            maxLength: 32,
+            onApply: (val) => {
+              const name = val.trim();
+              if (name) updateProfile(profile.id, { name });
+            },
+          });
+        } else if (action === 'color') {
+          openDialog({
+            kind: 'select',
+            title: t('profiles.color'),
+            value: profile.color,
+            options: PROFILE_COLORS.map((hex) => ({
+              value: hex,
+              label: COLOR_LABELS[hex] || hex,
+            })),
+            onSelect: (hex) => updateProfile(profile.id, { color: hex }),
+          });
+        } else if (action === 'kids') {
+          updateProfile(profile.id, { kids: !profile.kids });
+        } else if (action === 'pin') {
+          if (profile.pin) {
+            updateProfile(profile.id, { pin: undefined });
+          } else {
+            openDialog({
+              kind: 'input',
+              title: t('profiles.pinSet'),
+              value: '',
+              password: true,
+              maxLength: 4,
+              language: 'en',
+              onApply: (val) => {
+                const digits = val.replace(/\D+/g, '');
+                if (digits.length === 4) {
+                  updateProfile(profile.id, { pin: digits });
+                } else {
+                  toast(t('profiles.pinInvalid'), 'error', 2500);
+                }
+              },
+            });
+          }
+        } else if (action === 'delete') {
+          openDialog({
+            kind: 'confirm',
+            title: t('profiles.delete'),
+            text: t('profiles.deleteConfirm', { name: profile.name }),
+            danger: true,
+            confirmLabel: t('common.delete'),
+            onConfirm: () => {
+              if (deleteProfile(profile.id)) {
+                toast(t('profiles.deleted', { name: profile.name }), 'info', 2500);
+              }
+            },
+          });
+        }
+      },
+    });
+  };
+
+  return (
+    <DialogShell
+      title={manage ? t('profiles.manageTitle') : t('profiles.title')}
+      foot={
+        <>
+          <button class="btn" data-focusable onClick={() => setManage(!manage)}>
+            <Pencil size={16} /> {manage ? t('common.done') : t('profiles.edit')}
+          </button>
+          <button class="btn primary" data-focusable onClick={askAddProfile}>
+            <Plus size={16} /> {t('profiles.add')}
+          </button>
+          <button class="btn" data-focusable onClick={() => closeDialog()}>
+            {t('common.close')}
+          </button>
+        </>
+      }
+    >
+      <div class="dialog-options">
+        {profiles.map((profile, idx) => {
+          const isCurrent = profile.id === currentId;
+          const initial = (profile.name.trim()[0] || '?').toUpperCase();
+          return (
+            <button
+              key={profile.id}
+              class="option-row profile-row"
+              data-focusable
+              data-autofocus={isCurrent || (idx === 0 && !profiles.some((p) => p.id === currentId)) ? '' : undefined}
+              onClick={() => (manage ? askPin(profile, () => openEditMenu(profile)) : askPinThenSwitch(profile))}
+            >
+              <span class="profile-avatar" style={{ background: profile.color }} aria-hidden="true">
+                {initial}
+              </span>
+              <span class="list-main">
+                <span class="list-title">
+                  {profile.name}
+                  {profile.kids ? <span class="profile-pill-tag">{t('profiles.kids')}</span> : null}
+                  {profile.pin ? <Lock size={14} class="profile-lock-icon" /> : null}
+                </span>
+                {isCurrent ? <span class="list-sub">{t('profiles.current')}</span> : null}
+              </span>
+              {manage ? (
+                <ChevronRight size={18} />
+              ) : isCurrent ? (
+                <span class="option-check">
+                  <Check size={20} />
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    </DialogShell>
+  );
+}
+
 function renderDialog(dialog: DialogRequest): JSX.Element {
   switch (dialog.kind) {
     case 'confirm':
@@ -1114,6 +1345,8 @@ function renderDialog(dialog: DialogRequest): JSX.Element {
       return <UpdateDialogView info={dialog.info} />;
     case 'qr':
       return <QrDialogView dialog={dialog} />;
+    case 'profiles':
+      return <ProfilesDialogView initialManage={Boolean(dialog.manage)} />;
     default:
       return <div />;
   }
@@ -1252,4 +1485,8 @@ export function openPhoneSearchDialog(): void {
 
 export function openFeedbackDialog(): void {
   openDialog({ kind: 'feedback' });
+}
+
+export function openProfileSwitcherDialog(manage = false): void {
+  openDialog({ kind: 'profiles', manage });
 }

@@ -12,7 +12,7 @@ import {
 } from './phone-service';
 import { openDialog, toast, type SelectOption } from '../store/ui';
 
-export type ExternalPlayerKind = 'lg-media' | 'kodi' | 'pylon' | 'browser' | 'other';
+export type ExternalPlayerKind = 'lg-media' | 'kodi' | 'pylon' | 'outplay' | 'browser' | 'other';
 
 export interface InstalledWebosPlayer {
   id: string;
@@ -43,9 +43,11 @@ const LG_MEDIA_IDS = new Set([
   'com.webos.app.photovideo',
   'com.webos.app.smartshare',
 ]);
-const KODI_ID = 'org.xbmc.kodi';
+const KODI_ID_RE = /(?:^|\.)kodi(?:\.|$)/i;
 const PYLON_ID = 'com.sostk.vplayer';
+const OUTPLAY_ID = 'com.dasun.outplay';
 const BROWSER_ID = 'com.webos.app.browser';
+const CUSTOM_APP_ID_RE = /^[a-z0-9][a-z0-9._-]{1,127}$/i;
 const KNOWN_PLAYER_RE = /player|video|media|kodi|vlc|msx|ott|iptv|plex|jellyfin|cinema|cast/i;
 const EXCLUDE_HELPER_RE = /seedpipe|torrserv|hbchannel|appcasting|miracast/i;
 const CACHE_TTL_MS = 30_000;
@@ -75,7 +77,7 @@ function mimeForStreamUrl(rawUrl: string): string {
 
 function rankPlayer(player: InstalledWebosPlayer): number {
   if (player.kind === 'lg-media') return 0;
-  if (player.kind === 'kodi' || player.kind === 'pylon') return 1;
+  if (player.kind === 'kodi' || player.kind === 'pylon' || player.kind === 'outplay') return 1;
   if (player.knownPlayer && player.kind === 'other') return 2;
   if (player.kind === 'browser') return 3;
   return 4;
@@ -98,11 +100,14 @@ export function classifyWebosApps(rawApps: WebosAppEntry[]): InstalledWebosPlaye
     if (LG_MEDIA_IDS.has(id)) {
       kind = 'lg-media';
       knownPlayer = true;
-    } else if (id === KODI_ID) {
+    } else if (KODI_ID_RE.test(id)) {
       kind = 'kodi';
       knownPlayer = true;
     } else if (id === PYLON_ID) {
       kind = 'pylon';
+      knownPlayer = true;
+    } else if (id === OUTPLAY_ID) {
+      kind = 'outplay';
       knownPlayer = true;
     } else if (id === BROWSER_ID) {
       kind = 'browser';
@@ -235,14 +240,18 @@ function launchDirectLuna(
   if (typeof req !== 'function') return Promise.resolve({ launched: false });
   const isLgMedia = LG_MEDIA_IDS.has(appId);
   const isPylon = appId === PYLON_ID;
+  const isOutplay = appId === OUTPLAY_ID;
+  const isKodi = KODI_ID_RE.test(appId);
   const params = isLgMedia
     ? buildLgMediaLaunchParams(opts)
     : isPylon
       ? buildPylonLaunchParams(opts)
-      : appId === BROWSER_ID
-        ? { target: opts.url }
-        : { target: opts.url, url: opts.url, contentTarget: opts.url, file: opts.url, title: opts.title || 'sergPlayer' };
-  const mode = isLgMedia ? 'dmr' : isPylon ? 'pylon' : appId === KODI_ID ? 'kodi' : appId === BROWSER_ID ? 'browser' : 'generic';
+      : isOutplay
+        ? { target: opts.url, ...(opts.title ? { title: opts.title } : {}) }
+        : appId === BROWSER_ID
+          ? { target: opts.url }
+          : { target: opts.url, url: opts.url, contentTarget: opts.url, file: opts.url, title: opts.title || 'sergPlayer' };
+  const mode = isLgMedia ? 'dmr' : isPylon ? 'pylon' : isOutplay ? 'outplay' : isKodi ? 'kodi' : appId === BROWSER_ID ? 'browser' : 'generic';
   return new Promise((resolve) => {
     let settled = false;
     const finish = (res: LaunchExternalPlayerResult) => {
@@ -257,7 +266,7 @@ function launchDirectLuna(
         parameters: { id: appId, params },
         onSuccess: () => {
           clearTimeout(timer);
-          finish({ launched: true, mode, ...(appId === KODI_ID ? { rpcOk: false } : {}) });
+          finish({ launched: true, mode, ...(isKodi ? { rpcOk: false } : {}) });
         },
         onFailure: () => {
           clearTimeout(timer);
@@ -315,6 +324,7 @@ export async function openWebosPlayerPicker(options: {
   if (hasMore) {
     selectOpts.push({ value: '__show_all__', label: t('player.externalShowAll') });
   }
+  selectOpts.push({ value: '__custom__', label: t('player.externalCustomId') });
   const nameById = new Map<string, string>();
   for (const app of apps) nameById.set(app.id, app.title);
   openDialog({
@@ -325,6 +335,29 @@ export async function openWebosPlayerPicker(options: {
     onSelect: (val) => {
       if (val === '__show_all__') {
         void openWebosPlayerPicker({ ...options, showAll: true });
+        return;
+      }
+      if (val === '__custom__') {
+        const currentCustom =
+          options.selectedId && options.selectedId !== '__builtin__' && options.selectedId !== 'ask'
+            ? options.selectedId
+            : '';
+        openDialog({
+          kind: 'input',
+          title: t('player.externalCustomId'),
+          value: currentCustom,
+          placeholder: t('player.externalCustomIdPlaceholder'),
+          language: 'en',
+          maxLength: 128,
+          onApply: (raw) => {
+            const cleanId = raw.trim();
+            if (!CUSTOM_APP_ID_RE.test(cleanId)) {
+              toast(t('player.externalCustomIdInvalid'), 'error', 2600);
+              return;
+            }
+            options.onSelect({ id: cleanId, title: nameById.get(cleanId) || cleanId });
+          },
+        });
         return;
       }
       if (val === '__builtin__') {

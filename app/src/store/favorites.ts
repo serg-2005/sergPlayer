@@ -9,18 +9,44 @@ import type {
 } from '../data/models';
 import { isPortalSource } from '../data/source-kind';
 import { findParser, parserForUrl } from '../modules/registry';
+import { canonicalWatchId } from '../core/watch-identity';
+import { onProfileSwitch, profileStorageKey } from './profiles';
 
 export const FAV_KEY = 'asp4.favorites.v1';
 export const FAV_ITEMS_KEY = 'asp4.favorites.items.v2';
+export const FAV_TOMBSTONES_KEY = 'asp4.favorites.tombstones.v1';
 const DESC_MAX_CHARS = 4000;
 
-function loadKeys(): string[] {
+function loadKeys(profileId?: string): string[] {
   try {
-    const raw = localStorage.getItem(FAV_KEY);
+    const raw = localStorage.getItem(profileStorageKey(FAV_KEY, profileId));
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
     return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string') : [];
   } catch {
     return [];
+  }
+}
+
+function loadTombstones(profileId?: string): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(profileStorageKey(FAV_TOMBSTONES_KEY, profileId));
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistTombstones(map: Record<string, number>, profileId?: string): void {
+  try {
+    localStorage.setItem(profileStorageKey(FAV_TOMBSTONES_KEY, profileId), JSON.stringify(map));
+  } catch {
+    /* ignore quota errors */
   }
 }
 
@@ -109,9 +135,9 @@ export function sanitizeFavoriteEntry(raw: unknown): FavoriteEntry | null {
   return entry;
 }
 
-function loadEntries(): FavoriteEntry[] {
+function loadEntries(profileId?: string): FavoriteEntry[] {
   try {
-    const raw = localStorage.getItem(FAV_ITEMS_KEY);
+    const raw = localStorage.getItem(profileStorageKey(FAV_ITEMS_KEY, profileId));
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
     if (!Array.isArray(parsed)) return [];
     const seen = new Set<string>();
@@ -135,6 +161,15 @@ export const activeFavoriteEntries = computed(() =>
   favoriteEntries.value.filter((entry) => favoriteSet.value.has(entry.key)),
 );
 
+export function reloadFavoritesFromStorage(profileId?: string): void {
+  favorites.value = loadKeys(profileId);
+  favoriteEntries.value = loadEntries(profileId);
+}
+
+onProfileSwitch((newId) => {
+  reloadFavoritesFromStorage(newId);
+});
+
 /** Title fingerprint used to recognise a favourite across catalogs (Home rows vs. module pages). */
 export function favoriteNameKey(name?: string): string {
   if (!name) return '';
@@ -142,7 +177,7 @@ export function favoriteNameKey(name?: string): string {
     .replace(/<[^>]*>/g, ' ')
     .replace(/^\[[^\]]*\]\s*/, '')
     .split(/\s*(?:[/|(\[\u00b7\u2014\u2013]|\s-\s+(?:\d{2}[.-]\d{2}|\d{4}|\u0441\u0435\u0437\u043e\u043d|\u0432\u044b\u043f\u0443\u0441\u043a|season|ep))/i)[0];
-  const norm = base.toLowerCase().replace(/\u0451/g, '\u0435').replace(/[^\p{L}\p{N}]+/gu, '');
+  const norm = base.toLowerCase().replace(/\u0451/g, '\u0435').replace(/[^a-z0-9\u0400-\u04ff]+/gi, '');
   return norm.length >= 3 ? norm : '';
 }
 
@@ -169,19 +204,54 @@ export const favoriteItemIdSet = computed(() => {
   return set;
 });
 
-function persistKeys(keys: string[]): void {
+function persistKeys(keys: string[], profileId?: string): void {
   try {
-    localStorage.setItem(FAV_KEY, JSON.stringify(keys));
+    localStorage.setItem(profileStorageKey(FAV_KEY, profileId), JSON.stringify(keys));
   } catch {
     /* ignore quota errors */
   }
 }
 
-function persistEntries(entries: FavoriteEntry[]): void {
+function persistEntries(entries: FavoriteEntry[], profileId?: string): void {
   try {
-    localStorage.setItem(FAV_ITEMS_KEY, JSON.stringify(entries));
+    localStorage.setItem(profileStorageKey(FAV_ITEMS_KEY, profileId), JSON.stringify(entries));
   } catch {
     /* ignore quota errors */
+  }
+}
+
+export interface ProfileFavoritesSnapshot {
+  keys: string[];
+  entries: FavoriteEntry[];
+  tombstones: Record<string, number>;
+}
+
+export function readProfileFavoritesSnapshot(profileId?: string): ProfileFavoritesSnapshot {
+  const isCurrent = profileStorageKey(FAV_KEY, profileId) === profileStorageKey(FAV_KEY);
+  return {
+    keys: isCurrent ? [...favorites.value] : loadKeys(profileId),
+    entries: isCurrent ? [...favoriteEntries.value] : loadEntries(profileId),
+    tombstones: loadTombstones(profileId),
+  };
+}
+
+export function writeProfileFavoritesSnapshot(profileId: string, snapshot: ProfileFavoritesSnapshot): void {
+  const cleanedEntries: FavoriteEntry[] = [];
+  const seen = new Set<string>();
+  for (const raw of snapshot.entries) {
+    const clean = sanitizeFavoriteEntry(raw);
+    if (!clean || seen.has(clean.key)) continue;
+    seen.add(clean.key);
+    cleanedEntries.push(clean);
+  }
+  const cleanedKeys = Array.from(new Set(snapshot.keys.filter((k) => typeof k === 'string' && k)));
+  persistKeys(cleanedKeys, profileId);
+  persistEntries(cleanedEntries, profileId);
+  persistTombstones(snapshot.tombstones || {}, profileId);
+  // If writing to the currently active profile, update reactive signals right away.
+  if (profileStorageKey(FAV_KEY, profileId) === profileStorageKey(FAV_KEY)) {
+    favorites.value = cleanedKeys;
+    favoriteEntries.value = cleanedEntries;
   }
 }
 
@@ -245,10 +315,38 @@ export interface ToggleFavoriteContext {
 export function toggleFavorite(sourceId: string, itemId: string, ctx?: ToggleFavoriteContext): boolean {
   const key = favoriteKey(sourceId, itemId);
   const set = new Set(favorites.value);
+  const tombstones = loadTombstones();
+  const now = Date.now();
   let added: boolean;
   if (set.has(key)) {
+    const removedEntry = favoriteEntries.value.find((entry) => entry.key === key);
     set.delete(key);
     added = false;
+    tombstones[key] = now;
+    if (removedEntry) {
+      const cid = canonicalWatchId({
+        kpId: undefined,
+        imdbId: undefined,
+        cardId: removedEntry.list?.cardId,
+        url: removedEntry.item.url,
+        pageUrl: removedEntry.list?.pageUrl,
+        title: removedEntry.item.name,
+        sourceId,
+        itemId,
+      });
+      if (cid) tombstones[cid] = now;
+    } else if (ctx?.item) {
+      const cid = canonicalWatchId({
+        cardId: ctx.list?.cardId,
+        url: ctx.item.url,
+        pageUrl: ctx.list?.pageUrl,
+        title: ctx.item.name,
+        sourceId,
+        itemId,
+      });
+      if (cid) tombstones[cid] = now;
+    }
+    persistTombstones(tombstones);
     const nextEntries = favoriteEntries.value.filter((entry) => entry.key !== key);
     if (nextEntries.length !== favoriteEntries.value.length) {
       favoriteEntries.value = nextEntries;
@@ -257,7 +355,24 @@ export function toggleFavorite(sourceId: string, itemId: string, ctx?: ToggleFav
   } else {
     set.add(key);
     added = true;
+    let tombChanged = false;
+    if (key in tombstones) {
+      delete tombstones[key];
+      tombChanged = true;
+    }
     if (ctx?.item) {
+      const cid = canonicalWatchId({
+        cardId: ctx.list?.cardId,
+        url: ctx.item.url,
+        pageUrl: ctx.list?.pageUrl,
+        title: ctx.item.name,
+        sourceId,
+        itemId,
+      });
+      if (cid && cid in tombstones) {
+        delete tombstones[cid];
+        tombChanged = true;
+      }
       const category = ctx.category ?? classifyFavoriteCategory(ctx.source, ctx.item);
       const entry: FavoriteEntry = {
         key,
@@ -265,13 +380,14 @@ export function toggleFavorite(sourceId: string, itemId: string, ctx?: ToggleFav
         sourceId,
         sourceName: ctx.sourceName ?? ctx.source?.name ?? '',
         item: sanitizeFavoriteItem(ctx.item),
-        addedAt: Date.now(),
+        addedAt: now,
         ...(ctx.list ? { list: ctx.list } : {}),
       };
       const nextEntries = [entry, ...favoriteEntries.value.filter((existing) => existing.key !== key)];
       favoriteEntries.value = nextEntries;
       persistEntries(nextEntries);
     }
+    if (tombChanged) persistTombstones(tombstones);
   }
   favorites.value = Array.from(set);
   persistKeys(favorites.value);

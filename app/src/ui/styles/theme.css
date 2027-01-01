@@ -154,18 +154,24 @@ svg {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
   padding: 0 2rem 0 1.4rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   background: linear-gradient(180deg, rgba(8, 13, 22, 0.96), rgba(8, 13, 22, 0.84));
 }
 
+.topbar > * + * {
+  margin-left: 1rem;
+}
+
 .brand {
   display: flex;
   align-items: center;
-  gap: 0.7rem;
   min-width: 0;
   flex: none;
+}
+
+.brand > * + * {
+  margin-left: 0.7rem;
 }
 
 .brand-mark {
@@ -218,20 +224,26 @@ svg {
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 1.15rem;
   color: var(--text-2);
   font-size: 0.98rem;
   flex: none;
 }
 
+.topbar-right > * + * {
+  margin-left: 1.15rem;
+}
+
 .topbar-clock {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
   font-size: 1.08rem;
   font-weight: 700;
   color: var(--text);
   font-variant-numeric: tabular-nums;
+}
+
+.topbar-clock > * + * {
+  margin-left: 0.55rem;
 }
 
 .topbar-date {
@@ -243,11 +255,14 @@ svg {
 .topbar-note {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
   font-size: 0.9rem;
   font-weight: 500;
   color: var(--text-3);
   white-space: nowrap;
+}
+
+.topbar-note > * + * {
+  margin-left: 0.4rem;
 }
 
 .topbar-note.online {
@@ -2682,6 +2697,49 @@ svg {
 .option-check {
   margin-left: auto;
   color: var(--accent);
+}
+
+.option-lang-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.15rem;
+  height: 1.65rem;
+  padding: 0 0.35rem;
+  border-radius: 0.35rem;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--text-2);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.option-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.option-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+}
+
+.option-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.06rem 0.4rem;
+  border-radius: 0.3rem;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-2);
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.25;
 }
 
 .dialog-field {
@@ -6768,4 +6826,53 @@ svg.is-spinning {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* ── Family Profiles ────────────────────────────────────────────────────── */
+.topbar-profile-btn {
+  gap: 0.45rem;
+}
+
+.topbar-profile-dot {
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 999px;
+  display: inline-block;
+  flex: none;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.2);
+}
+
+.profile-row {
+  gap: 0.85rem;
+}
+
+.profile-avatar {
+  width: 2.3rem;
+  height: 2.3rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 1.05rem;
+  color: #fff;
+  flex: none;
+}
+
+.profile-pill-tag {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0.08rem 0.45rem;
+  font-size: 0.72rem;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+  vertical-align: middle;
+}
+
+.profile-lock-icon {
+  display: inline-block;
+  margin-left: 0.4rem;
+  opacity: 0.75;
+  vertical-align: middle;
 }

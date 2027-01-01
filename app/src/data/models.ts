@@ -268,6 +268,8 @@ export interface HistoryEntry {
   list?: PlaybackListContext;
   cardId?: string;
   kpId?: string;
+  imdbId?: string;
+  btih?: string;
   seriesKey?: string;
   seriesTitle?: string;
   season?: number;
@@ -280,6 +282,8 @@ export interface SeriesWatchRecord {
   seriesKey: string;
   cardId?: string;
   kpId?: string;
+  imdbId?: string;
+  btih?: string;
   title: string;
   logo?: string;
   sourceId: string;

@@ -124,7 +124,22 @@ export async function fetchText(url: string, options: FetchOptions = {}): Promis
       if (controller.signal.aborted) throw new FetchError('timeout', t('data.fetchTimeout'));
       throw new FetchError('network', error instanceof Error ? error.message : t('data.epgNetwork'));
     }
-    if (!response.ok) throw new FetchError('http', `HTTP ${response.status} ${response.statusText}`.trim());
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const ct = response.headers?.get?.('content-type') || '';
+        if (ct.includes('json') && typeof response.text === 'function') {
+          const rawErr = await response.text();
+          const parsed = rawErr ? (JSON.parse(rawErr) as { error?: unknown }) : null;
+          if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+            detail = `: ${parsed.error.trim().slice(0, 200)}`;
+          }
+        }
+      } catch {
+        /* keep status line only */
+      }
+      throw new FetchError('http', `HTTP ${response.status} ${response.statusText}${detail}`.trim());
+    }
 
     const contentLength = Number(response.headers.get('content-length') || 0);
     if (contentLength && contentLength > maxBytes) throw new FetchError('tooLarge', t('data.fetchTooLarge'));

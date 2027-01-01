@@ -381,16 +381,16 @@ export function TvScreen({ sourceId }: { sourceId?: string }): JSX.Element {
                 <span>
                   {groups.find((group) => group.id === groupKey)?.name || t('tv.allChannels')}
                 </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
+                <span style={{ display: 'flex', alignItems: 'center' }}>
                   {epgRuntime?.state === 'loading' ? (
-                    <span class="chip" style={{ gap: '0.4rem' }}>
+                    <span class="chip">
                       <Spinner label="" />
-                      {epgPercent >= 0 ? `EPG ${epgPercent}%` : 'EPG'}
+                      <span style={{ marginLeft: '0.4rem' }}>{epgPercent >= 0 ? `EPG ${epgPercent}%` : 'EPG'}</span>
                     </span>
                   ) : epg ? (
                     <span class="chip ok">EPG</span>
                   ) : null}
-                  <span>{filtered.length}</span>
+                  <span style={{ marginLeft: '0.7rem' }}>{filtered.length}</span>
                 </span>
               </div>
               <VirtualList

@@ -114,7 +114,7 @@ export function Chip({ children, tone }: { children: ComponentChildren; tone?: '
 }
 
 export function initials(name: string): string {
-  const cleaned = name.replace(/[^\p{L}\p{N} ]/gu, ' ').trim();
+  const cleaned = name.replace(/[^a-zA-Z0-9\u0400-\u04ff ]/g, ' ').trim();
   if (!cleaned) return '?';
   const words = cleaned.split(/\s+/).filter(Boolean);
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();

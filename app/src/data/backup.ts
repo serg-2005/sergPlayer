@@ -22,6 +22,14 @@ import { toast } from '../store/ui';
 import { activeFavoriteEntries, favorites, sanitizeFavoriteEntry, setFavoriteEntries } from '../store/favorites';
 import { deletePlaylistCache } from './cache';
 import { history, sanitizeSeriesProgressList, seriesProgress } from '../store/history';
+import { activeProfiles, profileStorageKey } from '../store/profiles';
+import { exportProfileSkipRanges, importProfileSkipRanges, type SeriesSkipPrefMap } from '../media/series-skip-prefs';
+import { exportProfileTrackPrefs, importProfileTrackPrefs, type SeriesTrackPrefMap } from '../media/series-track-prefs';
+import {
+  applyAllProfilesSyncArchive,
+  exportAllProfilesSyncArchive,
+  isMultiProfileSyncArchive,
+} from './profile-sync';
 import { addSource, sources, updateSource } from '../store/sources';
 import { forgetAllRuntimes } from '../store/data';
 import { clearPortalCache } from './portal-service';
@@ -100,6 +108,8 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     keys: [
       'playerEngine',
       'torrentEnginePriority',
+      'externalPlayerId',
+      'externalPlayerName',
       'bufferSec',
       'timeoutSec',
       'quality',
@@ -375,6 +385,17 @@ export async function buildBackup(selection: BackupSelection): Promise<Uint8Arra
     if (seriesProgress.value.length) {
       files['series-progress.json'] = encode(seriesProgress.value);
     }
+    const skipSnap = exportProfileSkipRanges();
+    if (Object.keys(skipSnap.entries).length) {
+      files['series-skip-ranges.json'] = encode(skipSnap.entries);
+    }
+    const trackSnap = exportProfileTrackPrefs();
+    if (Object.keys(trackSnap).length) {
+      files['series-tracks.json'] = encode(trackSnap);
+    }
+  }
+  if ((selection.favorites || selection.history) && activeProfiles.value.length > 1) {
+    files['profiles-sync.json'] = encode(exportAllProfilesSyncArchive());
   }
 
   return zipSync(files, { level: 6 });
@@ -502,7 +523,7 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
     const list = readJsonArray(files['favorites.json']).filter((value): value is string => typeof value === 'string');
     favorites.value = list;
     try {
-      localStorage.setItem('asp4.favorites.v1', JSON.stringify(list));
+      localStorage.setItem(profileStorageKey('asp4.favorites.v1'), JSON.stringify(list));
     } catch {
       /* quota — the in-memory signal is still updated */
     }
@@ -526,7 +547,7 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
       .slice(0, 100);
     history.value = list;
     try {
-      localStorage.setItem('asp4.history.v1', JSON.stringify(list));
+      localStorage.setItem(profileStorageKey('asp4.history.v1'), JSON.stringify(list));
     } catch {
       /* quota — the in-memory signal is still updated */
     }
@@ -536,16 +557,46 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
     const spList = sanitizeSeriesProgressList(readJsonArray(files['series-progress.json']));
     seriesProgress.value = spList;
     try {
-      localStorage.setItem('asp4.seriesProgress.v1', JSON.stringify(spList));
+      localStorage.setItem(profileStorageKey('asp4.seriesProgress.v1'), JSON.stringify(spList));
     } catch {
       /* quota — the in-memory signal is still updated */
     }
   } else if (files['history.json']) {
     seriesProgress.value = [];
     try {
-      localStorage.setItem('asp4.seriesProgress.v1', '[]');
+      localStorage.setItem(profileStorageKey('asp4.seriesProgress.v1'), '[]');
     } catch {
       /* quota — the in-memory signal is still updated */
+    }
+  }
+  if (files['series-skip-ranges.json']) {
+    try {
+      const parsed = JSON.parse(strFromU8(files['series-skip-ranges.json'])) as SeriesSkipPrefMap;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        importProfileSkipRanges(parsed);
+      }
+    } catch {
+      /* ignore broken skip-ranges entry */
+    }
+  }
+  if (files['series-tracks.json']) {
+    try {
+      const parsed = JSON.parse(strFromU8(files['series-tracks.json'])) as SeriesTrackPrefMap;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        importProfileTrackPrefs(parsed);
+      }
+    } catch {
+      /* ignore broken tracks entry */
+    }
+  }
+  if (files['profiles-sync.json']) {
+    try {
+      const parsed = JSON.parse(strFromU8(files['profiles-sync.json'])) as unknown;
+      if (isMultiProfileSyncArchive(parsed)) {
+        applyAllProfilesSyncArchive(parsed, 'merge');
+      }
+    } catch {
+      /* ignore broken profiles archive */
     }
   }
 

@@ -23,6 +23,7 @@ import {
   Sparkles,
   Timer,
   Trash2,
+  Users,
 } from 'lucide-preact';
 import type { Accent, Settings } from '../../core/settings';
 import { resetSettings, settings, updateSettings } from '../../core/settings';
@@ -37,7 +38,9 @@ import { forgetAllRuntimes, refreshAllPlaylists, runtimes, splitEpgUrls } from '
 import { sources } from '../../store/sources';
 import { openDialog, toast } from '../../store/ui';
 import { ListRow, ScreenHeader, type IconComponent } from '../components/common';
-import { openFeedbackDialog, openUpdateDialog } from '../components/Dialogs';
+import { openFeedbackDialog, openProfileSwitcherDialog, openUpdateDialog } from '../components/Dialogs';
+import { activeProfile, activeProfiles } from '../../store/profiles';
+import { ProfileSyncPanel } from '../components/ProfileSyncPanel';
 import { availableUpdate, checkForUpdates, updateChecking } from '../../core/updates';
 import { STORE_SHELL } from '../../core/build';
 import { BackupPanel } from '../components/BackupPanel';
@@ -290,6 +293,14 @@ export function SettingsScreen(): JSX.Element {
               }}
               chevron
             />
+            <ListRow
+              icon={Users}
+              title={t('profiles.title')}
+              subtitle={t('profiles.count', { n: activeProfiles.value.length })}
+              value={activeProfile.value.name}
+              onClick={() => openProfileSwitcherDialog(true)}
+              chevron
+            />
           </div>
         ) : null}
 
@@ -501,6 +512,7 @@ export function SettingsScreen(): JSX.Element {
             <ListRow icon={RefreshCw} title={t('settings.reloadSources')} subtitle={t('settings.reloadSourcesDesc')} onClick={askReload} chevron />
             <ListRow icon={Trash2} title={t('settings.clearCache')} subtitle={t('settings.clearCacheDesc')} onClick={askClearCache} chevron />
 
+            <ProfileSyncPanel />
 
             <div class="settings-group-title">{t('backup.title')}</div>
             <BackupPanel />

@@ -1,7 +1,9 @@
 import type { MediaItem, PlaybackListContext } from '../data/models';
+import { profileStorageKey } from '../store/profiles';
 import { buildSeriesTrackKey } from './series-track-prefs';
 
 export const SERIES_SKIP_PREFS_KEY = 'asp4.seriesSkipRanges.v1';
+export const SERIES_SKIP_TOMBSTONES_KEY = 'asp4.seriesSkipRanges.tombstones.v1';
 export const SERIES_SKIP_PREFS_MAX_ENTRIES = 300;
 export const MANUAL_SKIP_MIN_SEC = 5;
 export const MANUAL_SKIP_MAX_SEC = 300;
@@ -16,11 +18,11 @@ export interface ManualSeriesSkipRanges {
   preview?: ManualSkipRange;
 }
 
-interface StoredSeriesSkipEntry extends ManualSeriesSkipRanges {
+export interface StoredSeriesSkipEntry extends ManualSeriesSkipRanges {
   updatedAt: number;
 }
 
-type SeriesSkipPrefMap = Record<string, StoredSeriesSkipEntry>;
+export type SeriesSkipPrefMap = Record<string, StoredSeriesSkipEntry>;
 
 const IMDB_ID_RE = /^tt\d{5,}$/i;
 const EP_SUFFIX_SE_RE = /[\s._([\-]*(?:s\d{1,3}\s*[._x-]?\s*e\d{1,4}|\d{1,2}x\d{1,4}).*$/i;
@@ -130,25 +132,90 @@ export function parseTimeInputToSec(raw: string): number | null {
   return null;
 }
 
-function readSkipPrefMap(): SeriesSkipPrefMap {
+function readSkipPrefMap(profileId?: string): SeriesSkipPrefMap {
   try {
     if (typeof localStorage === 'undefined') return {};
-    const raw = localStorage.getItem(SERIES_SKIP_PREFS_KEY);
+    const raw = localStorage.getItem(profileStorageKey(SERIES_SKIP_PREFS_KEY, profileId));
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as SeriesSkipPrefMap) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as SeriesSkipPrefMap) : {};
   } catch {
     return {};
   }
 }
 
-function writeSkipPrefMap(map: SeriesSkipPrefMap): void {
+function writeSkipPrefMap(map: SeriesSkipPrefMap, profileId?: string): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(SERIES_SKIP_PREFS_KEY, JSON.stringify(map));
+    localStorage.setItem(profileStorageKey(SERIES_SKIP_PREFS_KEY, profileId), JSON.stringify(map));
   } catch {
     /* ignore storage quota / privacy mode errors */
   }
+}
+
+function readSkipTombstones(profileId?: string): Record<string, number> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(profileStorageKey(SERIES_SKIP_TOMBSTONES_KEY, profileId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeSkipTombstones(map: Record<string, number>, profileId?: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(profileStorageKey(SERIES_SKIP_TOMBSTONES_KEY, profileId), JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function exportProfileSkipRanges(profileId?: string): {
+  entries: SeriesSkipPrefMap;
+  tombstones: Record<string, number>;
+} {
+  return {
+    entries: readSkipPrefMap(profileId),
+    tombstones: readSkipTombstones(profileId),
+  };
+}
+
+export function importProfileSkipRanges(
+  entries: SeriesSkipPrefMap,
+  tombstones: Record<string, number> = {},
+  profileId?: string,
+): void {
+  const clean: SeriesSkipPrefMap = {};
+  if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
+    for (const [key, val] of Object.entries(entries)) {
+      if (!val || typeof val !== 'object') continue;
+      const item: StoredSeriesSkipEntry = {
+        updatedAt: typeof val.updatedAt === 'number' && Number.isFinite(val.updatedAt) ? val.updatedAt : Date.now(),
+      };
+      if (isValidManualSkipRange(val.intro)) {
+        item.intro = { startSec: Math.round(val.intro.startSec), endSec: Math.round(val.intro.endSec) };
+      }
+      if (isValidManualSkipRange(val.preview)) {
+        item.preview = { startSec: Math.round(val.preview.startSec), endSec: Math.round(val.preview.endSec) };
+      }
+      if (item.intro || item.preview) clean[key] = item;
+    }
+  }
+  const cleanTombs: Record<string, number> = {};
+  for (const [k, v] of Object.entries(tombstones || {})) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) cleanTombs[k] = v;
+  }
+  writeSkipPrefMap(clean, profileId);
+  writeSkipTombstones(cleanTombs, profileId);
 }
 
 export function loadManualSkipRanges(seriesKey: string | null | undefined): ManualSeriesSkipRanges {
@@ -169,17 +236,25 @@ export function loadManualSkipRanges(seriesKey: string | null | undefined): Manu
 export function saveManualSkipRanges(seriesKey: string | null | undefined, ranges: ManualSeriesSkipRanges): void {
   if (!seriesKey) return;
   const map = readSkipPrefMap();
+  const tombs = readSkipTombstones();
   const prev = map[seriesKey];
   const nextIntro = 'intro' in ranges ? (isValidManualSkipRange(ranges.intro) ? { startSec: Math.round(ranges.intro.startSec), endSec: Math.round(ranges.intro.endSec) } : undefined) : prev?.intro;
   const nextPreview = 'preview' in ranges ? (isValidManualSkipRange(ranges.preview) ? { startSec: Math.round(ranges.preview.startSec), endSec: Math.round(ranges.preview.endSec) } : undefined) : prev?.preview;
+  const now = Date.now();
 
   if (!nextIntro && !nextPreview) {
     delete map[seriesKey];
+    tombs[seriesKey] = now;
     writeSkipPrefMap(map);
+    writeSkipTombstones(tombs);
     return;
   }
 
-  const entry: StoredSeriesSkipEntry = { updatedAt: Date.now() };
+  if (seriesKey in tombs) {
+    delete tombs[seriesKey];
+    writeSkipTombstones(tombs);
+  }
+  const entry: StoredSeriesSkipEntry = { updatedAt: now };
   if (nextIntro) entry.intro = nextIntro;
   if (nextPreview) entry.preview = nextPreview;
   map[seriesKey] = entry;

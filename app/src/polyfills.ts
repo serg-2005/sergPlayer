@@ -1,6 +1,6 @@
-// Polyfills for LG webOS 5 (Chromium 68). Must execute before any other imports.
+// Polyfills for LG webOS 4+ (Chromium 53+). Must execute before any other imports.
 
-(function installChrome68Polyfills() {
+(function installChrome53Polyfills() {
   // 1. globalThis (Chrome 71+)
   if (typeof globalThis === 'undefined') {
     const g =
@@ -136,5 +136,102 @@
         ),
       );
     } as typeof Promise.allSettled;
+  }
+
+  // 7. Object.entries & Object.values (Chrome 54+, needed on webOS 4.x Chrome 53)
+  if (typeof Object.entries !== 'function') {
+    Object.entries = function entries<T>(obj: { [s: string]: T } | ArrayLike<T>): [string, T][] {
+      const keys = Object.keys(obj);
+      const out: [string, T][] = [];
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        out.push([k, (obj as Record<string, T>)[k]]);
+      }
+      return out;
+    } as typeof Object.entries;
+  }
+
+  if (typeof Object.values !== 'function') {
+    Object.values = function values<T>(obj: { [s: string]: T } | ArrayLike<T>): T[] {
+      const keys = Object.keys(obj);
+      const out: T[] = [];
+      for (let i = 0; i < keys.length; i++) {
+        out.push((obj as Record<string, T>)[keys[i]]);
+      }
+      return out;
+    } as typeof Object.values;
+  }
+
+  // 8. String.prototype.padStart & padEnd (Chrome 57+)
+  if (typeof String.prototype.padStart !== 'function') {
+    Object.defineProperty(String.prototype, 'padStart', {
+      configurable: true,
+      writable: true,
+      value: function padStart(this: string, targetLength: number, padString?: string): string {
+        const str = String(this);
+        const len = targetLength >> 0;
+        if (str.length >= len) return str;
+        let pad = padString === undefined ? ' ' : String(padString);
+        if (!pad) return str;
+        const needed = len - str.length;
+        while (pad.length < needed) pad += pad;
+        return pad.slice(0, needed) + str;
+      },
+    });
+  }
+
+  if (typeof String.prototype.padEnd !== 'function') {
+    Object.defineProperty(String.prototype, 'padEnd', {
+      configurable: true,
+      writable: true,
+      value: function padEnd(this: string, targetLength: number, padString?: string): string {
+        const str = String(this);
+        const len = targetLength >> 0;
+        if (str.length >= len) return str;
+        let pad = padString === undefined ? ' ' : String(padString);
+        if (!pad) return str;
+        const needed = len - str.length;
+        while (pad.length < needed) pad += pad;
+        return str + pad.slice(0, needed);
+      },
+    });
+  }
+
+  // 9. Promise.prototype.finally (Chrome 63+)
+  if (typeof Promise.prototype.finally !== 'function') {
+    Object.defineProperty(Promise.prototype, 'finally', {
+      configurable: true,
+      writable: true,
+      value: function finallyPolyfill<T>(this: Promise<T>, onFinally?: (() => void) | null): Promise<T> {
+        const P = this.constructor as PromiseConstructor;
+        if (typeof onFinally !== 'function') return this;
+        return this.then(
+          (val) => P.resolve(onFinally()).then(() => val),
+          (err) => P.resolve(onFinally()).then(() => { throw err; }),
+        );
+      },
+    });
+  }
+
+  // 10. AbortController (Chrome 66+)
+  if (typeof globalThis.AbortController === 'undefined') {
+    (globalThis as unknown as { AbortController: unknown }).AbortController = class AbortControllerPolyfill {
+      signal = {
+        aborted: false,
+        reason: undefined as unknown,
+        onabort: null as (() => void) | null,
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return false; },
+      };
+      abort(reason?: unknown) {
+        if (this.signal.aborted) return;
+        this.signal.aborted = true;
+        this.signal.reason = reason;
+        if (typeof this.signal.onabort === 'function') {
+          try { this.signal.onabort(); } catch (e) {}
+        }
+      }
+    };
   }
 })();

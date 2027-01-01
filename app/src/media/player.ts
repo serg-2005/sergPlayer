@@ -23,7 +23,7 @@ import { isFavorite, toggleFavorite } from '../store/favorites';
 import { getSource } from '../store/sources';
 import { flushHistoryPersist, history, markEntryWatched, recordPlay, updatePosition } from '../store/history';
 import { hasDialog, toast } from '../store/ui';
-import { t } from '../core/i18n';
+import { lang, t } from '../core/i18n';
 import { describeCodecs } from './codecs';
 import { isProbeableStreamUrl, probeTorrentStream } from './codec-probe';
 import {
@@ -44,6 +44,7 @@ import {
   setPendingPlaybackIntent,
   setPreparingCancel,
   type NextEpisodeOffer,
+  type PlaybackIntentSnapshot,
   type PlayerChapter,
   type PlayerLevel,
   type PlayerTrack,
@@ -534,6 +535,49 @@ export class PlayerController {
     return true;
   }
 
+  private recordExternalLaunch(
+    queue: MediaItem[],
+    index: number,
+    sourceId: string,
+    initialRaw: MediaItem,
+    intent: PlaybackIntentSnapshot | null,
+    startPos: number,
+  ): void {
+    const historySourceId = initialRaw.sourceId || sourceId || intent?.sourceId || '';
+    const poster = initialRaw.logo || intent?.list?.poster || intent?.logo;
+    const rawIntentTitle = intent?.list?.seriesTitle || intent?.list?.pageTitle || intent?.name;
+    const cleanIntentTitle =
+      rawIntentTitle && !GENERIC_TITLE_RE.test(rawIntentTitle.trim()) ? rawIntentTitle.trim() : undefined;
+    const cleanGroup =
+      initialRaw.group && !GENERIC_TITLE_RE.test(initialRaw.group.trim()) ? initialRaw.group : undefined;
+    const enrichedItem: MediaItem = {
+      ...initialRaw,
+      logo: poster,
+      group: cleanGroup || cleanIntentTitle || initialRaw.group,
+    };
+    const listCtx: PlaybackListContext | undefined = intent?.list
+      ? {
+          ...intent.list,
+          itemId: intent.itemId || initialRaw.id,
+          index,
+          poster: intent.list.poster || poster,
+          seriesTitle: intent.list.seriesTitle || cleanIntentTitle,
+          totalEpisodes:
+            Math.max(intent.list.totalEpisodes || 0, queue.length > 1 ? queue.length : 0) || undefined,
+        }
+      : undefined;
+    const entry = recordPlay(historySourceId, enrichedItem, {
+      itemId: intent?.itemId,
+      list: listCtx,
+    });
+    // External webOS players do not report progress back to sergPlayer, so
+    // record a minimal position so standalone movies show up in «Вы смотрели»
+    // and newly opened series episodes clear their "new episode" badge.
+    if (entry.kind !== 'live' && entry.kind !== 'page' && entry.position <= 5) {
+      updatePosition(entry.key, Math.max(startPos, 6), entry.duration || 0, true);
+    }
+  }
+
   open(queue: MediaItem[], index: number, sourceId: string, sourceName: string, startAt = 0, forceBuiltin = false): void {
     setPreparingCancel(null);
     patchPlayer({ preparing: undefined });
@@ -564,13 +608,13 @@ export class PlayerController {
               this.open(queue, index, sourceId, sourceName, startAt, true);
               return;
             }
-            recordPlay(initialRaw.sourceId || sourceId, initialRaw);
+            this.recordExternalLaunch(queue, index, sourceId, initialRaw, intent ?? null, startPos);
             void this.dispatchWebosExternal(choice.id, choice.title, targetUrl, initialRaw, startPos);
           },
         });
         return;
       }
-      recordPlay(initialRaw.sourceId || sourceId, initialRaw);
+      this.recordExternalLaunch(queue, index, sourceId, initialRaw, intent ?? null, startPos);
       const appName = settings.value.externalPlayerName || configured;
       void this.dispatchWebosExternal(configured, appName, targetUrl, initialRaw, startPos).then((ok) => {
         if (!ok) this.open(queue, index, sourceId, sourceName, startAt, true);
@@ -1838,16 +1882,24 @@ export class PlayerController {
     if (remember) this.scheduleHide();
   }
 
+  private isRussianAudioTrack(track: PlayerTrack | undefined): boolean {
+    if (!track) return false;
+    const rawLang = String(track.lang || '').trim().toLowerCase();
+    if (rawLang === 'ru' || rawLang === 'rus' || rawLang.startsWith('ru-') || rawLang.startsWith('ru_')) {
+      return true;
+    }
+    const name = String(track.name || '').trim();
+    return /[\u0400-\u04ff]/.test(name) || /\b(?:rus|russian)\b/i.test(name);
+  }
+
   private maybeApplySeriesTrackPrefs(audioTracks: PlayerTrack[], subtitleTracks: PlayerTrack[]): void {
     if (player.value.live) return;
     const key = this.currentSeriesTrackKey();
-    if (!key) return;
-    const pref = loadSeriesTrackPref(key);
-    if (!pref) return;
+    const pref = key ? loadSeriesTrackPref(key) : null;
 
     const hasMkvAudio = Boolean(this.mkvInfo?.audioTracks.length);
     if (
-      pref.audio &&
+      pref?.audio &&
       audioTracks.length > 1 &&
       (!this.audioPrefApplied || (hasMkvAudio && !this.audioPrefAppliedWithMkv))
     ) {
@@ -1857,7 +1909,27 @@ export class PlayerController {
       if (matched != null && matched !== player.value.audioIndex) {
         this.applyAudioSelection(matched, false);
       }
+    } else if (
+      !pref?.audio &&
+      lang.value === 'ru' &&
+      audioTracks.length > 1 &&
+      (!this.audioPrefApplied || (hasMkvAudio && !this.audioPrefAppliedWithMkv))
+    ) {
+      const current = audioTracks[player.value.audioIndex];
+      if (!this.isRussianAudioTrack(current)) {
+        const ruIdx = audioTracks.findIndex((tr) => this.isRussianAudioTrack(tr));
+        if (ruIdx >= 0 && ruIdx !== player.value.audioIndex) {
+          this.audioPrefApplied = true;
+          if (hasMkvAudio) this.audioPrefAppliedWithMkv = true;
+          this.applyAudioSelection(ruIdx, false);
+        }
+      } else if (hasMkvAudio) {
+        this.audioPrefApplied = true;
+        this.audioPrefAppliedWithMkv = true;
+      }
     }
+
+    if (!pref) return;
 
     if (pref.subtitle && !this.subPrefApplied) {
       if (pref.subtitle.off) {
@@ -3206,6 +3278,8 @@ export class PlayerController {
         name: `${i + 1}. ${titlePart}`,
         ...(audioLang ? { lang: audioLang } : {}),
         ...(detail ? { detail } : {}),
+        ...(match?.channels ? { channels: match.channels } : {}),
+        ...(match?.codecShort ? { codec: match.codecShort } : {}),
       });
     }
     return result;

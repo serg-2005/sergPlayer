@@ -16,7 +16,9 @@ import { hydrateModuleSettings } from '../modules/host-api';
 import { gates } from '../modules/registry';
 import type { GateDef } from '../modules/types';
 import { AppShell } from './AppShell';
-import { DialogLayer } from './components/Dialogs';
+import { DialogLayer, openProfileSwitcherDialog } from './components/Dialogs';
+import { activeProfiles, profilesRegistry } from '../store/profiles';
+import { initAutoWebdavSync } from '../data/webdav-sync';
 import { PlayerLayer } from './components/PlayerLayer';
 import { Toasts } from './Toasts';
 import { Screensaver } from './components/Screensaver';
@@ -27,6 +29,7 @@ import { termsAccepted } from '../core/legal';
 
 /** Gate currently blocking the app (null = unlocked). */
 const lockGate = signal<GateDef | null>(null);
+let askedProfileThisSession = false;
 
 let gateRun: Promise<void> | null = null;
 
@@ -219,6 +222,15 @@ export function App(): JSX.Element {
       requestAnimationFrame(() => focusFirst('content'));
     }
   }, [lockGate.value]);
+
+  useEffect(() => {
+    if (!accepted || lockGate.value) return;
+    initAutoWebdavSync();
+    if (!askedProfileThisSession && profilesRegistry.value.askOnStart && activeProfiles.value.length > 1) {
+      askedProfileThisSession = true;
+      requestAnimationFrame(() => openProfileSwitcherDialog(false));
+    }
+  }, [accepted, lockGate.value]);
 
   if (lockGate.value) {
     // A locked gate replaces the whole shell and player. DialogLayer stays so

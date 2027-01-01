@@ -19,6 +19,8 @@ export interface SelectOption {
   value: string;
   label: string;
   description?: string;
+  badge?: string;
+  chips?: string[];
 }
 
 export interface ReorderItem {
@@ -110,6 +112,10 @@ export type DialogRequest =
       qrLabel?: string;
       statusText?: string;
       cancelLabel?: string;
+    }
+  | {
+      kind: 'profiles';
+      manage?: boolean;
     };
 
 export const dialogStack = signal<DialogRequest[]>([]);

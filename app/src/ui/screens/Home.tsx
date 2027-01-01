@@ -894,6 +894,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     let busyTok = 0;
     if (warm) {
       setState((prev) => ({ status: 'ready', payload: prev.payload || warm }));
+      syncSeriesCatalogUpdates(warm.rows.flatMap((r) => r.items));
     } else {
       busyTok = beginBusy();
       setState((prev) => ({ status: 'loading', payload: prev.payload }));

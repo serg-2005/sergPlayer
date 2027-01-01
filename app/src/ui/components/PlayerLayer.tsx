@@ -1025,6 +1025,105 @@ export function PlayerLayer(): JSX.Element {
     return `${name} (${human})`;
   };
 
+  const ISO2_LANG: Record<string, string> = {
+    rus: 'RU', ru: 'RU',
+    eng: 'EN', en: 'EN',
+    ukr: 'UK', uk: 'UK',
+    bel: 'BE', be: 'BE',
+    kaz: 'KK', kk: 'KK',
+    deu: 'DE', ger: 'DE', de: 'DE',
+    fra: 'FR', fre: 'FR', fr: 'FR',
+    spa: 'ES', es: 'ES',
+    ita: 'IT', it: 'IT',
+    por: 'PT', pt: 'PT',
+    jpn: 'JA', ja: 'JA',
+    kor: 'KO', ko: 'KO',
+    zho: 'ZH', chi: 'ZH', zh: 'ZH',
+    pol: 'PL', pl: 'PL',
+    tur: 'TR', tr: 'TR',
+  };
+
+  const CODEC_LABELS: Record<string, string> = {
+    AC3: 'Dolby Digital',
+    'E-AC3': 'Dolby Digital+',
+    EAC3: 'Dolby Digital+',
+    DTS: 'DTS',
+    'DTS-HD': 'DTS-HD',
+    TRUEHD: 'TrueHD',
+    AAC: 'AAC',
+    OPUS: 'Opus',
+    FLAC: 'FLAC',
+    MP3: 'MP3',
+    PCM: 'PCM',
+    VORBIS: 'Vorbis',
+  };
+
+  const formatAudioSelectOption = (track: { id: number | string; name: string; lang?: string; detail?: string; channels?: number; codec?: string }): {
+    value: string;
+    label: string;
+    description?: string;
+    badge?: string;
+    chips?: string[];
+  } => {
+    const rawLang = String(track.lang || '').trim();
+    const langBase = rawLang.toLowerCase().split(/[-_]/)[0];
+    const badge = langBase ? ISO2_LANG[langBase] || langBase.slice(0, 2).toUpperCase() : undefined;
+
+    let cleanTitle = String(track.name || '').replace(/^\d+\.\s*/, '').trim();
+    if (!cleanTitle) {
+      cleanTitle = (rawLang && langDisplayName(rawLang)) || track.name;
+    }
+
+    const chips: string[] = [];
+    let ch = track.channels || 0;
+    let codec = track.codec ? String(track.codec).trim() : '';
+    const detailStr = String(track.detail || '').trim();
+
+    if (!ch && detailStr) {
+      if (/\b7\.1\b|\b8\s*(?:ch|\u043a\u0430\u043d)/i.test(detailStr)) ch = 8;
+      else if (/\b5\.1\b|\b6\s*(?:ch|\u043a\u0430\u043d)/i.test(detailStr)) ch = 6;
+      else if (/\b2\.0\b|\b2\s*(?:ch|\u043a\u0430\u043d)/i.test(detailStr)) ch = 2;
+      else if (/\b1\.0\b|\b1\s*(?:ch|\u043a\u0430\u043d)/i.test(detailStr)) ch = 1;
+    }
+    if (!codec && detailStr) {
+      const m = detailStr.match(/\b(E-?AC3|AC3|DTS-HD|DTS|TrueHD|AAC|Opus|FLAC|MP3|PCM|Vorbis)\b/i);
+      if (m) codec = m[1].toUpperCase();
+    }
+
+    let channelText = '';
+    let layoutChip = '';
+    if (ch >= 8) {
+      channelText = t('player.audioSurround');
+      layoutChip = '7.1';
+    } else if (ch >= 6) {
+      channelText = t('player.audioSurround');
+      layoutChip = '5.1';
+    } else if (ch === 2) {
+      channelText = t('player.audioStereo');
+      layoutChip = '2.0';
+    } else if (ch === 1) {
+      channelText = t('player.audioMono');
+      layoutChip = '1.0';
+    } else if (ch > 0) {
+      channelText = t('player.audioChannelsN', { n: ch });
+    }
+
+    if (layoutChip) chips.push(layoutChip);
+    if (codec) {
+      const humanCodec = CODEC_LABELS[codec.toUpperCase()] || codec;
+      chips.push(humanCodec);
+    }
+
+    const description = channelText || (!chips.length && detailStr ? detailStr : undefined);
+    return {
+      value: String(track.id),
+      label: badge ? cleanTitle : formatTrackOptionLabel(cleanTitle, track.lang),
+      ...(badge ? { badge } : {}),
+      ...(description ? { description } : {}),
+      ...(chips.length ? { chips } : {}),
+    };
+  };
+
   const openAudio = (): void => {
     const tracks = player.value.audioTracks;
     if (!tracks.length) {
@@ -1034,11 +1133,7 @@ export function PlayerLayer(): JSX.Element {
     openDialog({
       kind: 'select',
       title: t('player.audio'),
-      options: tracks.map((track) => ({
-        value: String(track.id),
-        label: formatTrackOptionLabel(track.name, track.lang),
-        ...(track.detail ? { description: track.detail } : {}),
-      })),
+      options: tracks.map(formatAudioSelectOption),
       value: String(player.value.audioIndex),
       onSelect: (value) => playerController.setAudio(Number(value)),
     });

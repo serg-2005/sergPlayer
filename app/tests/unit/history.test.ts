@@ -3,6 +3,7 @@ import type { MediaItem, PlaybackListContext } from '../../src/data/models';
 import { parseEpisodeInfo } from '../../src/core/episode-parse';
 import {
   clearHistory,
+  compactWatchData,
   history,
   markEntryWatched,
   recordPlay,
@@ -11,6 +12,10 @@ import {
   updatePosition,
   watchedShowcaseEntries,
 } from '../../src/store/history';
+import { openModuleItems, modulePage } from '../../src/core/module-pages';
+import { setPendingPlaybackIntent } from '../../src/media/player-state';
+import { route } from '../../src/core/router';
+import { recallCardOrigin } from '../../src/ui/screens/portal-memory';
 
 const FILE: MediaItem = {
   id: 'rutor:42:file:2',
@@ -259,5 +264,106 @@ describe('history store', () => {
     ]);
     const noSeasonCard = watchedShowcaseEntries.value.find((w) => w.title === 'Безсезонный сериал');
     expect(noSeasonCard?.newEpisodeLabel).toBeUndefined();
+  });
+
+  it('compacts duplicate page:module-items Trigger records and clears stuck S04E08 badge', () => {
+    const compacted = compactWatchData(
+      [],
+      [
+        {
+          seriesKey: 'page:module-items://sp.torrent.local/100',
+          cardId: 'series:триггер:2026',
+          kpId: '1100777',
+          title: 'Триггер',
+          sourceId: 'src',
+          lastPosition: 100,
+          lastDuration: 2800,
+          watchedEpisodes: ['s4e7'],
+          lastSeason: 4,
+          lastEpisode: 7,
+          knownLatestNum: 40008,
+          newEpisodeLabel: 'S04E08',
+          updatedAt: 1000,
+        },
+        {
+          seriesKey: 'page:module-items://sp.torrent.local/200',
+          cardId: 'series:триггер:2026',
+          kpId: '1100777',
+          title: 'Триггер',
+          logo: 'https://img.example/trigger.jpg',
+          sourceId: 'src',
+          lastPosition: 1200,
+          lastDuration: 2800,
+          watchedEpisodes: ['s4e8'],
+          lastSeason: 4,
+          lastEpisode: 8,
+          knownLatestNum: 40008,
+          updatedAt: 5000,
+        },
+      ],
+    );
+    expect(compacted.changed).toBe(true);
+    expect(compacted.series).toHaveLength(1);
+    expect(compacted.series[0].seriesKey).toBe('card:series:триггер:2026');
+    expect(compacted.series[0].newEpisodeLabel).toBeUndefined();
+    expect(compacted.series[0].watchedEpisodes.sort()).toEqual(['s4e7', 's4e8']);
+    expect(compacted.series[0].logo).toBe('https://img.example/trigger.jpg');
+  });
+
+  it('preserves Russian catalog card intent when opening a Latin torrent folder and upgrades Latin history via transliteration', () => {
+    setPendingPlaybackIntent({
+      sourceId: 'src',
+      itemId: 'lilia-card',
+      url: 'novinki://item/lilia',
+      name: 'Лиля',
+      logo: 'https://img.example/lilia.jpg',
+      startAt: 0,
+      list: {
+        cardId: 'series:лиля:2026',
+        kpId: '999001',
+        seriesTitle: 'Лиля',
+        poster: 'https://img.example/lilia.jpg',
+      },
+    });
+    openModuleItems('sp.torrent.local', 'Lilia.S01.2026.WEB-DL.1080p', [
+      { name: 'Lilia.S01.E01.mkv', url: 'http://127.0.0.1:8977/torrent/stream/1.mkv' },
+    ], { sourceId: 'src' });
+
+    const activeRoute = route.value;
+    expect(activeRoute.name).toBe('portal');
+    if (activeRoute.name === 'portal') {
+      expect(activeRoute.title).toBe('Лиля');
+      expect(modulePage(activeRoute.url)?.items[0]?.logo).toBe('https://img.example/lilia.jpg');
+      expect(recallCardOrigin(activeRoute.url)).toMatchObject({
+        cardId: 'series:лиля:2026',
+        kpId: '999001',
+        seriesTitle: 'Лиля',
+        poster: 'https://img.example/lilia.jpg',
+      });
+    }
+
+    // Also test transliteration backfill for legacy Latin history entry
+    const mov = recordPlay('src', {
+      id: 'legacy-mc2',
+      name: 'Mission.Cross.2.2026.1080p.NF.WEB-DL.H.264.mkv',
+      url: 'http://cdn/mc2.mkv',
+      kind: 'movie',
+    });
+    updatePosition(mov.key, 300, 6000);
+    expect(watchedShowcaseEntries.value[0].title).toBe('Mission Cross 2');
+
+    const upgraded = syncSeriesCatalogUpdates([
+      {
+        id: 'movie:mission-cross-2:2026',
+        kind: 'movie',
+        title: 'Миссия: Крест 2',
+        origTitle: 'Mission Cross 2',
+        poster: 'https://img.example/mc2.jpg',
+        kpId: '777002',
+      },
+    ]);
+    expect(upgraded).toBe(true);
+    expect(watchedShowcaseEntries.value[0].title).toBe('Миссия: Крест 2');
+    expect(watchedShowcaseEntries.value[0].logo).toBe('https://img.example/mc2.jpg');
   });
 });

@@ -2754,6 +2754,177 @@ if (service) {
       message.respond(result);
     });
   });
+
+  service.register('webdavRequest', function (message) {
+    var params = message.payload || {};
+    performWebdavRequest(params, function (result) {
+      message.respond(result);
+    });
+  });
+}
+
+var WEBDAV_ALLOWED_METHODS = {
+  GET: true,
+  PUT: true,
+  MKCOL: true,
+  PROPFIND: true,
+  DELETE: true,
+  HEAD: true
+};
+
+var WEBDAV_ALLOWED_HEADERS = {
+  authorization: 'Authorization',
+  'content-type': 'Content-Type',
+  depth: 'Depth',
+  accept: 'Accept',
+  'if-match': 'If-Match',
+  'if-none-match': 'If-None-Match',
+  overwrite: 'Overwrite'
+};
+
+function isBlockedWebdavHost(hostname) {
+  var h = String(hostname || '').toLowerCase();
+  if (!h) return true;
+  if (h === 'localhost' || h === '::1' || h === '0.0.0.0') return true;
+  if (/^127\./.test(h) || /^169\.254\./.test(h)) return true;
+  return false;
+}
+
+function sanitizeWebdavHeaders(raw) {
+  var out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (var key in raw) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+    var canonical = WEBDAV_ALLOWED_HEADERS[String(key).toLowerCase()];
+    var val = raw[key];
+    if (!canonical || typeof val !== 'string' || val.length > 4096) continue;
+    out[canonical] = val;
+  }
+  return out;
+}
+
+function performWebdavRequest(params, cb, hop) {
+  hop = hop || 0;
+  var rawUrl = String((params && params.url) || '').trim();
+  var method = String((params && params.method) || 'GET').toUpperCase();
+  if (!WEBDAV_ALLOWED_METHODS[method]) {
+    cb({ returnValue: false, errorText: 'Unsupported WebDAV method' });
+    return;
+  }
+  var parsedUrl;
+  try {
+    parsedUrl = url.parse(rawUrl);
+  } catch (e) {
+    cb({ returnValue: false, errorText: 'Invalid WebDAV URL' });
+    return;
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    cb({ returnValue: false, errorText: 'Only http/https WebDAV URLs are allowed' });
+    return;
+  }
+  if (isBlockedWebdavHost(parsedUrl.hostname)) {
+    cb({ returnValue: false, errorText: 'WebDAV host is not allowed' });
+    return;
+  }
+  var bodyBuf = null;
+  if (params && typeof params.bodyBase64 === 'string' && params.bodyBase64) {
+    bodyBuf = decodeBase64(params.bodyBase64);
+    if (!bodyBuf || bodyBuf.length > 8 * 1024 * 1024) {
+      cb({ returnValue: false, errorText: 'WebDAV body is too large or invalid' });
+      return;
+    }
+  }
+  var reqHeaders = sanitizeWebdavHeaders(params && params.headers);
+  if (!reqHeaders['User-Agent']) reqHeaders['User-Agent'] = 'sergPlayer-WebDAV/1.0';
+  if (bodyBuf && bodyBuf.length > 0) reqHeaders['Content-Length'] = bodyBuf.length;
+
+  var transport = parsedUrl.protocol === 'https:' ? https : http;
+  var defaultPort = parsedUrl.protocol === 'https:' ? 443 : 80;
+  var timeoutMs = Math.max(3000, Math.min(30000, Number((params && params.timeoutMs) || 15000)));
+  var options = {
+    protocol: parsedUrl.protocol,
+    hostname: parsedUrl.hostname,
+    port: parsedUrl.port || undefined,
+    path: parsedUrl.path || '/',
+    method: method,
+    headers: reqHeaders,
+    lookup: reachableLookup(Number(parsedUrl.port) || defaultPort)
+  };
+  if (parsedUrl.protocol === 'https:' && TLS_CA) {
+    options.ca = TLS_CA;
+  }
+
+  var done = false;
+  function finish(result) {
+    if (done) return;
+    done = true;
+    cb(result);
+  }
+
+  var req;
+  try {
+    req = transport.request(options, function (res) {
+      var status = res.statusCode || 0;
+      var loc = res.headers.location || '';
+      if (status >= 300 && status < 400 && loc && hop < 3) {
+        res.resume();
+        var nextUrl = url.resolve(rawUrl, loc);
+        var nextParsed = url.parse(nextUrl);
+        var sameHost = nextParsed.hostname === parsedUrl.hostname;
+        var nextHeaders = sameHost ? reqHeaders : sanitizeWebdavHeaders({});
+        done = true;
+        performWebdavRequest({
+          url: nextUrl,
+          method: (status === 307 || status === 308 || sameHost) ? method : 'GET',
+          headers: nextHeaders,
+          bodyBase64: (status === 307 || status === 308 || sameHost) && params ? params.bodyBase64 : undefined,
+          timeoutMs: timeoutMs
+        }, cb, hop + 1);
+        return;
+      }
+      var chunks = [];
+      var total = 0;
+      var tooBig = false;
+      res.on('data', function (chunk) {
+        if (tooBig) return;
+        total += chunk.length;
+        if (total > 8 * 1024 * 1024) {
+          tooBig = true;
+          try { res.destroy(); } catch (ignore) {}
+          finish({ returnValue: false, errorText: 'WebDAV response too large' });
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', function () {
+        if (done || tooBig) return;
+        var buf = Buffer.concat(chunks);
+        finish({
+          returnValue: true,
+          status: status,
+          etag: String(res.headers.etag || ''),
+          contentType: String(res.headers['content-type'] || ''),
+          bodyBase64: buf.toString('base64')
+        });
+      });
+      res.on('error', function (err) {
+        finish({ returnValue: false, errorText: String((err && err.message) || err) });
+      });
+    });
+  } catch (err) {
+    finish({ returnValue: false, errorText: String((err && err.message) || err) });
+    return;
+  }
+
+  req.setTimeout(timeoutMs, function () {
+    try { req.destroy(); } catch (ignore) {}
+    finish({ returnValue: false, errorText: 'WebDAV request timed out' });
+  });
+  req.on('error', function (err) {
+    finish({ returnValue: false, errorText: String((err && err.message) || err) });
+  });
+  if (bodyBuf && bodyBuf.length > 0) req.write(bodyBuf);
+  req.end();
 }
 
 function isPrivateLanHost(host) {
@@ -3155,10 +3326,18 @@ var KNOWN_PROBE_APPS = [
   { id: 'com.webos.app.mediadiscovery', title: 'Media Player' },
   { id: 'com.webos.app.photovideo', title: 'Photo & Video' },
   { id: 'com.webos.app.smartshare', title: 'SmartShare' },
+  { id: 'com.sostk.vplayer', title: 'Pylon' },
+  { id: 'com.dasun.outplay', title: 'Outplay' },
   { id: 'org.xbmc.kodi', title: 'Kodi' },
+  { id: 'org.zakugif.kodi.felprobe25', title: 'Kodi FEL 25' },
   { id: 'com.webos.app.browser', title: 'Web Browser' },
-  { id: 'com.sostk.vplayer', title: 'Pylon' }
+  { id: 'org.videolan.vlc', title: 'VLC' },
+  { id: 'com.videolan.vlc', title: 'VLC' }
 ];
+
+function isKodiAppId(appId) {
+  return /(?:^|\.)kodi(?:\.|$)/i.test(String(appId || ''));
+}
 
 function scanInstalledAppsFs() {
   var collected = [];
@@ -3296,7 +3475,62 @@ function mimeForStreamUrl(rawUrl) {
   return 'video/x-matroska';
 }
 
-function sendKodiPlayerOpen(port, streamUrl, cb) {
+function sendKodiTcpPlayerOpen(tcpPort, streamUrl, cb) {
+  var finished = false;
+  var socket = null;
+  var buffer = '';
+  function done(ok) {
+    if (finished) return;
+    finished = true;
+    try {
+      if (socket) socket.destroy();
+    } catch (ignore) {}
+    cb(ok);
+  }
+  var payload = JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'Player.Open',
+    params: { item: { file: streamUrl } },
+    id: 1
+  }) + '\n';
+  try {
+    socket = net.createConnection({ host: '127.0.0.1', port: tcpPort });
+    socket.setTimeout(2500);
+    socket.on('connect', function () {
+      try {
+        socket.write(payload);
+      } catch (ignore) {
+        done(false);
+      }
+    });
+    socket.on('data', function (chunk) {
+      buffer += String(chunk || '');
+      var idx = buffer.indexOf('}');
+      if (idx < 0) return;
+      try {
+        var lines = buffer.split('\n');
+        for (var i = 0; i < lines.length; i++) {
+          var line = lines[i].trim();
+          if (!line) continue;
+          var parsed = JSON.parse(line);
+          if (parsed && parsed.id === 1) {
+            done(!parsed.error);
+            return;
+          }
+        }
+      } catch (ignore) {
+        /* wait for more bytes */
+      }
+    });
+    socket.on('error', function () { done(false); });
+    socket.on('timeout', function () { done(false); });
+    socket.on('close', function () { done(false); });
+  } catch (ignore) {
+    done(false);
+  }
+}
+
+function sendKodiHttpPlayerOpen(port, streamUrl, cb) {
   var finished = false;
   var req = null;
   function done(ok) {
@@ -3347,6 +3581,16 @@ function sendKodiPlayerOpen(port, streamUrl, cb) {
   } catch (ignore) {
     done(false);
   }
+}
+
+function sendKodiPlayerOpen(port, streamUrl, cb) {
+  sendKodiTcpPlayerOpen(9090, streamUrl, function (tcpOk) {
+    if (tcpOk) {
+      cb(true);
+      return;
+    }
+    sendKodiHttpPlayerOpen(port, streamUrl, cb);
+  });
 }
 
 var externalReturnTimer = null;
@@ -3493,7 +3737,7 @@ function launchExternalPlayerLuna(opts, cb) {
     return;
   }
 
-  if (appId === 'org.xbmc.kodi') {
+  if (isKodiAppId(appId)) {
     sendKodiPlayerOpen(kodiPort, streamUrl, function (alreadyOk) {
       if (alreadyOk) {
         callLunaAppLaunchWithParams(appId, null, function (ok) {
@@ -3509,7 +3753,7 @@ function launchExternalPlayerLuna(opts, cb) {
           return;
         }
         watchExternalPlayerReturn(appId, returnAppId);
-        var deadline = Date.now() + 12000;
+        var deadline = Date.now() + 18000;
         function pollKodi() {
           sendKodiPlayerOpen(kodiPort, streamUrl, function (rpcOk) {
             if (rpcOk) {
@@ -3537,6 +3781,16 @@ function launchExternalPlayerLuna(opts, cb) {
     callLunaAppLaunchWithParams(appId, pylonParams, function (ok) {
       if (ok) watchExternalPlayerReturn(appId, returnAppId);
       cb({ returnValue: true, launched: ok, mode: 'pylon' });
+    });
+    return;
+  }
+
+  if (appId === 'com.dasun.outplay') {
+    var outplayParams = { target: streamUrl };
+    if (title) outplayParams.title = title;
+    callLunaAppLaunchWithParams(appId, outplayParams, function (ok) {
+      if (ok) watchExternalPlayerReturn(appId, returnAppId);
+      cb({ returnValue: true, launched: ok, mode: 'outplay' });
     });
     return;
   }

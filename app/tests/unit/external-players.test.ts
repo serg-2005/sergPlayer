@@ -107,4 +107,17 @@ describe('external-players (webOS)', () => {
       play: 'http://192.168.1.98:8977/torrent/stream/ep1.mkv?play',
     });
   });
+
+  it('classifies Outplay and Kodi forks as known players', () => {
+    const apps = classifyWebosApps([
+      { id: 'com.webos.app.browser', title: 'Web Browser' },
+      { id: 'com.dasun.outplay', title: 'Outplay' },
+      { id: 'org.zakugif.kodi.felprobe25', title: 'Kodi FEL 25' },
+    ]);
+    expect(apps).toEqual([
+      { id: 'org.zakugif.kodi.felprobe25', title: 'Kodi FEL 25', kind: 'kodi', knownPlayer: true },
+      { id: 'com.dasun.outplay', title: 'Outplay', kind: 'outplay', knownPlayer: true },
+      { id: 'com.webos.app.browser', title: 'Web Browser', kind: 'browser', knownPlayer: true },
+    ]);
+  });
 });

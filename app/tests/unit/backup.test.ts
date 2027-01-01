@@ -21,6 +21,9 @@ import { DEFAULT_SETTINGS, saveSettings, settings } from '../../src/core/setting
 import type { SkinDefinition } from '../../src/core/skins';
 import { favoriteEntries, favorites, toggleFavorite } from '../../src/store/favorites';
 import { history, seriesProgress } from '../../src/store/history';
+import { createProfile, deleteProfile, DEFAULT_PROFILE_ID, reloadProfilesRegistry, switchProfile } from '../../src/store/profiles';
+import { loadManualSkipRanges, saveManualSkipRanges } from '../../src/media/series-skip-prefs';
+import { loadSeriesTrackPref, saveSeriesTrackPref } from '../../src/media/series-track-prefs';
 import { addSource, sources } from '../../src/store/sources';
 import { clearPortalCache, loadPortalPage } from '../../src/data/portal-service';
 import { moduleRecords, parsers } from '../../src/modules/registry';
@@ -455,6 +458,25 @@ describe('restoreBackup', () => {
     expect(JSON.parse(localStorage.getItem('asp4.history.v1') || '[]')).toHaveLength(1);
   });
 
+  it('restores favorites and history into the active profile keys', async () => {
+    const kids = createProfile({ name: 'Kids' });
+    switchProfile(kids.id);
+    favorites.value = [];
+    history.value = [];
+    const bytes = archive({
+      'favorites.json': JSON.stringify(['src-a|two']),
+      'history.json': JSON.stringify([
+        { key: 'src-a|two', sourceId: 'src-a', itemId: 'two', name: 'Two', url: 'http://x', kind: 'movie', position: 5, duration: 10, updatedAt: 2 },
+      ]),
+    });
+    await restoreBackup(bytes, stubDeps);
+    expect(JSON.parse(localStorage.getItem(`asp4.p.${kids.id}.favorites.v1`) || '[]')).toEqual(['src-a|two']);
+    expect(JSON.parse(localStorage.getItem(`asp4.p.${kids.id}.history.v1`) || '[]')).toHaveLength(1);
+    expect(localStorage.getItem('asp4.favorites.v1')).toBeNull();
+    switchProfile(DEFAULT_PROFILE_ID);
+    deleteProfile(kids.id);
+  });
+
   it('round-trips favorite-items.json across buildBackup and restoreBackup', async () => {
     favorites.value = [];
     favoriteEntries.value = [];
@@ -543,5 +565,28 @@ describe('restoreBackup', () => {
     expect(result.settings).toBe(true);
     expect(settings.value.customSkins.some((s) => s.id === customSkin.id)).toBe(true);
     expect(settings.value.skin).toBe(customSkin.id);
+  });
+
+  it('round-trips series-skip-ranges.json, series-tracks.json and profiles-sync.json', async () => {
+    reloadProfilesRegistry();
+    saveManualSkipRanges('card:demo', { intro: { startSec: 12, endSec: 72 } });
+    saveSeriesTrackPref('card:demo', { audio: { name: 'Studio', lang: 'ru', index: 0 } });
+    const extra = createProfile({ name: 'Семья' });
+
+    const bytes = await buildBackup(allSelection());
+    const json = unzipJson(bytes);
+    expect(json['series-skip-ranges.json']).toBeDefined();
+    expect(json['series-tracks.json']).toBeDefined();
+    expect(json['profiles-sync.json']).toBeDefined();
+
+    deleteProfile(extra.id);
+    localStorage.clear();
+    reloadProfilesRegistry();
+    expect(loadManualSkipRanges('card:demo')).toEqual({});
+    expect(loadSeriesTrackPref('card:demo')).toBeNull();
+
+    await restoreBackup(bytes, stubDeps);
+    expect(loadManualSkipRanges('card:demo').intro).toEqual({ startSec: 12, endSec: 72 });
+    expect(loadSeriesTrackPref('card:demo')?.audio?.name).toBe('Studio');
   });
 });

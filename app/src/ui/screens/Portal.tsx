@@ -2173,9 +2173,9 @@ export function PortalScreen({
         actions={
           hasDetailPanel ? (
             epgRuntime?.state === 'loading' ? (
-              <span class="chip" style={{ gap: '0.4rem' }}>
+              <span class="chip">
                 <Spinner label="" />
-                {epgPercent >= 0 ? `EPG ${epgPercent}%` : 'EPG'}
+                <span style={{ marginLeft: '0.4rem' }}>{epgPercent >= 0 ? `EPG ${epgPercent}%` : 'EPG'}</span>
               </span>
             ) : epg ? (
               <span class="chip ok">EPG</span>
@@ -2186,9 +2186,9 @@ export function PortalScreen({
                 <ArrowLeft size={19} /> {t('common.back')}
               </button>
               {epgRuntime?.state === 'loading' ? (
-                <span class="chip" style={{ gap: '0.4rem' }}>
+                <span class="chip">
                   <Spinner label="" />
-                  {epgPercent >= 0 ? `EPG ${epgPercent}%` : 'EPG'}
+                  <span style={{ marginLeft: '0.4rem' }}>{epgPercent >= 0 ? `EPG ${epgPercent}%` : 'EPG'}</span>
                 </span>
               ) : epg ? (
                 <span class="chip ok">EPG</span>

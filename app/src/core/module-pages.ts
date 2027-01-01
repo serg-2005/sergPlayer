@@ -10,8 +10,9 @@
 import { signal } from '@preact/signals';
 import type { PortalPage } from '../data/portal-service';
 import type { MediaItem } from '../data/models';
-import { peekPendingPlaybackIntent } from '../media/player-state';
+import { peekPendingPlaybackIntent, setPendingPlaybackIntent } from '../media/player-state';
 import { rememberCardOrigin } from '../ui/screens/portal-memory';
+import { cleanReleaseTitle } from './watch-identity';
 import { lang, t } from './i18n';
 import { navigate } from './router';
 
@@ -69,14 +70,19 @@ export function openModuleItems(
   const intentTitle = intent?.list?.seriesTitle || intent?.list?.pageTitle || intent?.name;
   const rawClean = rawTitle && !GENERIC_MODULE_PAGE_TITLE_RE.test(rawTitle) ? rawTitle : '';
   const intentClean = intentTitle && !GENERIC_MODULE_PAGE_TITLE_RE.test(intentTitle.trim()) ? intentTitle.trim() : '';
-  const normKey = (s: string): string =>
-    s.replace(/\[[^\]]*\]/g, ' ').replace(/\([^)]*\)/g, ' ').toLowerCase().replace(/[^a-zа-яё0-9]+/gi, '');
-  const rawNorm = normKey(rawClean);
-  const intentNorm = normKey(intentClean);
-  const intentMatchesTitle =
-    !rawNorm || !intentNorm || rawNorm === intentNorm || rawNorm.includes(intentNorm) || intentNorm.includes(rawNorm);
-  const resolvedTitle = rawClean || intentClean || moduleId;
-  const safeIntent = intentMatchesTitle ? intent : null;
+  // Do NOT drop a Russian catalog card intent just because the torrent folder/file
+  // title is in Latin (e.g. `Лиля` vs `Lilia.S01.2026...`). Only reject an intent
+  // that clearly belongs to a different explicit sourceId.
+  const sourceMismatch = Boolean(
+    options.sourceId &&
+      intent?.sourceId &&
+      options.sourceId !== MODULE_ITEMS_SOURCE &&
+      options.sourceId !== intent.sourceId,
+  );
+  const safeIntent = sourceMismatch ? null : intent;
+  if (safeIntent) setPendingPlaybackIntent(null);
+  const resolvedTitle =
+    (safeIntent ? intentClean : '') || cleanReleaseTitle(rawClean) || rawClean || intentClean || moduleId;
   const poster = safeIntent?.list?.poster || safeIntent?.logo;
   if (poster || safeIntent?.list?.cardId || resolvedTitle) {
     rememberCardOrigin(url, {
@@ -85,6 +91,7 @@ export function openModuleItems(
       imdbId: safeIntent?.list?.imdbId,
       seriesTitle: resolvedTitle,
       poster,
+      catalogLatestNum: safeIntent?.list?.catalogLatestNum,
       totalEpisodes: Math.max(items.length, safeIntent?.list?.totalEpisodes || 0) || undefined,
     });
   }
