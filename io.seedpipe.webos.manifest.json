@@ -1,0 +1,15 @@
+{
+  "id": "io.seedpipe.webos",
+  "version": "1.11.0",
+  "type": "web",
+  "title": "Seedpipe",
+  "appDescription": "Torrent streaming server",
+  "iconUri": "https://raw.githubusercontent.com/lieranderl/seedpipe/main/packaging/webos/app/largeIcon.png",
+  "sourceUrl": "https://github.com/lieranderl/seedpipe",
+  "rootRequired": false,
+  "ipkUrl": "https://github.com/lieranderl/seedpipe/releases/download/v1.11.0/seedpipe-1.11.0-lg-webos.ipk",
+  "ipkHash": {
+    "sha256": "bdca8b51f6b9330707c954551fac12f4b3af22d22878d12ff7f8dca345572aef"
+  },
+  "ipkSize": 14963766
+}

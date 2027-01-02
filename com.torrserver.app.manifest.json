@@ -1,0 +1,15 @@
+{
+  "id": "com.torrserver.app",
+  "version": "1.2.0",
+  "type": "web",
+  "title": "TorrServer",
+  "appDescription": "TorrServer torrent streaming server for webOS",
+  "iconUri": "https://raw.githubusercontent.com/6ebeng/torrserver-webos/main/appinfo/icon.png",
+  "sourceUrl": "https://github.com/6ebeng/torrserver-webos",
+  "rootRequired": false,
+  "ipkUrl": "https://github.com/6ebeng/torrserver-webos/releases/download/v1.2.0/com.torrserver.app_1.2.0_all.ipk",
+  "ipkHash": {
+    "sha256": "217b064ac7829928a0a8424cd642436dea769d25b52e2ad7d2076ac27e6a1a5b"
+  },
+  "ipkSize": 23373822
+}

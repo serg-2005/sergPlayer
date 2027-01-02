@@ -1,0 +1,76 @@
+{
+  "packages": [
+    {
+      "id": "com.serg4.player",
+      "title": "sergPlayer",
+      "iconUri": "https://raw.githubusercontent.com/serg-2005/sergPlayer/main/app/public/app-icon-film-large.png",
+      "shortDescription": "torrent player, IPTV, mediaportal",
+      "fullDescriptionUrl": "https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/description.md",
+      "sourceUrl": "https://github.com/serg-2005/sergPlayer",
+      "manifestUrl": "https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/com.serg4.player.manifest.json",
+      "manifest": {
+        "id": "com.serg4.player",
+        "version": "4.9.0",
+        "type": "web",
+        "title": "sergPlayer",
+        "appDescription": "torrent player, IPTV, mediaportal",
+        "iconUri": "https://raw.githubusercontent.com/serg-2005/sergPlayer/main/app/public/app-icon-film-large.png",
+        "sourceUrl": "https://github.com/serg-2005/sergPlayer",
+        "rootRequired": false,
+        "ipkUrl": "https://github.com/serg-2005/sergPlayer/releases/download/v4.9.0/com.serg4.player_4.9.0_full_all.ipk",
+        "ipkHash": {
+          "sha256": "c96013f6723a8f7bb266ae23738bb5716165af980393110401122f9ea5c4793f"
+        },
+        "ipkSize": 6121742
+      }
+    },
+    {
+      "id": "io.seedpipe.webos",
+      "title": "Seedpipe",
+      "iconUri": "https://raw.githubusercontent.com/lieranderl/seedpipe/main/packaging/webos/app/largeIcon.png",
+      "shortDescription": "Torrent streaming server",
+      "fullDescriptionUrl": "https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/io.seedpipe.webos.description.md",
+      "sourceUrl": "https://github.com/lieranderl/seedpipe",
+      "manifestUrl": "https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/io.seedpipe.webos.manifest.json",
+      "manifest": {
+        "id": "io.seedpipe.webos",
+        "version": "1.11.0",
+        "type": "web",
+        "title": "Seedpipe",
+        "appDescription": "Torrent streaming server",
+        "iconUri": "https://raw.githubusercontent.com/lieranderl/seedpipe/main/packaging/webos/app/largeIcon.png",
+        "sourceUrl": "https://github.com/lieranderl/seedpipe",
+        "rootRequired": false,
+        "ipkUrl": "https://github.com/lieranderl/seedpipe/releases/download/v1.11.0/seedpipe-1.11.0-lg-webos.ipk",
+        "ipkHash": {
+          "sha256": "bdca8b51f6b9330707c954551fac12f4b3af22d22878d12ff7f8dca345572aef"
+        },
+        "ipkSize": 14963766
+      }
+    },
+    {
+      "id": "com.torrserver.app",
+      "title": "TorrServer",
+      "iconUri": "https://raw.githubusercontent.com/6ebeng/torrserver-webos/main/appinfo/icon.png",
+      "shortDescription": "TorrServer torrent streaming server for webOS",
+      "fullDescriptionUrl": "https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/com.torrserver.app.description.md",
+      "sourceUrl": "https://github.com/6ebeng/torrserver-webos",
+      "manifestUrl": "https://raw.githubusercontent.com/serg-2005/sergPlayer/hbchannel/com.torrserver.app.manifest.json",
+      "manifest": {
+        "id": "com.torrserver.app",
+        "version": "1.2.0",
+        "type": "web",
+        "title": "TorrServer",
+        "appDescription": "TorrServer torrent streaming server for webOS",
+        "iconUri": "https://raw.githubusercontent.com/6ebeng/torrserver-webos/main/appinfo/icon.png",
+        "sourceUrl": "https://github.com/6ebeng/torrserver-webos",
+        "rootRequired": false,
+        "ipkUrl": "https://github.com/6ebeng/torrserver-webos/releases/download/v1.2.0/com.torrserver.app_1.2.0_all.ipk",
+        "ipkHash": {
+          "sha256": "217b064ac7829928a0a8424cd642436dea769d25b52e2ad7d2076ac27e6a1a5b"
+        },
+        "ipkSize": 23373822
+      }
+    }
+  ]
+}
