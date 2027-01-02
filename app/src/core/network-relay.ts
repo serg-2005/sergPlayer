@@ -43,6 +43,19 @@ export async function fetchViaNetworkRelay(
   return relay.fetchText(targetUrl, relayOpts);
 }
 
+export async function postJsonViaNetworkRelay(
+  targetUrl: string,
+  headers: Record<string, string>,
+  bodyText: string,
+  timeoutMs = 9_000,
+): Promise<{ status: number; value: Record<string, unknown> }> {
+  const relay = findNetworkRelay(targetUrl);
+  if (!relay || typeof relay.postJson !== 'function') {
+    throw new Error('No JSON network relay plugin installed');
+  }
+  return relay.postJson(targetUrl, headers, bodyText, timeoutMs);
+}
+
 /**
  * `<img onError>` helper: delegates image retries to installed network-relay
  * plugins ordered by `imagePriority` (lower runs first, default 10).

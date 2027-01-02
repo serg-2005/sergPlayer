@@ -64,23 +64,6 @@ test('deletes an installed module from its actions', async ({ page }) => {
   ).toHaveCount(0);
 });
 
-test('shows a module menu item and opens its flow', async ({ page }) => {
-  await waitForApp(page);
-  await installModuleForTest(page, 'sp.parental');
-  await railTo(page, 'Модули');
-  await openModuleGroup(page, 'Плагины');
-
-  // The module renders its own strings in the browser locale (English here),
-  // so match the row by the module id shown as its subtitle.
-  const menuRow = page.locator('.list-row[data-item-id="sp.parental"]');
-  await expect(menuRow).toBeVisible();
-  await menuRow.click();
-  // The PIN flow starts with a password input dialog; cancel it with Back.
-  await expect(page.locator('.dialog')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.dialog')).toHaveCount(0);
-});
-
 test('rejects an invalid zip installed by URL with an error toast', async ({ page }) => {
   await page.route('https://mods.test/broken.zip', (route) =>
     route.fulfill({

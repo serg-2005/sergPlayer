@@ -21,6 +21,8 @@ import type { ParserItemInfo } from '../../modules/types';
 import { pushKeyHandler } from '../../core/input';
 import { navigate } from '../../core/router';
 import { lang, t } from '../../core/i18n';
+import { isAllowedForKidsItem, isBlockedKidsSearchQuery, isKidsProfileActive } from '../../core/kids-filter';
+import { activeProfile, onProfileSwitch } from '../../store/profiles';
 import { settings, updateSettingsDebounced } from '../../core/settings';
 import { resolveCachedPoster } from '../../data/poster-cache';
 import { DescriptionPanel } from '../components/DescriptionPanel';
@@ -35,6 +37,9 @@ interface SearchCacheState {
 }
 
 let lastSearchCache: SearchCacheState | null = null;
+onProfileSwitch(() => {
+  lastSearchCache = null;
+});
 
 const BAD_QUALITY_RE = /^(?:cam|ts|tc|scr|camrip|tsrip|dvdscr|telesync)$/i;
 
@@ -94,10 +99,14 @@ export function SearchScreen({ initialQuery }: { initialQuery?: string } = {}): 
     return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
   }, [hits]);
 
+  const kidsMode = Boolean(activeProfile.value?.kids);
   const filteredHits = useMemo(() => {
-    if (sourceFilter === 'all') return hits;
-    return hits.filter((hit) => (hit.sourceName || t('search.portalsSource')) === sourceFilter);
-  }, [hits, sourceFilter]);
+    return hits.filter((hit) => {
+      if (kidsMode && !isAllowedForKidsItem(hit.item)) return false;
+      if (sourceFilter !== 'all' && (hit.sourceName || t('search.portalsSource')) !== sourceFilter) return false;
+      return true;
+    });
+  }, [hits, sourceFilter, kidsMode]);
 
   useEffect(() => {
     if (!query) {
@@ -154,10 +163,21 @@ export function SearchScreen({ initialQuery }: { initialQuery?: string } = {}): 
     const trimmed = value.trim();
     const request = ++requestRef.current;
     cancelInFlight();
-    if (trimmed) rememberSearch(trimmed);
     setSourceMenuOpen(false);
-    setQuery(trimmed);
     setSourceFilter('all');
+    if (trimmed && isKidsProfileActive() && isBlockedKidsSearchQuery(trimmed)) {
+      lastSearchCache = null;
+      setQuery(trimmed);
+      setHits([]);
+      setActiveHit(null);
+      setSearching(false);
+      setProgress(null);
+      setSearched(true);
+      toast(t('profiles.kidsRestricted'), 'info', 2500);
+      return;
+    }
+    if (trimmed) rememberSearch(trimmed);
+    setQuery(trimmed);
     if (!trimmed) {
       lastSearchCache = null;
       setHits([]);

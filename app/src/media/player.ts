@@ -21,7 +21,16 @@ import type { StreamInfo } from '../modules/types';
 import { startPhoneServer } from '../core/phone-service';
 import { isFavorite, toggleFavorite } from '../store/favorites';
 import { getSource } from '../store/sources';
-import { flushHistoryPersist, history, markEntryWatched, recordPlay, updatePosition } from '../store/history';
+import {
+  findResumeFromSeriesProgress,
+  findResumeHistoryEntry,
+  flushHistoryPersist,
+  history,
+  markEntryWatched,
+  recordPlay,
+  seriesProgress,
+  updatePosition,
+} from '../store/history';
 import { hasDialog, toast } from '../store/ui';
 import { lang, t } from '../core/i18n';
 import { describeCodecs } from './codecs';
@@ -410,6 +419,8 @@ export class PlayerController {
     }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisibilityChange);
+    window.addEventListener('pagehide', this.onPageHide);
+    window.addEventListener('beforeunload', this.onPageHide);
     }
     if (this.pendingOpen) {
       this.pendingOpen = false;
@@ -455,6 +466,8 @@ export class PlayerController {
       }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    window.removeEventListener('pagehide', this.onPageHide);
+    window.removeEventListener('beforeunload', this.onPageHide);
       }
       const hadSrc = video.hasAttribute('src') || Boolean(video.src);
       if (hadSrc) {
@@ -592,10 +605,17 @@ export class PlayerController {
       const targetUrl = this.resolveStreamUrl(initialRaw.url);
       const historySourceId = sourceId || intent?.sourceId || '';
       const wantedId = intent?.itemId || initialRaw.id;
-      const savedEntry =
-        history.value.find((entry) => entry.sourceId === historySourceId && entry.itemId === wantedId) ??
-        history.value.find((entry) => entry.sourceId === historySourceId && entry.itemId === initialRaw.id) ??
-        history.value.find((entry) => entry.sourceId === historySourceId && entry.url === initialRaw.url);
+      const savedEntry = findResumeHistoryEntry(history.value, {
+        sourceId: historySourceId,
+        wantedId,
+        itemId: initialRaw.id,
+        url: initialRaw.url,
+        intentUrl: intent?.url,
+        pageUrl: intent?.list?.pageUrl,
+        cardId: intent?.list?.cardId,
+        kpId: intent?.list?.kpId,
+        name: intent?.name || initialRaw.name,
+      });
       const startPos = Math.max(startAt, intent?.startAt ?? 0, savedEntry?.position ?? 0);
       const configured = settings.value.externalPlayerId;
       if (configured === 'ask') {
@@ -683,11 +703,25 @@ export class PlayerController {
     // item, so a module-resolved URL still resumes the entry the user picked.
     const historySourceId = sourceId || intent?.sourceId || '';
     const wantedId = intent?.itemId || initial.id;
-    const saved =
-      history.value.find((entry) => entry.sourceId === historySourceId && entry.itemId === wantedId) ??
-      history.value.find((entry) => entry.sourceId === historySourceId && entry.itemId === initial.id) ??
-      history.value.find((entry) => entry.sourceId === historySourceId && entry.url === initial.url);
-    const offered = Math.max(startAt, intent?.startAt ?? 0, saved?.position ?? 0);
+    const resumeQuery = {
+      sourceId: historySourceId,
+      wantedId,
+      itemId: initial.id,
+      url: initial.url,
+      intentUrl: intent?.url,
+      pageUrl: intent?.list?.pageUrl,
+      cardId: intent?.list?.cardId,
+      kpId: intent?.list?.kpId,
+      seriesTitle: intent?.list?.seriesTitle || intent?.list?.pageTitle,
+      name: intent?.name || initial.name,
+    };
+    const saved = findResumeHistoryEntry(history.value, resumeQuery);
+    const seriesFallback =
+      !saved || (saved.position ?? 0) <= 10
+        ? findResumeFromSeriesProgress(seriesProgress.value, resumeQuery)
+        : undefined;
+    const savedDuration = saved?.duration || seriesFallback?.duration || 0;
+    const offered = Math.max(startAt, intent?.startAt ?? 0, saved?.position ?? 0, seriesFallback?.position ?? 0);
     this.historyIntent = intent
       ? { itemId: intent.itemId, list: intent.list, index: chosen }
       : null;
@@ -709,9 +743,9 @@ export class PlayerController {
     const favTarget = this.favoriteTargetFor(initial, chosen);
     const canResume =
       !initial.noHistory &&
-      (initial.kind !== 'live' || (saved?.duration ?? 0) > 10) &&
+      (initial.kind !== 'live' || savedDuration > 10) &&
       offered > 10 &&
-      (!saved?.duration || offered < saved.duration - 5);
+      (!savedDuration || offered < savedDuration - 5);
     this.promptingResume = canResume;
     patchPlayer({
       open: true,
@@ -743,7 +777,7 @@ export class PlayerController {
       levelIndex: -1,
       streamInfo: undefined,
       resumeOffer: canResume
-        ? { position: offered, duration: saved?.duration || 0 }
+        ? { position: offered, duration: savedDuration }
         : undefined,
       aspectMode: 'contain',
       nextEpisodeOffer: undefined,
@@ -850,6 +884,10 @@ export class PlayerController {
     const offer = player.value.resumeOffer;
     if (!offer) return;
     const target = continuePlayback ? offer.position : 0;
+    if (!continuePlayback && this.historyKey) {
+      const dur = this.androidActive ? this.androidDuration : (this.video?.duration ?? 0);
+      updatePosition(this.historyKey, 0, Number.isFinite(dur) ? dur : 0, true, true);
+    }
     this.promptingResume = false;
     this.resumeAt = 0;
     patchPlayer({ resumeOffer: undefined, controls: true, currentTime: target });
@@ -2462,7 +2500,7 @@ export class PlayerController {
       patchPlayer({ engine: 'native' });
       this.startWatchdog(generation, 'native');
       if (!this.saveTimer) {
-        this.saveTimer = setInterval(() => this.savePosition(), 30_000);
+        this.saveTimer = setInterval(() => this.savePosition(), 5_000);
       }
       androidHost.nativePlayerPlay(
         url,
@@ -2890,7 +2928,7 @@ export class PlayerController {
     this.lastStreamInfo = null;
     this.stopStreamInfo();
     this.savePosition(true);
-    patchPlayer({ status: 'error', error: message, controls: true, live: player.value.live });
+    patchPlayer({ status: 'error', error: message, resumeOffer: undefined, controls: true, live: player.value.live });
     logger.error('player', `Ошибка воспроизведения: ${message}`, { url: this.item?.url });
   }
 
@@ -3106,7 +3144,7 @@ export class PlayerController {
     if ((!this.androidActive && !this.video) || !this.historyKey) return;
     if (this.promptingResume || player.value.resumeOffer) return;
     if (player.value.live || !Number.isFinite(dur) || dur <= 0) return;
-    if (!force && Date.now() - this.lastSaved < 30_000) return;
+    if (!force && Date.now() - this.lastSaved < 5_000) return;
     this.lastSaved = Date.now();
     updatePosition(this.historyKey, positionOverride ?? cur, dur, force);
   }
@@ -3116,6 +3154,11 @@ export class PlayerController {
       this.savePosition(true);
       flushHistoryPersist();
     }
+  };
+
+  private onPageHide = (): void => {
+    this.savePosition(true);
+    flushHistoryPersist();
   };
 
   private onLoadedMetadata = (): void => {
@@ -3150,7 +3193,7 @@ export class PlayerController {
           }),
     });
     if (!this.saveTimer) {
-      this.saveTimer = setInterval(() => this.savePosition(), 30_000);
+      this.saveTimer = setInterval(() => this.savePosition(), 5_000);
     }
   };
 
@@ -3728,6 +3771,25 @@ export class PlayerController {
     const head = codeName ? `${codeName} (${code})` : code != null ? `code ${code}` : '';
     const detail = head && msg ? `${head}: ${msg}` : head || msg;
     logger.warn('player', `native video error ${detail || 'unknown'}`);
+    // Cold start on local torrent engines (webOS 22 / low-RAM TVs): piece 0 or
+    // the initial HTTP response can fail transiently before peers warm up.
+    // Automatically retry once while staying in the buffering state.
+    if (
+      this.isLocalTorrent() &&
+      (code === 4 || code === 2) &&
+      this.recoveries < 1 &&
+      (this.video?.currentTime || 0) < 2
+    ) {
+      this.recoveries++;
+      const gen = this.generation;
+      logger.info('player', 'Локальный торрент: повторный запуск после холодного старта');
+      patchPlayer({ status: 'loading', error: undefined });
+      setTimeout(() => {
+        if (gen !== this.generation || !player.value.open || !this.item) return;
+        void this.loadCurrent();
+      }, 1500);
+      return;
+    }
     const base = t('player.nativeError');
     this.handleFailure(detail ? `${base} [${detail}]` : base);
   };

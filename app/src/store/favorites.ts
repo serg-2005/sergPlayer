@@ -11,6 +11,7 @@ import { isPortalSource } from '../data/source-kind';
 import { findParser, parserForUrl } from '../modules/registry';
 import { canonicalWatchId } from '../core/watch-identity';
 import { onProfileSwitch, profileStorageKey } from './profiles';
+import { markSyncDirty } from '../data/sync-dirty';
 
 export const FAV_KEY = 'asp4.favorites.v1';
 export const FAV_ITEMS_KEY = 'asp4.favorites.items.v2';
@@ -292,16 +293,40 @@ export function setFavoriteEntries(entries: FavoriteEntry[]): void {
 
 export function pruneFavoritesForSource(sourceId: string): void {
   const prefix = `${sourceId}|`;
-  const nextKeys = favorites.value.filter((key) => !key.startsWith(prefix));
-  if (nextKeys.length !== favorites.value.length) {
+  const removedKeys = favorites.value.filter((key) => key.startsWith(prefix));
+  const removedEntries = favoriteEntries.value.filter(
+    (entry) => entry.sourceId === sourceId || entry.key.startsWith(prefix),
+  );
+  if (!removedKeys.length && !removedEntries.length) return;
+  const now = Date.now();
+  const tombs = loadTombstones();
+  for (const key of removedKeys) tombs[key] = Math.max(tombs[key] || 0, now);
+  for (const entry of removedEntries) {
+    tombs[entry.key] = Math.max(tombs[entry.key] || 0, now);
+    const cid = canonicalWatchId({
+      cardId: entry.list?.cardId,
+      url: entry.item.url,
+      pageUrl: entry.list?.pageUrl,
+      title: entry.item.name,
+      sourceId: entry.sourceId,
+      itemId: entry.item.id,
+    });
+    if (cid) tombs[cid] = Math.max(tombs[cid] || 0, now);
+  }
+  persistTombstones(tombs);
+  if (removedKeys.length) {
+    const nextKeys = favorites.value.filter((key) => !key.startsWith(prefix));
     favorites.value = nextKeys;
     persistKeys(nextKeys);
   }
-  const nextEntries = favoriteEntries.value.filter((entry) => entry.sourceId !== sourceId && !entry.key.startsWith(prefix));
-  if (nextEntries.length !== favoriteEntries.value.length) {
+  if (removedEntries.length) {
+    const nextEntries = favoriteEntries.value.filter(
+      (entry) => entry.sourceId !== sourceId && !entry.key.startsWith(prefix),
+    );
     favoriteEntries.value = nextEntries;
     persistEntries(nextEntries);
   }
+  markSyncDirty();
 }
 
 export interface ToggleFavoriteContext {
@@ -313,6 +338,7 @@ export interface ToggleFavoriteContext {
 }
 
 export function toggleFavorite(sourceId: string, itemId: string, ctx?: ToggleFavoriteContext): boolean {
+  markSyncDirty();
   const key = favoriteKey(sourceId, itemId);
   const set = new Set(favorites.value);
   const tombstones = loadTombstones();

@@ -14,6 +14,7 @@ import type { CardSearcherDef } from '../modules/types';
 import { MODULE_ITEMS_SOURCE } from '../core/module-pages';
 import { settings } from '../core/settings';
 import { t } from '../core/i18n';
+import { isAllowedForKidsItem, isBlockedKidsSearchQuery, isKidsProfileActive } from '../core/kids-filter';
 
 export interface SearchHit {
   sourceId: string;
@@ -25,8 +26,10 @@ export interface SearchHit {
 
 function localHits(query: string, limit: number, loaded: ReturnType<typeof collectLoadedItems>): SearchHit[] {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const kids = isKidsProfileActive();
   const hits: SearchHit[] = [];
   for (const { source, item } of loaded) {
+    if (kids && !isAllowedForKidsItem(item)) continue;
     const credits = `${(item.actors || []).join(' ')} ${(item.directors || []).join(' ')}`;
     const haystack = `${item.name} ${item.origTitle || ''} ${item.group || ''} ${credits}`.toLowerCase();
     if (tokens.every((token) => haystack.includes(token))) {
@@ -54,6 +57,7 @@ export function mergeSearchHits(base: SearchHit[], extra: SearchHit[], limit = 4
 export async function searchLocal(query: string, limit = 200): Promise<SearchHit[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
+  if (isKidsProfileActive() && isBlockedKidsSearchQuery(trimmed)) return [];
   await ensureAllPlaylists();
   return localHits(trimmed, limit, collectLoadedItems());
 }
@@ -184,6 +188,7 @@ async function discoverProviders(
 export async function searchProviders(query: string, limit = 300): Promise<SearchHit[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
+  if (isKidsProfileActive() && isBlockedKidsSearchQuery(trimmed)) return [];
   const discovered = await discoverProviders(trimmed, limit);
   const external = await Promise.all(
     discovered.providers.map(async ({ source, item, label }) => {
@@ -201,11 +206,14 @@ export async function searchProviders(query: string, limit = 300): Promise<Searc
       }
     }),
   );
-  return mergeSearchHits(discovered.nested, external.flat(), limit);
+  return mergeSearchHits(discovered.nested, external.flat(), limit).filter(
+    (hit) => !isKidsProfileActive() || isAllowedForKidsItem(hit.item),
+  );
 }
 
 /** Full search (kept for callers that want one promise). */
 export async function searchAll(query: string, limit = 400): Promise<SearchHit[]> {
+  if (isKidsProfileActive() && isBlockedKidsSearchQuery(query)) return [];
   const local = await searchLocal(query, limit);
   const external = await searchProviders(query, limit);
   return mergeSearchHits(local, external, limit);
@@ -340,6 +348,18 @@ export async function searchStreaming(
 ): Promise<SearchHit[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
+  if (isKidsProfileActive() && isBlockedKidsSearchQuery(trimmed)) {
+    opts.onProgress?.({
+      phase: 'done',
+      currentSource: '',
+      completed: 1,
+      total: 1,
+      percent: 100,
+      foundCount: 0,
+      timedOutSources: [],
+    });
+    return [];
+  }
   const limit = opts.limit ?? 400;
   const perSourceTimeoutMs = Math.min(25, Math.max(5, settings.value.timeoutSec || 15)) * 1000;
 
@@ -423,9 +443,11 @@ export async function searchStreaming(
         addedPoster = true;
       }
     }
+    const kids = isKidsProfileActive();
     const fresh: SearchHit[] = [];
     for (const hit of incoming) {
       if (!hit || !hit.item || accumulated.length >= limit) continue;
+      if (kids && !isAllowedForKidsItem(hit.item)) continue;
       const key = searchHitDedupeKey(hit);
       if (seen.has(key)) continue;
       seen.add(key);

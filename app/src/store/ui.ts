@@ -1,7 +1,7 @@
 import { signal } from '@preact/signals';
 import type { SourceConfig, ToastMessage } from '../data/models';
 import type { UpdateInfo } from '../core/updates';
-import { focusElement, focusedElement, recoverFocusInScope } from '../core/focus';
+import { activeScopeId, focusElement, focusedElement, recoverFocusInScope, setActiveScope } from '../core/focus';
 import { playerOpen } from '../media/player-state';
 
 export const toasts = signal<ToastMessage[]>([]);
@@ -65,12 +65,17 @@ export type DialogRequest =
       language?: 'ru' | 'en';
       /** Mask the typed value (PIN entry): the field shows dots, never text. */
       password?: boolean;
+      /** Show the digits-only keypad (pin/quick code entry). */
+      numeric?: boolean;
       /** Use the platform text field (system keyboard) instead of the on-screen one. */
       native?: boolean;
       /** Keep the dialog in the upper third (the system keyboard covers the
        *  bottom of the screen). Defaults to true for a native input field. */
       top?: boolean;
-      onApply: (value: string) => void;
+      /** Return `false` to keep the dialog open and clear the input (e.g. wrong PIN). */
+      onApply: (value: string) => boolean | void;
+      /** Optional callback invoked when the dialog is dismissed without applying. */
+      onCancel?: () => void;
     }
   | {
       kind: 'info';
@@ -114,8 +119,33 @@ export type DialogRequest =
       cancelLabel?: string;
     }
   | {
-      kind: 'profiles';
-      manage?: boolean;
+      kind: 'accountMenu';
+      /** When true (startup askOnStart), Back/backdrop click cannot dismiss the picker. */
+      locked?: boolean;
+      onUnlocked?: () => void;
+    }
+  | {
+      kind: 'accountEditor';
+    }
+  | {
+      kind: 'avatar';
+      title?: string;
+      profileId: string;
+      value?: string;
+    }
+  | {
+      kind: 'devices';
+    }
+  | {
+      kind: 'profileDeletedNotice';
+      noticeId: string;
+      profileId: string;
+      profileName: string;
+      fromDevice: string;
+    }
+  | {
+      kind: 'deviceRemovedNotice';
+      fromDevice: string;
     };
 
 export const dialogStack = signal<DialogRequest[]>([]);
@@ -177,6 +207,10 @@ export function closeDialog(): boolean {
     }
     if (dialogStack.value.length) {
       recoverFocusInScope('overlay');
+    } else {
+      const curScope = activeScopeId();
+      if (curScope === 'overlay') setActiveScope('content');
+      else recoverFocusInScope(curScope);
     }
   });
   return true;

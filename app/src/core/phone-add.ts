@@ -94,6 +94,15 @@ export function phonePageUrl(info: PhoneServerInfo | null): string {
   return `http://${ip}:${info.port}/?room=${encodeURIComponent(info.token)}&v=2`;
 }
 
+/** Phone page for editing the account/profile settings (opened from the QR dialog). */
+export function phoneAccountUrl(info: PhoneServerInfo | null, language?: string): string {
+  if (!info || !Number.isInteger(info.port) || info.port < 1 || info.port > 65535 || !info.token) return '';
+  const ip = choosePhoneIp(info.ips);
+  if (!ip) return '';
+  const langParam = language ? `&lang=${encodeURIComponent(language)}` : '';
+  return `http://${ip}:${info.port}/account?room=${encodeURIComponent(info.token)}${langParam}`;
+}
+
 /** Direct download link of the TV-held backup archive (shown to the user). */
 export function phoneBackupUrl(info: PhoneServerInfo | null, id: string): string {
   if (!info || !info.port || !info.token || !id) return '';

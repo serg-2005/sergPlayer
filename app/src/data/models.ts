@@ -90,6 +90,8 @@ export interface MediaItem {
   actorProfiles?: ActorCredit[];
   directors?: string[];
   badge?: string;
+  /** Numeric age rating (0, 6, 12, 16, 18, 21) used by Kids profile filtering. */
+  age?: number;
 }
 
 export interface SourceConfig {
@@ -276,6 +278,8 @@ export interface HistoryEntry {
   episode?: number;
   totalEpisodes?: number;
   watched?: boolean;
+  /** Explicit "start over" marker; newer than the other side updatedAt -> reset wins. */
+  restartAt?: number;
 }
 
 export interface SeriesWatchRecord {

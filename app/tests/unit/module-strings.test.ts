@@ -109,7 +109,7 @@ describe('manifest.strings validation', () => {
 });
 
 describe('bundled modules ship ru/en strings in parity', () => {
-  it.each(['parental', 'eim', 'page-engine', 'jsonapi'])('%s manifest has matching ru/en keys', (dir) => {
+  it.each(['eim', 'page-engine', 'jsonapi'])('%s manifest has matching ru/en keys', (dir) => {
     const manifest = JSON.parse(readFileSync(join(process.cwd(), '..', 'modules', dir, 'manifest.json'), 'utf8'));
     const ru = Object.keys(manifest.strings?.ru ?? {}).sort();
     const en = Object.keys(manifest.strings?.en ?? {}).sort();

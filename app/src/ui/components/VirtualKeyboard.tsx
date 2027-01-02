@@ -18,6 +18,8 @@ export interface VirtualKeyboardProps {
   placeholder?: string;
   /** Password entry: the display shows one dot per character, never the text. */
   masked?: boolean;
+  /** Digits-only keypad (PIN entry): no letters, symbols or language switch. */
+  numeric?: boolean;
 }
 
 export function VirtualKeyboard({
@@ -28,6 +30,7 @@ export function VirtualKeyboard({
   maxLength = 2048,
   placeholder,
   masked = false,
+  numeric = false,
 }: VirtualKeyboardProps): JSX.Element {
   const [layout, setLayout] = useState<'ru' | 'en'>(language);
   const valueRef = useRef(value);
@@ -38,9 +41,10 @@ export function VirtualKeyboard({
   const pendingKeyPosRef = useRef<{ row: number; col: number } | null>(null);
 
   const rows = useMemo(() => {
+    if (numeric) return ['123', '456', '789', '0'];
     if (symbols) return ROWS_SYMBOLS;
     return layout === 'ru' ? ROWS_RU : ROWS_EN;
-  }, [layout, symbols]);
+  }, [layout, symbols, numeric]);
 
   useEffect(() => {
     const pos = pendingKeyPosRef.current;
@@ -76,10 +80,11 @@ export function VirtualKeyboard({
   };
 
   const append = (char: string): void => {
+    if (numeric && !/^\d$/.test(char)) return;
     const current = valueRef.current;
     if (current.length >= maxLength) return;
     let text = char;
-    if (shift && !symbols && /[a-zа-яё]/i.test(char)) text = char.toUpperCase();
+    if (!numeric && shift && !symbols && /[a-zа-яё]/i.test(char)) text = char.toUpperCase();
     const next = current + text;
     valueRef.current = next;
     onChange(next);
@@ -138,7 +143,7 @@ export function VirtualKeyboard({
         <span class="kb-caret" />
       </div>
 
-      {!symbols && layout === 'en' && !masked ? (
+      {!numeric && !symbols && layout === 'en' && !masked ? (
         <div class="kb-row kb-quick">
           {['http://', 'https://', '/', '.'].map((value) => (
             <button class="kb-key quick" key={value} data-focusable onClick={() => append(value)} aria-label={value}>
@@ -148,21 +153,52 @@ export function VirtualKeyboard({
         </div>
       ) : null}
 
-      <div class="kb-rows">
+      <div class={`kb-rows ${numeric ? 'kb-rows-numeric' : ''}`}>
         {rows.map((row, rowIndex) => (
-          <div class="kb-row" key={`${layout}-${symbols}-${rowIndex}`}>
+          <div
+            class={`kb-row ${numeric && row === '0' ? 'kb-row-center' : ''}`}
+            key={`${numeric ? 'num' : layout}-${numeric ? '' : symbols}-${rowIndex}`}
+          >
+            {numeric && row === '0' ? (
+              <button
+                class="kb-key kb-clear-red"
+                data-focusable
+                onClick={() => onChange('')}
+                aria-label={t('kb.clear')}
+              >
+                {t('kb.clearShort')}
+              </button>
+            ) : null}
             {row.split('').map((char) => {
               const label = !symbols && shift ? char.toUpperCase() : char;
               return (
-                <button class="kb-key" key={char} data-focusable onClick={() => append(char)} aria-label={label}>
+                <button
+                  class="kb-key"
+                  key={char}
+                  data-focusable
+                  data-autofocus={numeric && rowIndex === 0 && char === '1' ? '' : undefined}
+                  onClick={() => append(char)}
+                  aria-label={label}
+                >
                   {label}
                 </button>
               );
             })}
+            {numeric && row === '0' ? (
+              <button
+                class="kb-key action kb-backspace"
+                data-focusable
+                onClick={backspace}
+                aria-label={t('kb.backspace')}
+              >
+                <Delete size={20} />
+              </button>
+            ) : null}
           </div>
         ))}
       </div>
 
+      {numeric ? null : (
       <div class="kb-tools">
         <button
           class={`kb-key wide ${shift ? 'action' : ''}`}
@@ -206,7 +242,8 @@ export function VirtualKeyboard({
           {t('kb.done')}
         </button>
       </div>
-      <div class="kb-hint">{t('kb.hint')}</div>
+      )}
+      {numeric ? null : <div class="kb-hint">{t('kb.hint')}</div>}
     </div>
   );
 }

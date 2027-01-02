@@ -1,4 +1,5 @@
 import type { MediaItem, PlaybackListContext } from '../data/models';
+import { markSyncDirty } from '../data/sync-dirty';
 import { profileStorageKey } from '../store/profiles';
 import { buildSeriesTrackKey } from './series-track-prefs';
 
@@ -234,6 +235,7 @@ export function loadManualSkipRanges(seriesKey: string | null | undefined): Manu
 }
 
 export function saveManualSkipRanges(seriesKey: string | null | undefined, ranges: ManualSeriesSkipRanges): void {
+  markSyncDirty();
   if (!seriesKey) return;
   const map = readSkipPrefMap();
   const tombs = readSkipTombstones();

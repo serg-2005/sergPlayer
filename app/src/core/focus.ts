@@ -355,6 +355,13 @@ export function isHoverFocusing(): boolean {
 export function focusElement(el: HTMLElement | null, remember = true, pin = true, scroll = true): void {
   if (!el) return;
   if (!document.contains(el)) return;
+  if (activeScope === 'overlay') {
+    const visibleOverlay = scopeRoot('overlay');
+    if (visibleOverlay && !visibleOverlay.contains(el)) {
+      // Allow remembering focus inside another overlay (nested stack) only when el is in an overlay.
+      if (!el.closest('[data-nav-scope="overlay"]')) return;
+    }
+  }
   const scopeEl = el.closest<HTMLElement>('[data-nav-scope]');
   const elementScope = scopeEl?.getAttribute('data-nav-scope') as ScopeId | null;
   if (elementScope && elementScope !== activeScope) enterScope(elementScope, pin);
@@ -679,7 +686,11 @@ export function moveFocus(direction: NavCommand): boolean {
   // Strict overlay containment: when overlay scope is active (or focus is inside the
   // topmost visible overlay), focus can never escape to content/rail; if focus was
   // lost outside the overlay, the first arrow press immediately recovers it inside.
-  if (activeScope === 'overlay' && overlayRoot) {
+  if (activeScope === 'overlay') {
+    if (!overlayRoot) {
+      setActiveScope(scopeRoot('content') ? 'content' : 'rail');
+      return true;
+    }
     if (!active || !overlayRoot.contains(active)) {
       const candidates = focusables(overlayRoot);
       const preferred = candidates.find((el) => el.hasAttribute('data-autofocus')) ?? candidates[0] ?? null;

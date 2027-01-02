@@ -72,7 +72,7 @@ const VERSIONED_ZIP_RE = /^(.+)-(\d+\.\d+\.\d+)\.zip$/;
 /** В чистой full-сборке nnmclub исключён (политика распространения); в
  *  домашней (--home) — входят ВСЕ модули (решение владельца от 2026-12-07). */
 const EXCLUDE = HOME ? [] : ['sp.parser.nnmclub'];
-const CLEAN_MODULES = ['sp.engine.page', 'sp.engine.jsonapi', 'sp.eim', 'sp.parental', 'sp.torrent.local', 'sp.updater'];
+const CLEAN_MODULES = ['sp.engine.page', 'sp.engine.jsonapi', 'sp.eim', 'sp.torrent.local', 'sp.updater'];
 
 function fail(message) {
   console.error(message);

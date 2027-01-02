@@ -143,14 +143,14 @@ svg {
 /* ─── Shell ─────────────────────────────────────────────────────────────── */
 
 .app-shell {
-  display: grid;
-  grid-template-columns: 1fr;
-  grid-template-rows: var(--topbar-h) 1fr;
+  display: flex;
+  flex-direction: column;
   height: 100vh;
 }
 
 .topbar {
-  grid-column: 1 / -1;
+  flex: none;
+  height: var(--topbar-h);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -179,8 +179,9 @@ svg {
   height: 2.6rem;
   border-radius: 0.8rem;
   overflow: hidden;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: #fff;
   background: linear-gradient(140deg, var(--accent), var(--accent-2));
   box-shadow: 0 0.7rem 1.6rem var(--accent-soft);
@@ -351,6 +352,8 @@ svg {
 }
 
 .screen-host {
+  flex: 1 1 0;
+  min-height: 0;
   position: relative;
   overflow: hidden;
   /* The content shifts instantly: animating padding forces a reflow every
@@ -658,8 +661,14 @@ svg {
 /* ─── Cards ─────────────────────────────────────────────────────────────── */
 
 .grid {
-  display: grid;
-  gap: 1.1rem;
+  display: flex;
+  flex-wrap: wrap;
+  margin: -0.55rem;
+}
+
+.grid > * {
+  margin: 0.55rem;
+  box-sizing: border-box;
 }
 
 .grid .tile {
@@ -674,20 +683,29 @@ svg {
   scroll-margin-bottom: 0.9rem;
 }
 
-.grid.cols-3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+.grid.cols-3 > * {
+  flex: 0 0 calc(33.333% - 1.1rem);
+  width: calc(33.333% - 1.1rem);
+  max-width: calc(33.333% - 1.1rem);
 }
 
 .grid.cols-4 {
+  align-items: flex-start;
+}
+
+.grid.cols-4 > * {
   /* 24% × 100% reproduces the old 4-column layout; at the default 33% the
-     same formula gives tiles exactly one third as wide. */
-  grid-template-columns: repeat(auto-fill, minmax(calc(24% * var(--tile-scale, 0.33)), 1fr));
-  align-items: start;
+     same formula gives tiles slightly wider than one quarter. */
+  flex: 1 0 calc(24% * var(--tile-scale, 0.33));
+  min-width: calc(24% * var(--tile-scale, 0.33));
+  max-width: calc(24% * var(--tile-scale, 0.33) + 4%);
 }
 
 @media (max-width: 1450px) {
-  .grid.cols-4 {
-    grid-template-columns: repeat(auto-fill, minmax(calc(32% * var(--tile-scale, 0.33)), 1fr));
+  .grid.cols-4 > * {
+    flex: 1 0 calc(32% * var(--tile-scale, 0.33));
+    min-width: calc(32% * var(--tile-scale, 0.33));
+    max-width: calc(32% * var(--tile-scale, 0.33) + 5%);
   }
 }
 
@@ -735,8 +753,9 @@ svg {
   width: 3.1rem;
   height: 3.1rem;
   border-radius: 0.9rem;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: var(--accent);
   background: rgba(var(--accent-rgb), 0.13);
   border: 1px solid rgba(var(--accent-rgb), 0.18);
@@ -773,21 +792,23 @@ svg {
 
 .source-add {
   text-align: center;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 0.65rem;
   min-height: 10.5rem;
   border-style: dashed;
   color: var(--text-2);
-  text-align: center;
 }
 
 .source-add .plus {
   width: 3.4rem;
   height: 3.4rem;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: var(--surface-2);
   border: 1px solid var(--stroke);
 }
@@ -878,8 +899,9 @@ svg {
   width: 1.7rem;
   height: 1.7rem;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid var(--stroke);
   font-size: 0.78rem;
@@ -951,13 +973,17 @@ svg {
   background:
     radial-gradient(12rem 7rem at 30% 20%, rgba(var(--accent-rgb), 0.4), transparent 70%),
     linear-gradient(135deg, #1a2842, #101827);
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .tile-art img {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -1138,11 +1164,20 @@ svg {
 }
 
 .tv-layout {
-  display: grid;
-  grid-template-columns: 21rem minmax(0, 1fr);
+  display: flex;
   gap: 1.2rem;
   height: calc(100% - 4.2rem);
   min-height: 0;
+}
+
+.tv-layout > .tv-pane:first-child {
+  flex: 0 0 21rem;
+  width: 21rem;
+}
+
+.tv-layout > .tv-pane:last-child {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .tv-pane {
@@ -1266,8 +1301,9 @@ svg {
   height: 3.7rem;
   flex: none;
   border-radius: 0.8rem;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--stroke);
@@ -1348,8 +1384,9 @@ svg {
 }
 
 .tv-empty {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   height: 100%;
   min-height: 18rem;
   text-align: center;
@@ -1413,8 +1450,9 @@ svg {
   height: 2.7rem;
   flex: none;
   border-radius: 0.75rem;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--stroke);
   color: var(--text-2);
@@ -1530,11 +1568,6 @@ svg {
   box-shadow: var(--ring);
 }
 
-.search-bar-pill:has(.search-bar-trigger.focused) {
-  border-color: var(--accent);
-  box-shadow: var(--ring);
-}
-
 .search-bar-value {
   font-size: 1.08rem;
   font-weight: 600;
@@ -1557,8 +1590,9 @@ svg {
   height: 2.35rem;
   flex: none;
   border-radius: 999px;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: var(--text-2);
   outline: none;
 }
@@ -1578,8 +1612,9 @@ svg {
   border: 1px solid var(--stroke-strong);
   background: var(--surface-2);
   color: var(--text);
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   outline: none;
   transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
@@ -1723,8 +1758,9 @@ svg {
   border-radius: 0.42rem;
   overflow: hidden;
   background: var(--surface-2);
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .search-row-poster.is-live {
@@ -1945,8 +1981,9 @@ svg {
   height: 3.4rem;
   flex: none;
   border-radius: 0.8rem;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid var(--stroke);
@@ -1974,6 +2011,8 @@ svg {
 
 .row-epg {
   flex: none;
+  width: 53%;
+  max-width: 62rem;
   width: min(53%, 62rem);
   min-width: 0;
   display: flex;
@@ -2060,13 +2099,18 @@ svg {
 .portal-body {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  display: flex;
   gap: 0.9rem;
 }
 
-.portal-body.no-detail {
-  grid-template-columns: minmax(0, 1fr);
+.portal-body > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.portal-body.no-detail > * {
+  flex: 1 1 100%;
+  width: 100%;
 }
 
 .portal-results {
@@ -2165,8 +2209,9 @@ svg {
 }
 
 .portal-detail.empty {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .portal-detail-head {
@@ -2524,8 +2569,10 @@ svg {
 /* ─── Empty / status ────────────────────────────────────────────────────── */
 
 .empty-state {
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   text-align: center;
   padding: 3.2rem 1.4rem;
   color: var(--text-2);
@@ -2535,8 +2582,9 @@ svg {
   width: 4.6rem;
   height: 4.6rem;
   border-radius: 1.4rem;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: var(--text-3);
   background: var(--surface);
   border: 1px solid var(--stroke);
@@ -2598,7 +2646,8 @@ svg {
    third instead of centering it under the keyboard. Other dialogs stay
    centered. */
 .overlay-backdrop.dialog-top {
-  place-items: start center;
+  align-items: flex-start;
+  justify-content: center;
   padding-top: 12vh;
 }
 
@@ -2610,14 +2659,17 @@ svg {
   left: 0;
   inset: 0;
   z-index: 200;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 2rem;
   background: rgba(3, 6, 11, 0.84);
   animation: fade-in 160ms var(--ease);
 }
 
 .dialog {
+  width: 92vw;
+  max-width: 48rem;
   width: min(48rem, 92vw);
   max-height: 86vh;
   display: flex;
@@ -2631,6 +2683,8 @@ svg {
 }
 
 .dialog.wide {
+  width: 94vw;
+  max-width: 64rem;
   width: min(64rem, 94vw);
 }
 
@@ -3049,6 +3103,7 @@ html.android-native-player .player-video {
 .player-heading {
   flex: 1;
   min-width: 0;
+  max-width: 64rem;
   max-width: min(64rem, 72vw);
   transition: opacity 160ms var(--ease);
 }
@@ -3070,8 +3125,9 @@ html.android-native-player .player-video {
   height: 4.2rem;
   flex: none;
   border-radius: 1rem;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -3571,8 +3627,9 @@ html.android-native-player .player-video {
   width: 5.8rem;
   height: 5.8rem;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: rgba(12, 16, 28, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.22);
   color: #fff;
@@ -3692,8 +3749,9 @@ html.android-native-player .player-video {
   bottom: 0;
   left: 0;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   text-align: center;
   pointer-events: none;
 }
@@ -3709,6 +3767,8 @@ html.android-native-player .player-video {
    plain spinner. */
 
 .stream-stat {
+  width: 86vw;
+  max-width: 34rem;
   width: min(34rem, 86vw);
   padding: 1.4rem 1.7rem 1.5rem;
   border-radius: var(--radius-lg);
@@ -3755,6 +3815,48 @@ html.android-native-player .player-video {
   font-variant-numeric: tabular-nums;
 }
 
+.stream-stat-grid {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0.65rem -0.35rem -0.35rem;
+  text-align: left;
+}
+
+.stream-stat-cell {
+  flex: 0 0 calc(50% - 0.7rem);
+  width: calc(50% - 0.7rem);
+  max-width: calc(50% - 0.7rem);
+  margin: 0.35rem;
+  padding: 0.45rem 0.7rem;
+  border-radius: 0.65rem;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.stream-stat-label {
+  font-size: 0.76rem;
+  color: var(--text-3);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stream-stat-val {
+  margin-top: 0.16rem;
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .player-offline-note {
   display: inline-flex;
   align-items: center;
@@ -3775,13 +3877,16 @@ html.android-native-player .player-video {
   position: absolute;
   inset: 0;
   z-index: 5;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 2rem;
   background: rgba(3, 7, 14, 0.84);
 }
 
 .player-resume {
+  width: 90vw;
+  max-width: 38rem;
   width: min(38rem, 90vw);
   padding: 1.5rem 1.7rem 1.4rem;
   border-radius: var(--radius-xl);
@@ -3812,14 +3917,17 @@ html.android-native-player .player-video {
 .player-error {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 2rem;
   background: radial-gradient(60% 50% at 50% 40%, rgba(30, 41, 59, 0.75), rgba(0, 0, 0, 0.9));
   pointer-events: auto;
 }
 
 .player-error-card {
+  width: 90vw;
+  max-width: 40rem;
   width: min(40rem, 90vw);
   text-align: center;
   border-radius: var(--radius-xl);
@@ -3833,8 +3941,9 @@ html.android-native-player .player-video {
   width: 4rem;
   height: 4rem;
   border-radius: 1.2rem;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   margin: 0 auto 1rem;
   color: #ffb4b4;
   background: var(--danger-soft);
@@ -3862,17 +3971,30 @@ html.android-native-player .player-video {
 
 .player-panel {
   position: absolute;
-  top: 4.8rem;
+  top: 4.6rem;
   right: 2.2rem;
-  width: 26rem;
-  max-height: calc(100% - 10.2rem);
+  width: 90vw;
+  max-width: 54rem;
+  width: min(54rem, 90vw);
+  max-height: calc(100% - 9.8rem);
   overflow-y: auto;
   border-radius: var(--radius-lg);
   border: 1px solid var(--stroke-strong);
   background: rgba(12, 18, 29, 0.96);
   box-shadow: var(--shadow-lg);
-  padding: 1.05rem 1.2rem;
+  padding: 1.05rem 1.35rem;
   animation: pop-in 160ms var(--ease);
+}
+
+.player-info-cols {
+  display: flex;
+  align-items: flex-start;
+  gap: 1.8rem;
+}
+
+.player-info-col {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .player-panel-title {
@@ -3905,8 +4027,8 @@ html.android-native-player .player-video {
 .player-info-row {
   display: flex;
   justify-content: space-between;
-  gap: 1rem;
-  padding: 0.3rem 0;
+  gap: 0.9rem;
+  padding: 0.26rem 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   font-size: 0.85rem;
   color: var(--text-2);
@@ -3920,6 +4042,11 @@ html.android-native-player .player-video {
   color: var(--text);
   font-weight: 600;
   text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 64%;
 }
 
 .channel-drawer {
@@ -4006,8 +4133,9 @@ html.android-native-player .player-video {
   height: 2.4rem;
   flex: none;
   border-radius: 0.55rem;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid var(--stroke);
@@ -4091,15 +4219,24 @@ html.android-native-player .player-video {
 /* ─── Diagnostics ───────────────────────────────────────────────────────── */
 
 .diag-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
-  margin-bottom: 1.4rem;
+  display: flex;
+  flex-wrap: wrap;
+  margin: -0.5rem -0.5rem 0.9rem;
+}
+
+.diag-grid > * {
+  flex: 0 0 calc(50% - 1rem);
+  width: calc(50% - 1rem);
+  max-width: calc(50% - 1rem);
+  margin: 0.5rem;
+  box-sizing: border-box;
 }
 
 @media (max-width: 1300px) {
-  .diag-grid {
-    grid-template-columns: 1fr;
+  .diag-grid > * {
+    flex: 0 0 calc(100% - 1rem);
+    width: calc(100% - 1rem);
+    max-width: calc(100% - 1rem);
   }
 }
 
@@ -4263,15 +4400,25 @@ html.android-native-player .player-video {
 /* ─── Add from phone ─────────────────────────────────────────────────────── */
 
 .phone-add {
-  display: grid;
-  grid-template-columns: minmax(15rem, 20rem) minmax(0, 1fr);
+  display: flex;
   gap: 1.6rem;
   align-items: center;
 }
 
+.phone-add > .phone-add-code {
+  flex: 0 0 19rem;
+  max-width: 20rem;
+}
+
+.phone-add > :not(.phone-add-code) {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .phone-add-code {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: #0b1020;
   min-height: 15rem;
   padding: 0.9rem;
@@ -4281,9 +4428,18 @@ html.android-native-player .player-video {
 }
 
 .phone-qr {
-  width: 100%;
-  max-width: 19rem;
-  aspect-ratio: 1;
+  width: 19rem;
+  height: 19rem;
+  max-width: 100%;
+}
+
+@supports (aspect-ratio: 1) {
+  .phone-qr {
+    width: 100%;
+    height: auto;
+    max-width: 19rem;
+    aspect-ratio: 1;
+  }
 }
 
 .phone-qr svg {
@@ -4375,7 +4531,8 @@ html.android-native-player .player-video {
 
 @media (max-width: 900px) {
   .phone-add {
-    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
+    align-items: stretch;
   }
   .phone-add-code {
     max-width: 19rem;
@@ -4384,14 +4541,23 @@ html.android-native-player .player-video {
 }
 
 .qr-dialog {
-  display: grid;
-  grid-template-columns: minmax(12rem, 15.5rem) minmax(0, 1fr);
+  display: flex;
   gap: 1.5rem;
   align-items: center;
 }
 
+.qr-dialog > .phone-add-code {
+  flex: 0 0 14.5rem;
+  max-width: 15.5rem;
+}
+
+.qr-dialog > .qr-dialog-copy {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .qr-dialog.no-qr {
-  grid-template-columns: minmax(0, 1fr);
+  display: block;
 }
 
 .qr-dialog-copy {
@@ -4427,7 +4593,8 @@ html.android-native-player .player-video {
 
 @media (max-width: 900px) {
   .qr-dialog {
-    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 
@@ -4527,9 +4694,14 @@ html.android-native-player .player-video {
   gap: 0.55rem;
 }
 
-.sources-grid {
+.sources-grid > * {
   /* 33.3% × 100% = three tiles per row; the A± control scales tile width. */
-  grid-template-columns: repeat(auto-fill, minmax(calc(30% * var(--sources-scale, 1)), 1fr));
+  flex: 0 0 calc(33.333% * var(--sources-scale, 1) - 1.1rem);
+  min-width: calc(30% * var(--sources-scale, 1));
+  max-width: calc(33.333% * var(--sources-scale, 1) - 0.6rem);
+}
+
+.sources-grid {
   /* Headroom for the focused card lift (the .screen container clips at its
      edges, so the first column would lose its side otherwise). */
   padding: 0.6rem 0.45rem 0.4rem;
@@ -4581,8 +4753,9 @@ html.android-native-player .player-video {
 .source-cover-fallback {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: var(--text-3);
 }
 
@@ -4625,10 +4798,26 @@ html.android-native-player .player-video {
 
 .source-card.list-mode .source-card-main,
 .fav-folder-card.list-mode .source-card-main {
-  display: grid;
-  grid-template-columns: minmax(14rem, 1.3fr) minmax(10rem, 1.7fr) auto;
+  display: flex;
   align-items: center;
   gap: 1rem;
+}
+
+.source-card.list-mode .source-card-main > :nth-child(1),
+.fav-folder-card.list-mode .source-card-main > :nth-child(1) {
+  flex: 1.3 1 14rem;
+  min-width: 14rem;
+}
+
+.source-card.list-mode .source-card-main > :nth-child(2),
+.fav-folder-card.list-mode .source-card-main > :nth-child(2) {
+  flex: 1.7 1 10rem;
+  min-width: 10rem;
+}
+
+.source-card.list-mode .source-card-main > :nth-child(3),
+.fav-folder-card.list-mode .source-card-main > :nth-child(3) {
+  flex: 0 0 auto;
 }
 
 .source-card.list-mode .card-row,
@@ -4662,8 +4851,13 @@ html.android-native-player .player-video {
 }
 
 @media (max-width: 1100px) {
-  .source-card.list-mode .source-card-main {
-    grid-template-columns: minmax(11rem, 1.2fr) minmax(7rem, 1.4fr) auto;
+  .source-card.list-mode .source-card-main > :nth-child(1) {
+    flex: 1.2 1 11rem;
+    min-width: 11rem;
+  }
+  .source-card.list-mode .source-card-main > :nth-child(2) {
+    flex: 1.4 1 7rem;
+    min-width: 7rem;
   }
 }
 
@@ -4690,8 +4884,9 @@ html.android-native-player .player-video {
   width: 2.9rem;
   height: 2.9rem;
   flex: none;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 0.8rem;
   color: #9fbcff;
   background: rgba(var(--accent-rgb), 0.12);
@@ -4780,6 +4975,7 @@ html.android-native-player .player-video {
 
 .screensaver-time {
   color: rgba(205, 214, 222, 0.68);
+  font-size: 5rem;
   font-size: clamp(3.2rem, 6vw, 6.5rem);
   font-weight: 300;
   line-height: 1;
@@ -4791,6 +4987,7 @@ html.android-native-player .player-video {
 .screensaver-date {
   margin-top: 0.65rem;
   color: rgba(160, 175, 188, 0.48);
+  font-size: 1.35rem;
   font-size: clamp(1rem, 1.55vw, 1.55rem);
   font-weight: 500;
   letter-spacing: 0.08em;
@@ -4857,14 +5054,25 @@ html.android-native-player .player-video {
    serve. Non-standard images fill it, so no tile gets bars or extra height. */
 .tile-art.poster {
   display: block;
-  height: auto;
+  height: 0;
   min-height: 0;
-  aspect-ratio: 2 / 3;
+  padding-top: 150%;
+}
+
+@supports (aspect-ratio: 2 / 3) {
+  .tile-art.poster {
+    height: auto;
+    padding-top: 0;
+    aspect-ratio: 2 / 3;
+  }
 }
 
 .tile-art.poster img {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: block;
   width: 100%;
   height: 100%;
@@ -4874,9 +5082,13 @@ html.android-native-player .player-video {
 
 .tile-art.poster .tile-initial {
   position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /* Poster inside the description panel. */
@@ -5155,14 +5367,17 @@ html.android-native-player .player-video {
   position: fixed;
   inset: 0;
   z-index: 90;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 3vh 4vw;
   background: radial-gradient(60rem 40rem at 50% 0%, rgba(var(--accent-rgb), 0.12), transparent 70%),
     var(--bg, #080d1b);
 }
 
 .terms-card {
+  width: 92vw;
+  max-width: 62rem;
   width: min(62rem, 92vw);
   max-height: 88vh;
   display: flex;
@@ -5221,8 +5436,9 @@ html.android-native-player .player-video {
   width: 2.1rem;
   height: 2.1rem;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: rgba(0, 0, 0, 0.76);
   border: 1px solid rgba(251, 191, 36, 0.55);
   color: var(--warn);
@@ -5252,8 +5468,9 @@ html.android-native-player .player-video {
   width: 1.15rem;
   height: 1.15rem;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: rgba(12, 19, 32, 0.92);
   border: 1px solid rgba(251, 191, 36, 0.65);
   color: var(--warn);
@@ -5268,8 +5485,9 @@ html.android-native-player .player-video {
   width: 1.85rem;
   height: 1.85rem;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: rgba(0, 0, 0, 0.82);
   border: 1.5px solid #fbbf24;
   color: #fbbf24;
@@ -5638,6 +5856,8 @@ html.android-native-player .player-video {
 }
 
 .row-order-panel {
+  width: 100%;
+  max-width: 44rem;
   width: min(44rem, 100%);
   max-height: 85vh;
   display: flex;
@@ -5731,6 +5951,7 @@ html.android-native-player .player-video {
   float: left;
   margin: 0 1.15rem 0.65rem 0;
   width: calc(8.6rem * var(--desc-poster-scale, 1));
+  height: calc(12.9rem * var(--desc-poster-scale, 1));
   aspect-ratio: 2 / 3;
   border-radius: 0.9rem;
   overflow: hidden;
@@ -5884,9 +6105,17 @@ html.android-native-player .player-video {
 }
 
 .desc-actors-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(5.2rem, 1fr));
-  gap: 0.55rem;
+  display: flex;
+  flex-wrap: wrap;
+  margin: -0.275rem;
+}
+
+.desc-actors-grid > * {
+  flex: 1 0 5.2rem;
+  min-width: 5.2rem;
+  max-width: 7.5rem;
+  margin: 0.275rem;
+  box-sizing: border-box;
 }
 
 .desc-actor-card {
@@ -6014,13 +6243,16 @@ html.android-native-player .player-video {
   left: 0;
   inset: 0;
   z-index: 150;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: rgba(8, 12, 22, 0.62);
   pointer-events: auto;
 }
 
 .cat-busy-stage {
+  width: 86vw;
+  max-width: 28rem;
   width: min(28rem, 86vw);
   padding: 1.4rem 1.8rem 1.25rem;
   border-radius: var(--radius-lg);
@@ -6348,6 +6580,7 @@ html.android-native-player .player-video {
   top: 7.5rem;
   left: 3rem;
   min-width: 17rem;
+  max-width: 28rem;
   max-width: min(28rem, 80vw);
   max-height: 62vh;
   overflow-y: auto;
@@ -6539,6 +6772,8 @@ html.android-native-player .player-video {
 }
 
 .sub-settings-panel {
+  width: 92vw;
+  max-width: 36rem;
   width: min(36rem, 92vw);
   padding: 1.25rem 1.35rem;
   border-radius: 1rem;
@@ -6853,10 +7088,22 @@ svg.is-spinning {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-weight: 700;
-  font-size: 1.05rem;
-  color: #fff;
+  overflow: hidden;
+  padding: 0;
+  background: #1b2b49;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
   flex: none;
+}
+
+.profile-avatar-img {
+  display: block;
+  object-fit: cover;
+  flex: none;
+}
+
+.profile-avatar-fill {
+  width: 100%;
+  height: 100%;
 }
 
 .profile-pill-tag {
@@ -6876,3 +7123,1547 @@ svg.is-spinning {
   opacity: 0.75;
   vertical-align: middle;
 }
+
+/* ── Account menu & editor ──────────────────────────────────────────────── */
+.topbar-account-edit {
+  padding: 0 0.65rem;
+}
+
+.overlay-backdrop.account-menu-backdrop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 4.6rem 1.2rem 1.2rem;
+  background: rgba(3, 6, 11, 0.35);
+}
+
+.dialog.account-menu {
+  width: 88vw;
+  max-width: 25rem;
+  width: min(25rem, 88vw);
+  max-height: 74vh;
+}
+
+.account-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.8rem;
+  overflow-y: auto;
+}
+
+.account-menu-item,
+.account-menu-add {
+  width: 100%;
+}
+
+.account-menu-plus {
+  width: 2.3rem;
+  height: 2.3rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--accent);
+  flex: none;
+}
+
+.dialog.account-editor {
+  width: 96vw;
+  max-width: 74rem;
+  width: min(74rem, 96vw);
+  max-height: 90vh;
+}
+
+.account-editor-profile {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--text-2);
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+
+.account-editor-body {
+  padding-top: 0.4rem;
+}
+
+.account-editor-grid {
+  display: flex;
+  align-items: flex-start;
+}
+
+.account-editor-grid > .account-editor-col + .account-editor-col {
+  margin-left: 1.2rem;
+}
+
+.account-editor-col {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.account-editor-col > * + * {
+  margin-top: 1rem;
+}
+
+.account-section-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  margin: 0.2rem 0 0.45rem;
+}
+
+.account-row {
+  width: 100%;
+}
+
+.account-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  flex: none;
+}
+
+.muted-note {
+  color: var(--text-2);
+  font-size: 0.88rem;
+  line-height: 1.4;
+  padding: 0.15rem 0.1rem 0.35rem;
+}
+
+.account-toggle-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--text-2);
+  font-size: 0.85rem;
+  flex: none;
+}
+
+.account-toggle-value.is-on {
+  color: var(--accent);
+}
+
+.account-cloud-enable {
+  width: 100%;
+  justify-content: center;
+}
+
+.account-vitrine-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.account-vitrine-row {
+  display: flex;
+  gap: 0.35rem;
+  align-items: stretch;
+}
+
+.account-vitrine-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-vitrine-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-vitrine-label.is-off {
+  color: var(--text-3);
+}
+
+.account-vitrine-move {
+  padding: 0.4rem 0.55rem;
+  min-width: 2.2rem;
+  justify-content: center;
+}
+
+.account-phone {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+}
+
+.account-phone .phone-qr {
+  width: 9rem;
+  max-width: 9rem;
+  flex: none;
+}
+
+.account-phone-copy {
+  min-width: 0;
+}
+
+.account-phone-url {
+  font-size: 0.78rem;
+  color: var(--text-3);
+  word-break: break-all;
+  margin-top: 0.35rem;
+}
+
+@media (max-width: 760px) {
+  .account-editor-grid {
+    flex-direction: column;
+  }
+  .account-editor-grid > .account-editor-col + .account-editor-col {
+    margin-left: 0;
+    margin-top: 1rem;
+  }
+}
+
+/* ── Topbar split account pill (after the clock) ─────────────────────────── */
+.topbar-account-group {
+  display: inline-flex;
+  align-items: stretch;
+  flex: none;
+  height: 2.7rem;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.topbar-account-part {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0 0.95rem;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 0.92rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0.9;
+  outline: none;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), opacity var(--dur) var(--ease);
+}
+
+.topbar-account-part + .topbar-account-part {
+  border-left: 1px solid rgba(255, 255, 255, 0.16);
+  padding: 0 0.8rem;
+}
+
+.topbar-account-part:hover,
+.topbar-account-part.focused {
+  background: #ffffff;
+  color: #111827;
+  opacity: 1;
+}
+
+.topbar-account-avatar {
+  width: 1.65rem !important;
+  height: 1.65rem !important;
+  min-width: 1.65rem;
+  font-size: 0;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22);
+}
+
+/* ── Simplified account editor ───────────────────────────────────────────── */
+.account-layout {
+  display: flex;
+  align-items: flex-start;
+}
+
+.account-layout > .account-profile-card,
+.account-layout > .account-phone-card {
+  flex: 0 0 17.5rem;
+  width: 17.5rem;
+  margin-right: 1.25rem;
+}
+
+.account-layout > .account-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.account-phone-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 0.9rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.account-phone-card .phone-qr {
+  width: 100%;
+  max-width: 15rem;
+  margin: 0 auto;
+}
+
+.account-phone-copy {
+  min-width: 0;
+}
+
+.account-phone-title {
+  font-weight: 700;
+  font-size: 1rem;
+  margin-bottom: 0.15rem;
+}
+
+.account-qr-placeholder {
+  width: 100%;
+  max-width: 15rem;
+  min-height: 10.5rem;
+  aspect-ratio: 1;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.8rem;
+  border-radius: var(--radius);
+  border: 1px dashed var(--stroke);
+  color: var(--text-3);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+.account-pane {
+  min-width: 0;
+}
+
+.account-groups {
+  gap: 0.55rem;
+}
+
+.account-group-row {
+  padding: 0.95rem 1rem;
+}
+
+.account-group-icon {
+  width: 2.3rem;
+  height: 2.3rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.07);
+  flex: none;
+}
+
+.account-group-row .list-value {
+  display: inline-flex;
+  align-items: center;
+}
+
+.account-subpage .dialog-options {
+  gap: 0.45rem;
+}
+
+.account-avatar-grid {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.account-avatar-option {
+  flex: 0 0 calc(50% - 0.25rem);
+  width: calc(50% - 0.25rem);
+  margin: 0 0.45rem 0.45rem 0;
+  justify-content: flex-start;
+}
+
+.account-avatar-option:nth-child(2n) {
+  margin-right: 0;
+}
+
+.account-avatar-option.is-selected {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.16);
+}
+
+.account-avatar-option .option-check {
+  margin-left: auto;
+}
+
+.account-avatar-option-icon {
+  width: 2.3rem;
+  height: 2.3rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.07);
+  flex: none;
+}
+
+.option-row .toggle-indicator {
+  font-size: 0.86rem;
+  flex: none;
+}
+
+/* ── Settings: phone QR card at the top ──────────────────────────────────── */
+.settings-phone-qr {
+  display: flex;
+  align-items: center;
+  gap: 1.1rem;
+  margin: 0 0 1.2rem;
+  padding: 0.9rem 1.1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.settings-phone-qr-code {
+  width: 7.5rem;
+  flex: none;
+}
+
+.settings-phone-qr-code .phone-qr {
+  width: 100%;
+  max-width: 7.5rem;
+}
+
+.settings-phone-qr-code .account-qr-placeholder {
+  max-width: 7.5rem;
+  min-height: 7.5rem;
+  font-size: 0.72rem;
+  padding: 0.4rem;
+}
+
+.settings-phone-qr-copy {
+  min-width: 0;
+}
+
+.settings-phone-qr-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  margin-bottom: 0.2rem;
+}
+
+/* ── Topbar account name ─────────────────────────────────────────────────── */
+.topbar-account-name {
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Account editor: inline profile fields & dropdowns ───────────────────── */
+.account-main-list .account-row {
+  min-height: 3rem;
+}
+
+.account-main-list .account-group-row {
+  min-height: 3.6rem;
+}
+
+.account-editor-profile .profile-avatar {
+  width: 1.9rem;
+  height: 1.9rem;
+}
+
+.account-current-avatar {
+  border-radius: 999px;
+  width: 2rem !important;
+  height: 2rem !important;
+}
+
+.account-chevron {
+  transition: transform var(--dur) var(--ease);
+}
+
+.account-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.account-dropdown {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.account-dropdown .account-row.is-open {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.14);
+}
+
+.account-dropdown-panel {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.55rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.04);
+  animation: fade-in 120ms var(--ease);
+}
+
+.account-icon-panel {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.account-avatar-choice {
+  width: 3.6rem;
+  height: 3.6rem;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  outline: none;
+  transition: var(--dur) var(--ease);
+}
+
+.account-avatar-choice img {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  display: block;
+  object-fit: cover;
+}
+
+.account-avatar-choice.focused,
+.account-avatar-choice:hover,
+.account-avatar-choice.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 0.14rem rgba(var(--accent-rgb), 0.28);
+}
+
+.account-startup-panel {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  flex-direction: column;
+  padding: 0.45rem;
+  max-height: 18rem;
+  overflow-y: auto;
+  background: #141c2c;
+  background: var(--surface-solid, #141c2c);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72);
+}
+
+.account-startup-panel > * + * {
+  margin-top: 0.35rem;
+}
+
+.account-dropdown-option {
+  width: 100%;
+  padding: 0.65rem 0.85rem;
+}
+
+.account-dropdown-option.is-selected {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.14);
+}
+
+.account-menu-divider {
+  height: 1px;
+  margin: 0.35rem 0 0.15rem;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.account-avatar-option-img {
+  width: 2.4rem !important;
+  height: 2.4rem !important;
+  border-radius: 999px;
+}
+
+/* ── Account editor: avatar profile card & expanded cloud section ────────── */
+.account-profile-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 1.05rem 0.85rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.account-name-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  max-width: 100%;
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: 1.12rem;
+  font-weight: 700;
+  cursor: pointer;
+  outline: none;
+  transition: var(--dur) var(--ease);
+}
+
+.account-name-btn:hover,
+.account-name-btn.focused {
+  background: #ffffff;
+  color: #111827;
+  border-color: #ffffff;
+}
+
+.account-name-text {
+  max-width: 11rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-avatar-picker {
+  position: relative;
+  width: 10.5rem;
+  height: 10.5rem;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: var(--dur) var(--ease);
+}
+
+.account-avatar-big {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  display: block;
+  object-fit: cover;
+  box-shadow: 0 0.8rem 1.8rem rgba(0, 0, 0, 0.35);
+}
+
+.account-avatar-picker.focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 0.22rem rgba(var(--accent-rgb), 0.25);
+}
+
+.account-avatar-hint {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1.9rem;
+  height: 1.9rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 13, 24, 0.72);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  opacity: 0.75;
+  pointer-events: none;
+  transition: var(--dur) var(--ease);
+}
+
+.account-avatar-hint.left {
+  left: 0.15rem;
+}
+
+.account-avatar-hint.right {
+  right: 0.15rem;
+}
+
+.account-avatar-picker.focused .account-avatar-hint {
+  opacity: 1;
+  background: var(--accent);
+  border-color: #ffffff;
+}
+
+.account-mini-toggles {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.account-mini-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  outline: none;
+  transition: var(--dur) var(--ease);
+}
+
+.account-mini-toggle .status-dot {
+  width: 0.48rem;
+  height: 0.48rem;
+}
+
+.account-mini-toggle.focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 0.13rem rgba(var(--accent-rgb), 0.24);
+}
+
+.account-main-top {
+  flex: 0 0 auto;
+}
+
+.account-cloud-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.7rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.account-cloud-head {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.15rem 0.3rem;
+}
+
+.account-inline-icon {
+  width: 2.2rem;
+  height: 2.2rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.07);
+  flex: none;
+}
+
+.account-cloud-body {
+  gap: 0.4rem;
+}
+
+.account-cloud-body .account-row {
+  padding: 0.65rem 0.8rem;
+}
+
+.account-bottom-groups {
+  margin-top: 0.65rem;
+}
+
+/* ── Cloud sync toggle row, refresh icon and recovery code under avatar ──── */
+.account-cloud-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0;
+}
+
+.account-cloud-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: var(--dur) var(--ease);
+}
+
+.account-cloud-toggle:hover,
+.account-cloud-toggle.focused {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.14);
+  box-shadow: 0 0 0 0.12rem rgba(var(--accent-rgb), 0.22);
+}
+
+.account-cloud-toggle .list-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.7rem;
+  height: 2.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-2);
+  cursor: pointer;
+  outline: none;
+  flex: none;
+  transition: var(--dur) var(--ease);
+}
+
+.account-icon-btn:hover,
+.account-icon-btn.focused {
+  background: #ffffff;
+  color: #111827;
+  border-color: #ffffff;
+}
+
+.account-icon-btn[data-disabled],
+.account-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.account-icon-btn.is-spinning svg {
+  animation: account-spin 0.9s linear infinite;
+}
+
+@keyframes account-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.account-recovery {
+  width: 100%;
+  margin-top: 0.1rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  text-align: center;
+}
+
+.account-recovery-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  margin-bottom: 0.2rem;
+}
+
+.account-recovery-code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-weight: 700;
+  font-size: 1rem;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  word-break: break-all;
+}
+
+/* ── Adult PIN split oval + unboxed cloud rows ───────────────────────────── */
+.account-split-toggle {
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.account-split-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.34rem 0.68rem;
+  border: 0;
+  background: transparent;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: var(--dur) var(--ease);
+}
+
+.account-split-part + .account-split-part {
+  border-left: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.account-split-part .status-dot {
+  width: 0.46rem;
+  height: 0.46rem;
+}
+
+.account-split-part.focused,
+.account-split-part:hover {
+  background: #ffffff;
+  color: #111827;
+}
+
+.account-cloud-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+}
+
+.account-cloud-row .account-cloud-toggle {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-cloud-row .account-icon-btn {
+  width: 3.2rem;
+  height: auto;
+  min-height: 3rem;
+  border-radius: var(--radius);
+}
+
+.account-cloud-status {
+  padding: 0.15rem 0.25rem 0.25rem;
+}
+
+.account-cloud-actions {
+  gap: 0.4rem;
+}
+
+/* Cloud sync row matches the ActionRow border/padding; focused state keeps accent. */
+.account-cloud-row .account-cloud-toggle {
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.account-cloud-row .account-cloud-toggle:hover,
+.account-cloud-row .account-cloud-toggle.focused {
+  border-color: var(--accent);
+  background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.24), rgba(var(--accent-rgb), 0.06));
+  box-shadow: 0 0 0 0.14rem rgba(var(--accent-rgb), 0.28);
+}
+
+.account-split-part,
+.account-mini-toggle {
+  gap: 0;
+}
+
+/* Digits-only PIN keypad */
+.kb-rows-numeric .kb-key {
+  min-width: 4.2rem;
+  height: 3.6rem;
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+.kb-rows-numeric .kb-key.wide {
+  min-width: 7rem;
+  font-size: 0.95rem;
+}
+
+/* PIN dialog matches the keypad width; quick pairing field under avatar */
+.dialog.pin-dialog {
+  width: 17rem;
+  max-width: 92vw;
+}
+
+.dialog.pin-dialog .dialog-head {
+  padding: 1.1rem 1rem 0.6rem;
+}
+
+.dialog.pin-dialog .dialog-body {
+  padding: 0 1rem 1rem;
+}
+
+.dialog.pin-dialog .dialog-foot {
+  padding: 0.8rem 1rem 1rem;
+}
+
+.kb-rows-numeric .kb-row {
+  gap: 0.4rem;
+}
+
+.kb-rows-numeric .kb-key.kb-backspace {
+  min-width: 8.8rem;
+}
+
+.account-quick-pair {
+  width: 100%;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.account-quick-title {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  text-align: center;
+  line-height: 1.3;
+}
+
+.account-quick-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.account-quick-btn {
+  max-width: 9.4rem;
+  padding: 0.42rem 0.55rem;
+  font-size: 0.76rem;
+  line-height: 1.18;
+  text-align: center;
+  white-space: normal;
+}
+
+.account-quick-code-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  min-width: 4.6rem;
+}
+
+.account-quick-code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 1.35rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--text);
+  line-height: 1;
+}
+
+.account-quick-life {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.05rem;
+  font-size: 0.6rem;
+  color: var(--text-3);
+  line-height: 1.15;
+  text-align: center;
+}
+
+.account-quick-timer {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.account-quick-instruction {
+  width: 100%;
+  font-size: 0.66rem;
+  line-height: 1.3;
+  color: var(--text-3);
+  text-align: center;
+  padding: 0 0.15rem;
+}
+
+.kb-rows-numeric .kb-key.kb-backspace {
+  min-width: 4.2rem;
+  padding: 0;
+}
+
+.kb-rows-numeric .kb-key.kb-clear-red {
+  color: var(--danger);
+  font-size: 1.55rem;
+  font-weight: 800;
+}
+
+/* Invisible fixed table keeps quick-pair button, code and timer aligned. */
+.account-quick-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  border: 0;
+  background: transparent;
+}
+
+.account-quick-table td {
+  vertical-align: middle;
+  padding: 0;
+  height: 2.55rem;
+  border: 0;
+}
+
+.account-quick-cell-btn {
+  width: 54%;
+  text-align: left;
+}
+
+.account-quick-pair .account-quick-btn {
+  width: 100%;
+  max-width: 100%;
+  padding: 0.34rem 0.4rem;
+  font-size: 0.72rem;
+  line-height: 1.14;
+  text-align: center;
+  white-space: normal;
+}
+
+.account-quick-cell-code {
+  width: 27%;
+  text-align: center;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  line-height: 1;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.account-quick-cell-timer {
+  width: 19%;
+  text-align: right;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--accent);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Recovery code hint under the avatar */
+.account-recovery-hint {
+  font-size: 0.66rem;
+  line-height: 1.25;
+  color: var(--text-3);
+  text-align: center;
+  margin-top: 0.15rem;
+}
+
+/* Fix flex-gap fallback adding horizontal margin inside editor column lists */
+.dialog.account-editor .dialog-options > * + * {
+  margin-left: 0 !important;
+}
+
+/* Quick-pair columns: widen timer for milliseconds, green timer, exact centering */
+.account-quick-cell-btn {
+  width: 46%;
+}
+
+.account-quick-cell-code {
+  width: 24%;
+  font-size: 1.2rem;
+  letter-spacing: 0.1em;
+  padding-top: 0.12rem;
+}
+
+.account-quick-cell-timer {
+  width: 30%;
+  font-size: 0.78rem;
+  color: var(--ok);
+  padding-top: 0.12rem;
+}
+
+.account-quick-cell-code,
+.account-quick-cell-timer {
+  position: relative;
+  top: 0.14rem;
+}
+
+/* Center the quick-pair code between the button and the timer. */
+.account-quick-table .account-quick-cell-btn {
+  width: 46%;
+}
+
+.account-quick-table .account-quick-cell-code {
+  width: 35.5%;
+}
+
+.account-quick-table .account-quick-cell-timer {
+  width: 18.5%;
+}
+
+/* Quick pairing code: larger and bolder; wider dot-to-label spacing. */
+.account-quick-table .account-quick-cell-code {
+  font-size: 1.45rem;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+}
+
+.toggle-indicator {
+  gap: 0;
+}
+
+.toggle-indicator > .status-dot {
+  margin-right: 0.5rem;
+}
+
+.account-quick-table .account-quick-cell-code {
+  font-weight: 900;
+  -webkit-text-stroke: 0.55px currentColor;
+  paint-order: stroke fill;
+}
+
+/* Recovery code + quick pairing: below right-pane buttons, enlarged, one row */
+.account-extra-row {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  margin-top: 0.65rem;
+}
+
+.account-extra-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 9rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.account-extra-card + .account-extra-card {
+  margin-left: 0.6rem;
+}
+
+.account-extra-card > * + * {
+  margin-top: 0.45rem;
+}
+
+.account-recovery-card {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.account-recovery-card .account-recovery-label {
+  font-size: 0.76rem;
+}
+
+.account-recovery-card .account-recovery-code {
+  font-size: 1.5rem;
+  line-height: 1.1;
+  letter-spacing: 0.08em;
+  word-break: break-all;
+}
+
+.account-recovery-card .account-recovery-hint {
+  max-width: 20rem;
+  font-size: 0.78rem;
+  line-height: 1.32;
+}
+
+.account-quick-card {
+  align-items: stretch;
+  justify-content: center;
+}
+
+.account-quick-card .account-quick-title {
+  font-size: 0.76rem;
+}
+
+.account-quick-card .account-quick-table td {
+  height: 2.9rem;
+}
+
+.account-quick-card .account-quick-btn {
+  max-width: 100%;
+  padding: 0.46rem 0.55rem;
+  font-size: 0.9rem;
+  line-height: 1.18;
+}
+
+.account-quick-card .account-quick-cell-code {
+  font-size: 1.8rem;
+}
+
+.account-quick-card .account-quick-cell-timer {
+  font-size: 0.95rem;
+}
+
+.account-quick-card .account-quick-instruction {
+  font-size: 0.74rem;
+  line-height: 1.34;
+}
+
+.account-quick-card .account-quick-cell-code,
+.account-quick-card .account-quick-cell-timer {
+  top: 0;
+}
+
+/* Avatar tile matches the right-side pane height */
+.account-layout {
+  align-items: stretch;
+}
+
+.account-profile-card {
+  height: 100%;
+  justify-content: center;
+}
+
+.account-quick-cell-connected {
+  text-align: center;
+  font-size: 1.05rem;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--ok);
+  white-space: nowrap;
+}
+
+/* Cloud disabled: controls below the cloud row become grey and inactive */
+.account-mini-toggle.toggle-indicator.is-disabled,
+.account-group-row.is-disabled,
+.account-extra-card.is-disabled {
+  opacity: 0.42;
+  filter: grayscale(0.7);
+}
+
+.account-mini-toggle.toggle-indicator.is-disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+
+.account-group-row.is-disabled {
+  cursor: default;
+}
+
+.account-extra-card.is-disabled {
+  pointer-events: none;
+}
+
+/* Connected devices list (compact server-stored metadata) */
+.account-devices-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.45rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.account-devices-head {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.account-devices-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-height: 7rem;
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+
+.account-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding: 0.38rem 0.55rem;
+  border-radius: calc(var(--radius) - 2px);
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.account-device-main {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.account-device-name {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-device-seen {
+  flex: none;
+  font-size: 0.78rem;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.account-devices-inline.is-disabled {
+  opacity: 0.42;
+  filter: grayscale(0.7);
+}
+
+.dialog .account-devices-list {
+  max-height: 24rem;
+  max-height: min(56vh, 24rem);
+  gap: 0.45rem;
+}
+
+.dialog .account-device-row {
+  padding: 0.6rem 0.8rem;
+}
+
+.dialog .account-device-name {
+  font-size: 1.02rem;
+}
+
+.dialog .account-device-seen {
+  font-size: 0.84rem;
+}
+
+.account-recovery-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  max-width: 100%;
+}
+
+.account-eye-btn {
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 999px;
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  outline: none;
+  flex: none;
+  transition: var(--dur) var(--ease);
+}
+
+.account-eye-btn:hover,
+.account-eye-btn.focused {
+  background: #ffffff;
+  color: #111827;
+  border-color: #ffffff;
+}
+
+.account-eye-btn[data-disabled],
+.account-eye-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Recovery code reveal button stays anchored while masked/visible text changes width. */
+.account-recovery-line {
+  position: relative;
+  width: 100%;
+  min-height: 2.35rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.account-recovery-line .account-recovery-code {
+  width: 100%;
+  padding: 0 2.8rem;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: normal;
+}
+
+.account-recovery-line .account-eye-btn {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.account-recovery-line .account-regen-btn {
+  left: 0;
+  right: auto;
+}
+
+.account-delete-profile {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.34rem 0.7rem;
+  font-size: 0.78rem;
+  color: var(--danger);
+  border-color: rgba(240, 82, 82, 0.4);
+  background: rgba(240, 82, 82, 0.08);
+}
+
+.account-delete-profile.focused,
+.account-delete-profile:hover {
+  background: var(--danger);
+  color: #ffffff;
+  border-color: var(--danger);
+}
+
+.account-delete-profile[data-disabled],
+.account-delete-profile:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.account-sync-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.account-sync-row .account-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-reset-btn {
+  flex: none;
+  white-space: nowrap;
+  font-size: 0.82rem;
+  padding: 0 0.9rem;
+}
+
+.account-device-side {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.account-device-side > * + * {
+  margin-left: 0.7rem;
+}
+
+.account-device-remove {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.34rem 0.7rem;
+  font-size: 0.78rem;
+  color: var(--danger);
+  border-color: rgba(240, 82, 82, 0.4);
+  background: rgba(240, 82, 82, 0.08);
+}
+
+.account-device-remove > svg {
+  margin-right: 0.3rem;
+}
+
+.account-device-remove.focused,
+.account-device-remove:hover {
+  background: var(--danger);
+  color: #ffffff;
+  border-color: var(--danger);
+}
+

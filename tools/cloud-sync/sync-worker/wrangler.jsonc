@@ -1,0 +1,16 @@
+{
+  "$schema": "https://unpkg.com/wrangler@latest/config-schema.json",
+  "name": "sergplayer-sync",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-16",
+  "workers_dev": true,
+  "triggers": { "crons": ["53 3 * * *"] },
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sergplayer-sync-db",
+      "database_id": "f6248fcb-11b7-43ff-871a-13e069d7bfcf"
+    }
+  ]
+}

@@ -231,6 +231,7 @@ var SERVICE_NAME = 'com.serg4.player.phone';
 var FIRST_PORT = 8977;
 var LAST_PORT = 8999;
 var PAGE = fs.readFileSync(__dirname + '/phone.html', 'utf8');
+var ACCOUNT_PAGE = fs.readFileSync(__dirname + '/account.html', 'utf8');
 
 function detectLang(parsed, request) {
   var qLang = parsed && parsed.query && typeof parsed.query.lang === 'string'
@@ -257,8 +258,8 @@ function expiredHtml(lang) {
   var isEn = lang === 'en';
   var title = isEn ? 'Link expired' : 'Ссылка устарела';
   var text = isEn
-    ? 'Open "Sources" on your TV and tap "From phone" again — a new QR code will appear.'
-    : 'Откройте на телевизоре «Источники» и снова нажмите «С телефона» — появится новый QR-код.';
+    ? 'Open "Sources" on your device and tap "From phone" again — a new QR code will appear.'
+    : 'Откройте на устройстве «Источники» и снова нажмите «С телефона» — появится новый QR-код.';
   return (
     '<!DOCTYPE html><html lang="' + (isEn ? 'en' : 'ru') + '"><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
@@ -285,6 +286,10 @@ var pendingModules = [];
 var moduleActions = [];
 var backup = null;
 var pendingImport = null;
+/* Account editor bridge: TV pushes a snapshot, phone submits edit patches. */
+var accountState = null;
+var pendingAccountEdit = null;
+var accountEditSeq = 0;
 /* Playlist files uploaded from the phone page (plain or zip). RAM-only, a
  * handful of slots: each one may be up to 16 MB and TV memory is tight. */
 var playlistFiles = {};
@@ -482,12 +487,19 @@ function readBody(request, maxBytes, done) {
   var chunks = [];
   var total = 0;
   var tooBig = false;
+  var settled = false;
+  function finish(err, value) {
+    if (settled) return;
+    settled = true;
+    done(err, value);
+  }
   request.on('data', function (chunk) {
-    if (tooBig) return;
+    if (tooBig || settled) return;
     total += chunk.length;
     if (total > maxBytes) {
       tooBig = true;
       chunks = [];
+      finish(svcMsg(request._spLang || 'ru', 'Слишком большой запрос', 'Request too large'), null);
       return;
     }
     chunks.push(chunk);
@@ -495,7 +507,7 @@ function readBody(request, maxBytes, done) {
   request.on('end', function () {
     var lang = request._spLang || 'ru';
     if (tooBig) {
-      done(svcMsg(lang, 'Слишком большой запрос', 'Request too large'), null);
+      finish(svcMsg(lang, 'Слишком большой запрос', 'Request too large'), null);
       return;
     }
     var parsed = null;
@@ -505,13 +517,13 @@ function readBody(request, maxBytes, done) {
       parsed = null;
     }
     if (!parsed) {
-      done(svcMsg(lang, 'Некорректный JSON', 'Invalid JSON'), null);
+      finish(svcMsg(lang, 'Некорректный JSON', 'Invalid JSON'), null);
       return;
     }
-    done(null, parsed);
+    finish(null, parsed);
   });
   request.on('error', function () {
-    done(svcMsg(request._spLang || 'ru', 'Ошибка соединения', 'Connection error'), null);
+    finish(svcMsg(request._spLang || 'ru', 'Ошибка соединения', 'Connection error'), null);
   });
 }
 
@@ -520,12 +532,19 @@ function readBuffer(request, maxBytes, done) {
   var chunks = [];
   var total = 0;
   var tooBig = false;
+  var settled = false;
+  function finish(err, value) {
+    if (settled) return;
+    settled = true;
+    done(err, value);
+  }
   request.on('data', function (chunk) {
-    if (tooBig) return;
+    if (tooBig || settled) return;
     total += chunk.length;
     if (total > maxBytes) {
       tooBig = true;
       chunks = [];
+      finish(svcMsg(request._spLang || 'ru', 'Слишком большой запрос', 'Request too large'), null);
       return;
     }
     chunks.push(chunk);
@@ -533,13 +552,13 @@ function readBuffer(request, maxBytes, done) {
   request.on('end', function () {
     var lang = request._spLang || 'ru';
     if (tooBig) {
-      done(svcMsg(lang, 'Слишком большой запрос', 'Request too large'), null);
+      finish(svcMsg(lang, 'Слишком большой запрос', 'Request too large'), null);
       return;
     }
-    done(null, Buffer.concat(chunks));
+    finish(null, Buffer.concat(chunks));
   });
   request.on('error', function () {
-    done(svcMsg(request._spLang || 'ru', 'Ошибка соединения', 'Connection error'), null);
+    finish(svcMsg(request._spLang || 'ru', 'Ошибка соединения', 'Connection error'), null);
   });
 }
 
@@ -1544,7 +1563,7 @@ function handle(request, response) {
   var lang = detectLang(parsed, request);
   var errExpired = svcMsg(lang, 'Ссылка устарела', 'Link expired');
   var errNeedPost = svcMsg(lang, 'Нужен POST', 'POST required');
-  var errLocalOnly = svcMsg(lang, 'Доступно только приложению на телевизоре', 'Available only to the TV app');
+  var errLocalOnly = svcMsg(lang, 'Доступно только приложению на устройстве', 'Available only to the device app');
   request._spLang = lang;
 
   if (request.method === 'OPTIONS') {
@@ -1590,6 +1609,129 @@ function handle(request, response) {
       return;
     }
     send(response, 200, 'text/html; charset=utf-8', PAGE.replace(/__ROOM__/g, token));
+    return;
+  }
+
+  if (pathname === '/account' || pathname === '/account.html') {
+    if (!token || room !== token) {
+      send(response, 403, 'text/html; charset=utf-8', expiredHtml(lang));
+      return;
+    }
+    send(response, 200, 'text/html; charset=utf-8', ACCOUNT_PAGE.replace(/__ROOM__/g, token));
+    return;
+  }
+
+  var avatarMatch = pathname.match(/^\/avatars\/([a-z0-9_]+)\.png$/);
+  if (avatarMatch) {
+    if (!token || room !== token) {
+      send(response, 403, 'text/plain; charset=utf-8', '');
+      return;
+    }
+    try {
+      var avatarBytes = fs.readFileSync(__dirname + '/avatars/' + avatarMatch[1] + '.png');
+      send(response, 200, 'image/png', avatarBytes);
+    } catch (ignoreAvatar) {
+      send(response, 404, 'text/plain; charset=utf-8', '');
+    }
+    return;
+  }
+
+  if (pathname === '/api/account-state') {
+    if (!token || room !== token) {
+      sendJson(response, 403, { ok: false, error: errExpired });
+      return;
+    }
+    if (request.method === 'POST') {
+      if (!isLocalRequest(request)) {
+        sendJson(response, 403, { ok: false, error: 'Local only' });
+        return;
+      }
+      readBody(request, 512 * 1024, function (error, payload) {
+        if (error) {
+          sendJson(response, 400, { ok: false, error: error });
+          return;
+        }
+        var state = payload && typeof payload === 'object' ? payload.state : null;
+        if (!state || typeof state !== 'object' || Array.isArray(state)) {
+          sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Некорректное состояние', 'Invalid state') });
+          return;
+        }
+        accountState = state;
+        sendJson(response, 200, { ok: true });
+      });
+      return;
+    }
+    sendJson(response, 200, { ok: true, state: accountState });
+    return;
+  }
+
+  if (pathname === '/api/account-edit') {
+    if (request.method !== 'POST') {
+      sendJson(response, 405, { ok: false, error: errNeedPost });
+      return;
+    }
+    if (!token || room !== token) {
+      sendJson(response, 403, { ok: false, error: errExpired });
+      return;
+    }
+    readBody(request, 64 * 1024, function (error, payload) {
+      if (error) {
+        sendJson(response, 400, { ok: false, error: error });
+        return;
+      }
+      var patch = payload && typeof payload === 'object' ? payload.patch : null;
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        sendJson(response, 400, { ok: false, error: svcMsg(lang, 'Некорректные данные', 'Invalid data') });
+        return;
+      }
+      if (pendingAccountEdit) {
+        sendJson(response, 409, { ok: false, error: svcMsg(lang, 'Предыдущее сохранение ещё выполняется', 'Previous save is still in progress') });
+        return;
+      }
+      var editId = typeof payload.id === 'string' && payload.id ? payload.id.slice(0, 64) : ('e' + (++accountEditSeq));
+      pendingAccountEdit = { id: editId, patch: patch };
+      sendJson(response, 200, { ok: true, id: editId });
+    });
+    return;
+  }
+
+  if (pathname === '/api/pending-account') {
+    if (!isLocalRequest(request)) {
+      sendJson(response, 403, { ok: false, error: 'Local only' });
+      return;
+    }
+    if (!token || room !== token) {
+      sendJson(response, 403, { ok: false, error: errExpired });
+      return;
+    }
+    sendJson(response, 200, { ok: true, edit: pendingAccountEdit });
+    return;
+  }
+
+  if (pathname === '/api/ack-account') {
+    if (request.method !== 'POST') {
+      sendJson(response, 405, { ok: false, error: errNeedPost });
+      return;
+    }
+    if (!isLocalRequest(request)) {
+      sendJson(response, 403, { ok: false, error: 'Local only' });
+      return;
+    }
+    if (!token || room !== token) {
+      sendJson(response, 403, { ok: false, error: errExpired });
+      return;
+    }
+    readBody(request, 4096, function (error, payload) {
+      if (error) {
+        sendJson(response, 400, { ok: false, error: error });
+        return;
+      }
+      var ackId = payload && typeof payload.id === 'string' ? payload.id : '';
+      if (!ackId || (pendingAccountEdit && pendingAccountEdit.id === ackId)) {
+        pendingAccountEdit = null;
+      }
+      sendJson(response, 200, { ok: true });
+    });
     return;
   }
 
@@ -2449,6 +2591,8 @@ function startServer(callback, portOverride) {
       moduleActions = [];
       backup = null;
       pendingImport = null;
+      accountState = null;
+      pendingAccountEdit = null;
       playlistFiles = {};
       stopActiveNodeEngine();
       nodeModules = {};
@@ -2469,6 +2613,8 @@ function stopServer(callback) {
   moduleActions = [];
   backup = null;
   pendingImport = null;
+  accountState = null;
+  pendingAccountEdit = null;
   playlistFiles = {};
   stopActiveNodeEngine();
   stopExternalReturnWatch();
@@ -2754,177 +2900,6 @@ if (service) {
       message.respond(result);
     });
   });
-
-  service.register('webdavRequest', function (message) {
-    var params = message.payload || {};
-    performWebdavRequest(params, function (result) {
-      message.respond(result);
-    });
-  });
-}
-
-var WEBDAV_ALLOWED_METHODS = {
-  GET: true,
-  PUT: true,
-  MKCOL: true,
-  PROPFIND: true,
-  DELETE: true,
-  HEAD: true
-};
-
-var WEBDAV_ALLOWED_HEADERS = {
-  authorization: 'Authorization',
-  'content-type': 'Content-Type',
-  depth: 'Depth',
-  accept: 'Accept',
-  'if-match': 'If-Match',
-  'if-none-match': 'If-None-Match',
-  overwrite: 'Overwrite'
-};
-
-function isBlockedWebdavHost(hostname) {
-  var h = String(hostname || '').toLowerCase();
-  if (!h) return true;
-  if (h === 'localhost' || h === '::1' || h === '0.0.0.0') return true;
-  if (/^127\./.test(h) || /^169\.254\./.test(h)) return true;
-  return false;
-}
-
-function sanitizeWebdavHeaders(raw) {
-  var out = {};
-  if (!raw || typeof raw !== 'object') return out;
-  for (var key in raw) {
-    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
-    var canonical = WEBDAV_ALLOWED_HEADERS[String(key).toLowerCase()];
-    var val = raw[key];
-    if (!canonical || typeof val !== 'string' || val.length > 4096) continue;
-    out[canonical] = val;
-  }
-  return out;
-}
-
-function performWebdavRequest(params, cb, hop) {
-  hop = hop || 0;
-  var rawUrl = String((params && params.url) || '').trim();
-  var method = String((params && params.method) || 'GET').toUpperCase();
-  if (!WEBDAV_ALLOWED_METHODS[method]) {
-    cb({ returnValue: false, errorText: 'Unsupported WebDAV method' });
-    return;
-  }
-  var parsedUrl;
-  try {
-    parsedUrl = url.parse(rawUrl);
-  } catch (e) {
-    cb({ returnValue: false, errorText: 'Invalid WebDAV URL' });
-    return;
-  }
-  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-    cb({ returnValue: false, errorText: 'Only http/https WebDAV URLs are allowed' });
-    return;
-  }
-  if (isBlockedWebdavHost(parsedUrl.hostname)) {
-    cb({ returnValue: false, errorText: 'WebDAV host is not allowed' });
-    return;
-  }
-  var bodyBuf = null;
-  if (params && typeof params.bodyBase64 === 'string' && params.bodyBase64) {
-    bodyBuf = decodeBase64(params.bodyBase64);
-    if (!bodyBuf || bodyBuf.length > 8 * 1024 * 1024) {
-      cb({ returnValue: false, errorText: 'WebDAV body is too large or invalid' });
-      return;
-    }
-  }
-  var reqHeaders = sanitizeWebdavHeaders(params && params.headers);
-  if (!reqHeaders['User-Agent']) reqHeaders['User-Agent'] = 'sergPlayer-WebDAV/1.0';
-  if (bodyBuf && bodyBuf.length > 0) reqHeaders['Content-Length'] = bodyBuf.length;
-
-  var transport = parsedUrl.protocol === 'https:' ? https : http;
-  var defaultPort = parsedUrl.protocol === 'https:' ? 443 : 80;
-  var timeoutMs = Math.max(3000, Math.min(30000, Number((params && params.timeoutMs) || 15000)));
-  var options = {
-    protocol: parsedUrl.protocol,
-    hostname: parsedUrl.hostname,
-    port: parsedUrl.port || undefined,
-    path: parsedUrl.path || '/',
-    method: method,
-    headers: reqHeaders,
-    lookup: reachableLookup(Number(parsedUrl.port) || defaultPort)
-  };
-  if (parsedUrl.protocol === 'https:' && TLS_CA) {
-    options.ca = TLS_CA;
-  }
-
-  var done = false;
-  function finish(result) {
-    if (done) return;
-    done = true;
-    cb(result);
-  }
-
-  var req;
-  try {
-    req = transport.request(options, function (res) {
-      var status = res.statusCode || 0;
-      var loc = res.headers.location || '';
-      if (status >= 300 && status < 400 && loc && hop < 3) {
-        res.resume();
-        var nextUrl = url.resolve(rawUrl, loc);
-        var nextParsed = url.parse(nextUrl);
-        var sameHost = nextParsed.hostname === parsedUrl.hostname;
-        var nextHeaders = sameHost ? reqHeaders : sanitizeWebdavHeaders({});
-        done = true;
-        performWebdavRequest({
-          url: nextUrl,
-          method: (status === 307 || status === 308 || sameHost) ? method : 'GET',
-          headers: nextHeaders,
-          bodyBase64: (status === 307 || status === 308 || sameHost) && params ? params.bodyBase64 : undefined,
-          timeoutMs: timeoutMs
-        }, cb, hop + 1);
-        return;
-      }
-      var chunks = [];
-      var total = 0;
-      var tooBig = false;
-      res.on('data', function (chunk) {
-        if (tooBig) return;
-        total += chunk.length;
-        if (total > 8 * 1024 * 1024) {
-          tooBig = true;
-          try { res.destroy(); } catch (ignore) {}
-          finish({ returnValue: false, errorText: 'WebDAV response too large' });
-          return;
-        }
-        chunks.push(chunk);
-      });
-      res.on('end', function () {
-        if (done || tooBig) return;
-        var buf = Buffer.concat(chunks);
-        finish({
-          returnValue: true,
-          status: status,
-          etag: String(res.headers.etag || ''),
-          contentType: String(res.headers['content-type'] || ''),
-          bodyBase64: buf.toString('base64')
-        });
-      });
-      res.on('error', function (err) {
-        finish({ returnValue: false, errorText: String((err && err.message) || err) });
-      });
-    });
-  } catch (err) {
-    finish({ returnValue: false, errorText: String((err && err.message) || err) });
-    return;
-  }
-
-  req.setTimeout(timeoutMs, function () {
-    try { req.destroy(); } catch (ignore) {}
-    finish({ returnValue: false, errorText: 'WebDAV request timed out' });
-  });
-  req.on('error', function (err) {
-    finish({ returnValue: false, errorText: String((err && err.message) || err) });
-  });
-  if (bodyBuf && bodyBuf.length > 0) req.write(bodyBuf);
-  req.end();
 }
 
 function isPrivateLanHost(host) {

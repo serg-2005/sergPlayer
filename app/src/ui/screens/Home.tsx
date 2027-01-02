@@ -24,6 +24,31 @@ import { moduleRecords } from '../../modules/registry';
 import { moduleSettingValue, moduleSettingsVersion } from '../../modules/host-api';
 import { sources, getSource } from '../../store/sources';
 import { hasDialog, openDialog, toast } from '../../store/ui';
+import { player } from '../../media/player-state';
+import { activeProfile, onProfileSwitch } from '../../store/profiles';
+import { hasAdultPin } from '../../store/security';
+import { requireAdultPin } from '../components/Dialogs';
+import {
+  isAllowedForKidsCatalogItem,
+  isAllowedForKidsItem,
+  isAllowedForKidsMeta,
+  isAllowedForKidsRow,
+  isKidsProfileActive,
+} from '../../core/kids-filter';
+import {
+  DEFAULT_ROW_ORDER,
+  PRESET_CATEGORIES,
+  categoryLabel,
+  defaultCategoriesConfig,
+  readCategoriesConfig,
+  readViewMode,
+  rowLabel,
+  writeCategoriesConfig as writeStoredCategoriesConfig,
+  writeViewMode as writeStoredViewMode,
+  type CustomHomeCategory,
+  type HomeCategoriesConfig,
+} from '../../store/vitrine';
+import { markSyncDirty } from '../../data/sync-dirty';
 import { beginBusy, endBusy } from '../../store/busy';
 import {
   activeFavoriteEntries,
@@ -42,6 +67,7 @@ import {
 } from '../../store/history';
 import { parserForUrl } from '../../modules/registry';
 import { modulePage } from '../../core/module-pages';
+import { extractInfoHash, isLocalEphemeralStreamUrl } from '../../core/watch-identity';
 import { portalViewKey, rememberPortalView } from './portal-memory';
 import { playSingle } from '../navigation';
 import { navigate, resetRoute } from '../../core/router';
@@ -51,9 +77,6 @@ import { lang, t } from '../../core/i18n';
 import { settings } from '../../core/settings';
 import { EmptyState, ListRow, Spinner, Tile } from '../components/common';
 
-const VIEW_STORAGE_KEY = 'asp4.homeView';
-const ORDER_STORAGE_KEY = 'asp4.homeRowOrder.v1';
-const HOME_CATEGORIES_KEY = 'asp4.homeCategories.v1';
 const HOME_TILE_SCALE_KEY = 'asp4.homeTileScale';
 const HOME_FONT_SCALE_KEY = 'asp4.homeFontScale';
 const HOME_CACHE_KEY = 'asp4.homeCatalogCache.v1';
@@ -63,48 +86,9 @@ const VERTICAL_REPEAT_CADENCE_MS = 220;
 const VERTICAL_REPEAT_INSTANT_MS = 120;
 const VERTICAL_TAP_GUARD_MS = 0;
 
-/** Local showcase rows: by default they close the Home screen (after all catalog rows). */
-const LOCAL_ROW_IDS = ['local:favorites', 'local:watched'] as const;
-
-export const DEFAULT_ROW_ORDER = [
-  'movies',
-  'series',
-  'series_ru',
-  'series_int',
-  'cartoons',
-  'anime',
-  'tvshows',
-  'humor',
-  'top_rated',
-  'watching',
-  'uhd',
-  ...LOCAL_ROW_IDS,
-] as const;
-
 const TVSHOW_RE = /ток-?шоу|реалити|телешоу|тв-?шоу|передач|talk.?show|reality|game.?show/i;
 const DOC_EXCLUDE_RE = /(?:^|[^a-zа-яё0-9])(?:док\.?(?=$|[^a-zа-яё0-9])|документальн|documentary|научпоп|военная\s+при[её]мка|код\s+доступа|следствие\s+вели|загадки\s+века|тайны\s+мира|история\s+оружия|bbc\s*:|national\s+geographic|nat\s*geo|discovery\s*:)/i;
 const HUMOR_RE = /(?:^|[^a-zа-яё0-9])(?:юмор|stand\s*up|стендап|квн)(?=$|[^a-zа-яё0-9])|уральские\s+пельмени|камеди\s+клаб|comedy\s+club|женский\s+стендап|импровизаторы|однажды\s+в\s+россии|прожарка|что\s+было\s+дальше/i;
-
-function rowLabel(id: string, fallback?: string): string {
-  const keyMap: Record<string, string> = {
-    'local:watched': 'home.row.watched',
-    'local:favorites': 'home.row.favorites',
-    movies: 'home.row.movies',
-    series: 'home.row.series',
-    series_ru: 'home.row.series_ru',
-    series_int: 'home.row.series_int',
-    cartoons: 'home.row.cartoons',
-    anime: 'home.row.anime',
-    tvshows: 'home.row.tvshows',
-    humor: 'home.row.humor',
-    top_rated: 'home.row.top_rated',
-    watching: 'home.row.watching',
-    uhd: 'home.row.uhd',
-  };
-  const key = keyMap[id];
-  if (key) return t(key);
-  return fallback || id;
-}
 
 export interface CatalogItem {
   id: string;
@@ -122,6 +106,7 @@ export interface CatalogItem {
   country?: string;
   genres?: string;
   duration?: number;
+  age?: number;
   actors?: string[];
   actorProfiles?: { name: string; photo?: string; slug?: string; id?: string }[];
   directors?: string[];
@@ -160,125 +145,12 @@ interface HomeCatalogPayload {
 const homeCache = new Map<string, { at: number; data: HomeCatalogPayload }>();
 const topCache = new Map<string, { at: number; items: CatalogItem[] }>();
 
-interface CustomHomeCategory {
-  id: string;
-  label: string;
-  query?: string;
-  kind?: 'movie' | 'series';
-  ru?: boolean;
-}
-
-interface HomeCategoriesConfig {
-  order: string[];
-  hidden: string[];
-  custom: CustomHomeCategory[];
-}
-
-const PRESET_CATEGORIES: (CustomHomeCategory & { labelKey: string })[] = [
-  { id: 'preset:movies_ru', label: '', labelKey: 'home.preset.movies_ru', kind: 'movie', ru: true },
-  { id: 'preset:movies_int', label: '', labelKey: 'home.preset.movies_int', kind: 'movie', ru: false },
-  { id: 'preset:scifi', label: '', labelKey: 'home.preset.scifi', query: 'фантаст|фэнтези' },
-  { id: 'preset:action', label: '', labelKey: 'home.preset.action', query: 'боевик|триллер' },
-  { id: 'preset:comedy', label: '', labelKey: 'home.preset.comedy', query: 'комед' },
-  { id: 'preset:drama', label: '', labelKey: 'home.preset.drama', query: 'драм|мелодрам' },
-  { id: 'preset:crime', label: '', labelKey: 'home.preset.crime', query: 'детектив|криминал' },
-  { id: 'preset:horror', label: '', labelKey: 'home.preset.horror', query: 'ужас' },
-  { id: 'preset:family', label: '', labelKey: 'home.preset.family', query: 'мульт|семейн|анимац' },
-];
-
 const PRESET_MAP = new Map<string, CustomHomeCategory & { labelKey: string }>(
   PRESET_CATEGORIES.map((c) => [c.id, c]),
 );
 
-function categoryLabel(cat: CustomHomeCategory & { labelKey?: string }): string {
-  return cat.labelKey ? t(cat.labelKey) : cat.label;
-}
-
-function defaultCategoriesConfig(): HomeCategoriesConfig {
-  return { order: [...DEFAULT_ROW_ORDER], hidden: [], custom: [] };
-}
-
-function readCategoriesConfig(): HomeCategoriesConfig {
-  try {
-    const raw = localStorage.getItem(HOME_CATEGORIES_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<HomeCategoriesConfig>;
-      const custom: CustomHomeCategory[] = Array.isArray(parsed.custom)
-        ? parsed.custom.filter(
-            (c): c is CustomHomeCategory =>
-              Boolean(c && typeof c.id === 'string' && typeof c.label === 'string' && c.label.trim()),
-          )
-        : [];
-      const customIds = new Set(custom.map((c) => c.id));
-      const builtinIds = new Set<string>(DEFAULT_ROW_ORDER);
-      const hidden = Array.isArray(parsed.hidden)
-        ? parsed.hidden.filter((id): id is string => typeof id === 'string' && builtinIds.has(id))
-        : [];
-      const hiddenSet = new Set(hidden);
-      const order: string[] = [];
-      if (Array.isArray(parsed.order)) {
-        for (const id of parsed.order) {
-          if (typeof id !== 'string' || order.includes(id)) continue;
-          if (hiddenSet.has(id)) continue;
-          if (builtinIds.has(id) || PRESET_MAP.has(id) || customIds.has(id)) {
-            order.push(id);
-          }
-        }
-      }
-      for (const id of DEFAULT_ROW_ORDER) {
-        if (!hiddenSet.has(id) && !order.includes(id)) {
-          const isLocal = (LOCAL_ROW_IDS as readonly string[]).includes(id);
-          if (isLocal) {
-            order.push(id);
-          } else {
-            const firstLocalIdx = order.findIndex((x) => (LOCAL_ROW_IDS as readonly string[]).includes(x));
-            if (firstLocalIdx >= 0) order.splice(firstLocalIdx, 0, id);
-            else order.push(id);
-          }
-        }
-      }
-      // v2: local rows moved from the top to the end of Home (one-time migration
-      // of configs saved with the old default order).
-      if (!(parsed as { v?: number }).v) {
-        const rest = order.filter((id) => !(LOCAL_ROW_IDS as readonly string[]).includes(id));
-        const locals = LOCAL_ROW_IDS.filter((id) => order.includes(id));
-        order.splice(0, order.length, ...rest, ...locals);
-      }
-      return { order, hidden, custom };
-    }
-  } catch {
-    /* ignore */
-  }
-  // Migrate legacy row order if present.
-  try {
-    const legacy = localStorage.getItem(ORDER_STORAGE_KEY);
-    if (legacy) {
-      const parsedLegacy = JSON.parse(legacy);
-      const builtinIds = new Set<string>(DEFAULT_ROW_ORDER);
-      const order: string[] = [];
-      if (Array.isArray(parsedLegacy)) {
-        for (const id of parsedLegacy) {
-          if (typeof id === 'string' && builtinIds.has(id) && !order.includes(id)) order.push(id);
-        }
-      }
-      for (const id of DEFAULT_ROW_ORDER) {
-        if (!order.includes(id)) order.push(id);
-      }
-      const rest = order.filter((id) => !(LOCAL_ROW_IDS as readonly string[]).includes(id));
-      return { order: [...rest, ...LOCAL_ROW_IDS], hidden: [], custom: [] };
-    }
-  } catch {
-    /* ignore */
-  }
-  return defaultCategoriesConfig();
-}
-
 function writeCategoriesConfig(cfg: HomeCategoriesConfig): void {
-  try {
-    localStorage.setItem(HOME_CATEGORIES_KEY, JSON.stringify({ ...cfg, v: 2 }));
-  } catch {
-    /* ignore */
-  }
+  writeStoredCategoriesConfig({ ...cfg, updatedAt: Date.now() }, undefined, { markDirty: true, notify: false });
 }
 
 function matchesCustomCategory(item: CatalogItem, cat: CustomHomeCategory): boolean {
@@ -317,20 +189,9 @@ function buildCategoryPortalUrl(cat: CustomHomeCategory & { labelKey?: string })
   return `novinki://search?${qs.join('&')}`;
 }
 
-function readViewMode(): 'grid' | 'list' {
-  try {
-    return localStorage.getItem(VIEW_STORAGE_KEY) === 'list' ? 'list' : 'grid';
-  } catch {
-    return 'grid';
-  }
-}
-
 function writeViewMode(mode: 'grid' | 'list'): void {
-  try {
-    localStorage.setItem(VIEW_STORAGE_KEY, mode);
-  } catch {
-    /* ignore */
-  }
+  writeStoredViewMode(mode);
+  markSyncDirty();
 }
 
 function readClampedScale(key: string, min: number, max: number, def = 100): number {
@@ -550,6 +411,7 @@ export function toMediaItem(feedId: string, item: CatalogItem, catalogBase = '')
     country: item.country || undefined,
     genres: item.genres || undefined,
     durationMin: item.duration ? Number(item.duration) : undefined,
+    age: typeof item.age === 'number' && Number.isFinite(item.age) ? item.age : undefined,
     actors: Array.isArray(item.actors) && item.actors.length ? item.actors : undefined,
     actorProfiles,
     directors: Array.isArray(item.directors) && item.directors.length ? item.directors : undefined,
@@ -846,6 +708,18 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
   const catalogBase = resolveCatalogBase();
   const [view, setView] = useState<'grid' | 'list'>(readViewMode);
   const [categories, setCategories] = useState<HomeCategoriesConfig>(readCategoriesConfig);
+  useEffect(() => {
+    const reload = (): void => {
+      setCategories(readCategoriesConfig());
+      setView(readViewMode());
+    };
+    const off = onProfileSwitch(reload);
+    window.addEventListener('asp4-vitrine-changed', reload);
+    return () => {
+      off();
+      window.removeEventListener('asp4-vitrine-changed', reload);
+    };
+  }, []);
   const [homeTileScale, setHomeTileScale] = useState<number>(() => readClampedScale(HOME_TILE_SCALE_KEY, 60, 150, 100));
   const [homeFontScale, setHomeFontScale] = useState<number>(() => readClampedScale(HOME_FONT_SCALE_KEY, 75, 175, 100));
   const [reorderOpen, setReorderOpen] = useState(false);
@@ -962,6 +836,9 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
   const isHomeRoute = active;
   const reorderReturnFocus = useRef<HTMLElement | null>(null);
   const initialCardFocusedRef = useRef(false);
+  const lastHomeFocusRef = useRef<HTMLElement | null>(null);
+  const lastHomeItemIdRef = useRef<string>('');
+  const wasHomeRouteRef = useRef(isHomeRoute);
 
   useEffect(() => {
     if (!isHomeRoute && reorderOpen) setReorderOpen(false);
@@ -1044,43 +921,131 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     [categories.custom],
   );
 
+  const poolPosterMaps = useMemo(() => {
+    const byId = new Map<string, { id: string; poster: string; titleKey: string }>();
+    const byKpId = new Map<string, { id: string; poster: string; titleKey: string }>();
+    const byTitle = new Map<string, { id: string; poster: string }>();
+    for (const item of poolItems) {
+      const resolved = resolveCatalogAsset(catalogBase, item.poster);
+      const titleKey = normalizeSeriesKey(item.title);
+      if (resolved) {
+        byId.set(item.id, { id: item.id, poster: resolved, titleKey });
+        if (item.kpId) byKpId.set(String(item.kpId), { id: item.id, poster: resolved, titleKey });
+        if (titleKey && !byTitle.has(titleKey)) byTitle.set(titleKey, { id: item.id, poster: resolved });
+      } else {
+        // Still index cardId even when poster is missing so cross-TV watched items open the card.
+        if (item.kpId && !byKpId.has(String(item.kpId))) {
+          byKpId.set(String(item.kpId), { id: item.id, poster: '', titleKey });
+        }
+        if (titleKey && !byTitle.has(titleKey)) byTitle.set(titleKey, { id: item.id, poster: '' });
+      }
+    }
+    return { byId, byKpId, byTitle };
+  }, [poolItems, catalogBase]);
+
   const openWatchedItem = useCallback(
     (w: WatchedShowcaseItem) => {
-      if (w.cardId) {
+      const cur = focusedElement();
+      if (cur && cur.closest('.home-showcase') && !cur.closest('.row-order-backdrop')) {
+        lastHomeFocusRef.current = cur;
+        lastHomeItemIdRef.current =
+          cur.closest<HTMLElement>('[data-item-id]')?.getAttribute('data-item-id') || '';
+      }
+      const entry = w.entry;
+      const normTitle = normalizeSeriesKey(w.title);
+      const kpCandidates = [w.kpId, w.series?.kpId, entry?.kpId].filter(Boolean).map(String);
+      let resolvedCardId = w.cardId;
+      if (!resolvedCardId) {
+        for (const kp of kpCandidates) {
+          const hit = poolPosterMaps.byKpId.get(kp);
+          if (hit?.id) {
+            resolvedCardId = hit.id;
+            break;
+          }
+        }
+      }
+      if (!resolvedCardId && normTitle) {
+        const hit = poolPosterMaps.byTitle.get(normTitle);
+        if (hit?.id) resolvedCardId = hit.id;
+      }
+      if (resolvedCardId) {
         navigate({
           name: 'portal',
           sourceId: novinkiSourceId,
-          url: `novinki://item/top/${encodeURIComponent(w.cardId)}`,
+          url: `novinki://item/top/${encodeURIComponent(resolvedCardId)}`,
           title: w.title,
           categoryLabel: rowLabel('local:watched'),
         });
         return;
       }
-      const entry = w.entry;
-      if (entry?.list?.pageUrl) {
-        const source = getSource(entry.sourceId);
-        const canOpenPage =
-          Boolean(source) &&
-          (Boolean(parserForUrl(entry.list.pageUrl)) || Boolean(modulePage(entry.list.pageUrl)));
-        if (canOpenPage) {
-          rememberPortalView(portalViewKey(entry.sourceId, entry.list.pageUrl), {
-            itemId: entry.list.itemId || '',
+      const pageUrl = w.pageUrl || entry?.list?.pageUrl;
+      const resolveLocalSourceId = (): string => {
+        const direct = getSource(w.sourceId)?.id || (entry?.sourceId ? getSource(entry.sourceId)?.id : undefined);
+        if (direct) return direct;
+        if (pageUrl) {
+          const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(pageUrl);
+          if (schemeMatch) {
+            const scheme = `${schemeMatch[1].toLowerCase()}://`;
+            const byScheme = sources.value.find((s) => s.url.trim().toLowerCase().startsWith(scheme));
+            if (byScheme) return byScheme.id;
+          }
+          const byPrefix = sources.value.find((s) => s.url.trim() && pageUrl.startsWith(s.url.trim()));
+          if (byPrefix) return byPrefix.id;
+        }
+        return novinkiSourceId || sources.value[0]?.id || w.sourceId;
+      };
+      const resolvedSourceId = resolveLocalSourceId();
+      const resolvedSource = getSource(resolvedSourceId);
+      if (pageUrl) {
+        const isPersistentParser = Boolean(parserForUrl(pageUrl));
+        const isLiveModulePage = Boolean(modulePage(pageUrl));
+        if (isPersistentParser || isLiveModulePage) {
+          rememberPortalView(portalViewKey(resolvedSourceId, pageUrl), {
+            itemId: entry?.list?.itemId || '',
             scrollTop: 0,
             groupKey: '',
             filter: '',
           });
           navigate({
             name: 'portal',
-            sourceId: entry.sourceId,
-            url: entry.list.pageUrl,
-            title: entry.list.pageTitle || w.title,
+            sourceId: resolvedSourceId,
+            url: pageUrl,
+            title: entry?.list?.pageTitle || w.title,
             categoryLabel: rowLabel('local:watched'),
           });
           return;
         }
       }
+      const btih =
+        w.btih ||
+        w.series?.btih ||
+        entry?.btih ||
+        extractInfoHash(entry?.url) ||
+        extractInfoHash(pageUrl);
+      const isEphemeralEntry =
+        isLocalEphemeralStreamUrl(entry?.url) || Boolean(pageUrl && pageUrl.startsWith('module-items://'));
+      if (btih && (w.kind === 'series' || isEphemeralEntry)) {
+        playSingle(
+          {
+            id: entry?.itemId || `btih:${btih}`,
+            name: w.title,
+            url: `magnet:?xt=urn:btih:${btih}`,
+            logo: w.logo || entry?.logo,
+            group: entry?.group,
+            kind: 'movie',
+          },
+          resolvedSourceId,
+          resolvedSource?.name || t('history.title'),
+          0,
+          entry?.list,
+        );
+        return;
+      }
+      if (entry && isLocalEphemeralStreamUrl(entry.url)) {
+        navigate({ name: 'search', query: w.title });
+        return;
+      }
       if (entry) {
-        const source = getSource(entry.sourceId);
         playSingle(
           {
             id: entry.itemId,
@@ -1090,53 +1055,52 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
             group: entry.group,
             kind: entry.kind,
           },
-          entry.sourceId,
-          source?.name || t('history.title'),
+          resolvedSourceId,
+          resolvedSource?.name || t('history.title'),
           entry.position,
           entry.list,
         );
       }
     },
-    [novinkiSourceId],
+    [novinkiSourceId, poolPosterMaps],
   );
 
   const watchedList = watchedShowcaseEntries.value;
   const favEntries = activeFavoriteEntries.value;
+  const kidsMode = Boolean(activeProfile.value?.kids);
   const favKeySet = favoriteSet.value;
   const favNameSet = favoriteNameSet.value;
   const favIdSet = favoriteItemIdSet.value;
 
-  const poolPosterMaps = useMemo(() => {
-    const byId = new Map<string, { poster: string; titleKey: string }>();
-    const byKpId = new Map<string, { poster: string; titleKey: string }>();
-    const byTitle = new Map<string, string>();
-    for (const item of poolItems) {
-      const resolved = resolveCatalogAsset(catalogBase, item.poster);
-      if (!resolved) continue;
-      const titleKey = normalizeSeriesKey(item.title);
-      byId.set(item.id, { poster: resolved, titleKey });
-      if (item.kpId) byKpId.set(String(item.kpId), { poster: resolved, titleKey });
-      if (titleKey && !byTitle.has(titleKey)) byTitle.set(titleKey, resolved);
-    }
-    return { byId, byKpId, byTitle };
-  }, [poolItems, catalogBase]);
-
   const watchedCatalogItems = useMemo<CatalogItem[]>(() => {
-    const posterCompatible = (entry?: { poster: string; titleKey: string }, normTitle?: string): string | undefined => {
-      if (!entry) return undefined;
+    const posterCompatible = (
+      entry?: { id: string; poster: string; titleKey: string },
+      normTitle?: string,
+    ): string | undefined => {
+      if (!entry || !entry.poster) return undefined;
       if (!normTitle || !entry.titleKey) return entry.poster;
       if (entry.titleKey === normTitle || entry.titleKey.includes(normTitle) || normTitle.includes(entry.titleKey)) {
         return entry.poster;
       }
       return undefined;
     };
-    return watchedList.map((w) => {
+    return watchedList
+      .filter((w) => {
+        if (!kidsMode) return true;
+        return isAllowedForKidsMeta({
+          title: w.title,
+          name: w.entry?.name,
+          group: w.entry?.group,
+          kind: w.kind,
+        });
+      })
+      .map((w) => {
       const normTitle = normalizeSeriesKey(w.title);
       const catalogPoster =
         posterCompatible(w.cardId ? poolPosterMaps.byId.get(w.cardId) : undefined, normTitle) ||
         posterCompatible(w.series?.kpId ? poolPosterMaps.byKpId.get(String(w.series.kpId)) : undefined, normTitle) ||
         posterCompatible(w.entry?.kpId ? poolPosterMaps.byKpId.get(String(w.entry.kpId)) : undefined, normTitle) ||
-        (normTitle ? poolPosterMaps.byTitle.get(normTitle) : undefined);
+        (normTitle ? poolPosterMaps.byTitle.get(normTitle)?.poster || undefined : undefined);
       const fallbackPoster = catalogPoster || resolveCatalogAsset(catalogBase, w.logo);
       return {
         id: w.id,
@@ -1156,12 +1120,13 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
         localOpen: () => openWatchedItem(w),
       };
     });
-  }, [watchedList, poolPosterMaps, openWatchedItem, lang.value]);
+  }, [watchedList, poolPosterMaps, openWatchedItem, lang.value, kidsMode]);
 
   const favoriteCatalogAll = useMemo<CatalogItem[]>(() => {
     const parserFavs = favEntries.filter((f) => f.category === 'parsers');
     const list = parserFavs.length ? parserFavs : favEntries;
     return list
+      .filter((fav) => (!kidsMode ? true : isAllowedForKidsItem(fav.item)))
       .slice()
       .sort((a, b) => b.addedAt - a.addedAt)
       .map((fav) => ({
@@ -1190,7 +1155,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
           }
         },
       }));
-  }, [favEntries]);
+  }, [favEntries, kidsMode]);
 
   const orderedRows = useMemo(() => {
     const rows = state.payload?.rows || [];
@@ -1203,7 +1168,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
       inferLowQualityFromCatalogItem(item) || probedCatalogQuality.get(item.id) || '';
 
     const decorateCatalogRow = (_feedId: string, list: CatalogItem[]): CatalogItem[] =>
-      list.map((item) => {
+      (kidsMode ? list.filter((it) => isAllowedForKidsCatalogItem(it)) : list).map((item) => {
         const badQ = resolveBadQuality(item);
         const cleanBadge = stripLowQualityFromBadge(item.badge);
         return {
@@ -1217,6 +1182,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
 
     for (const id of categories.order) {
       if (hiddenSet.has(id)) continue;
+      if (kidsMode && !isAllowedForKidsRow(id, customMap.get(id))) continue;
       if (id === 'local:watched') {
         ordered.push({
           id: 'local:watched',
@@ -1239,7 +1205,9 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
       }
       const customDef = PRESET_MAP.get(id) || customMap.get(id);
       if (customDef) {
-        const matched = poolItems.filter((item) => matchesCustomCategory(item, customDef));
+        const matched = poolItems.filter(
+          (item) => matchesCustomCategory(item, customDef) && (!kidsMode || isAllowedForKidsCatalogItem(item)),
+        );
         ordered.push({
           id: customDef.id,
           label: categoryLabel(customDef),
@@ -1266,6 +1234,10 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
           const dropped = found.items.length - items.length;
           total = dropped > 0 ? Math.max(items.length, found.total - dropped) : found.total;
         }
+        if (kidsMode) {
+          items = items.filter((it) => isAllowedForKidsCatalogItem(it));
+          total = items.length;
+        }
         ordered.push({
           ...found,
           total,
@@ -1279,6 +1251,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
         const matched = poolItems.filter((item) => {
           const text = [item.title, item.genres].filter(Boolean).join(' ');
           if (item.kind === 'humor' || DOC_EXCLUDE_RE.test(text) || HUMOR_RE.test(text)) return false;
+          if (kidsMode && !isAllowedForKidsCatalogItem(item)) return false;
           return item.kind === 'tvshow' || (item.genres && TVSHOW_RE.test(item.genres));
         });
         ordered.push({
@@ -1292,7 +1265,9 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
       }
       if (id === 'humor') {
         const matched = poolItems.filter(
-          (item) => item.kind === 'humor' || HUMOR_RE.test([item.title, item.genres].filter(Boolean).join(' ')),
+          (item) =>
+            (item.kind === 'humor' || HUMOR_RE.test([item.title, item.genres].filter(Boolean).join(' '))) &&
+            (!kidsMode || isAllowedForKidsCatalogItem(item)),
         );
         ordered.push({
           id: 'humor',
@@ -1305,10 +1280,13 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     }
     for (const rest of byId.values()) {
       if (!hiddenSet.has(rest.id) && !categories.order.includes(rest.id)) {
+        if (kidsMode && !isAllowedForKidsRow(rest.id)) continue;
+        const restItems = decorateCatalogRow(rest.id, rest.items);
         ordered.push({
           ...rest,
+          total: kidsMode ? restItems.length : rest.total,
           label: rowLabel(rest.id, rest.label),
-          items: decorateCatalogRow(rest.id, rest.items),
+          items: restItems,
         });
       }
     }
@@ -1323,22 +1301,49 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
     novinkiSourceId,
     probedQualityTick,
     lang.value,
+    kidsMode,
   ]);
 
   const availableToAdd = useMemo(() => {
     const active = new Set(categories.order);
     const hiddenBuiltins = categories.hidden
-      .filter((id) => !active.has(id))
+      .filter((id) => !active.has(id) && (!kidsMode || isAllowedForKidsRow(id)))
       .map((id) => ({
         id,
         label: rowLabel(id, state.payload?.rows.find((r) => r.id === id)?.label),
       }));
-    const inactivePresets = PRESET_CATEGORIES.filter((p) => !active.has(p.id)).map((p) => ({
+    const inactivePresets = PRESET_CATEGORIES.filter(
+      (p) => !active.has(p.id) && (!kidsMode || isAllowedForKidsRow(p.id)),
+    ).map((p) => ({
       id: p.id,
       label: categoryLabel(p),
     }));
     return [...hiddenBuiltins, ...inactivePresets];
-  }, [categories, state.payload, lang.value]);
+  }, [categories, state.payload, lang.value, kidsMode]);
+
+  const openReorder = useCallback(() => {
+    if (isKidsProfileActive()) {
+      if (hasAdultPin()) {
+        requireAdultPin(() => setReorderOpen(true), { alwaysPrompt: true });
+      } else {
+        toast(t('profiles.kidsRestricted'), 'info', 2500);
+      }
+      return;
+    }
+    setReorderOpen(true);
+  }, []);
+
+  const openRestrictedRoute = useCallback((name: 'modules' | 'sources') => {
+    if (isKidsProfileActive()) {
+      if (hasAdultPin()) {
+        requireAdultPin(() => resetRoute({ name }), { alwaysPrompt: true });
+      } else {
+        toast(t('profiles.kidsRestricted'), 'info', 2500);
+      }
+      return;
+    }
+    resetRoute({ name });
+  }, []);
 
   const recoverModalFocus = useCallback((preferredRow?: HTMLElement | null) => {
     window.requestAnimationFrame(() => {
@@ -1473,6 +1478,12 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
 
   const openItem = useCallback(
     (feedId: string, item: CatalogItem) => {
+      const cur = focusedElement();
+      if (cur && cur.closest('.home-showcase') && !cur.closest('.row-order-backdrop')) {
+        lastHomeFocusRef.current = cur;
+        lastHomeItemIdRef.current =
+          cur.closest<HTMLElement>('[data-item-id]')?.getAttribute('data-item-id') || '';
+      }
       const resolvedFeed = feedId.startsWith('preset:') || feedId.startsWith('custom:') ? 'top' : feedId;
       const customDef = PRESET_MAP.get(feedId) || customMap.get(feedId);
       const catLabel = customDef ? categoryLabel(customDef) : rowLabel(feedId);
@@ -1729,6 +1740,47 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
   }, [isHomeRoute, reorderOpen, orderedRows.length, view, focusRowTile]);
 
   useEffect(() => {
+    const wasHome = wasHomeRouteRef.current;
+    wasHomeRouteRef.current = isHomeRoute;
+    if (!isHomeRoute || wasHome) return;
+    if (reorderOpen || hasDialog() || player.value.open) return;
+
+    const restore = (): boolean => {
+      if (hasDialog() || player.value.open || reorderOpen) return true;
+      if (isPagedGrid) applyTrackPosition(activeRowIndexRef.current, true);
+      const savedEl = lastHomeFocusRef.current;
+      if (savedEl && document.contains(savedEl) && !savedEl.closest('[aria-hidden="true"]')) {
+        focusElement(savedEl);
+        return true;
+      }
+      const savedId = lastHomeItemIdRef.current;
+      if (savedId) {
+        const nodes = document.querySelectorAll<HTMLElement>('.home-showcase [data-item-id]');
+        for (let i = 0; i < nodes.length; i++) {
+          if (nodes[i].getAttribute('data-item-id') === savedId) {
+            const target = nodes[i].matches('[data-focusable]')
+              ? nodes[i]
+              : nodes[i].querySelector<HTMLElement>('[data-focusable]');
+            if (target) {
+              focusElement(target);
+              return true;
+            }
+          }
+        }
+      }
+      if (isPagedGrid) return focusRowTile(activeRowIndexRef.current);
+      return false;
+    };
+
+    restore();
+    const raf = window.requestAnimationFrame(() => {
+      const cur = focusedElement();
+      if (!cur || !cur.closest('.home-showcase')) restore();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isHomeRoute, reorderOpen, isPagedGrid, applyTrackPosition, focusRowTile]);
+
+  useEffect(() => {
     if (!isPagedGrid || !rowSignature) return;
     const sig = `${rowSignature}#${reloadTick}`;
     if (preloadedSigRef.current === sig) return;
@@ -1814,7 +1866,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
             {view === 'grid' ? <List size={18} /> : <LayoutGrid size={18} />}
             {view === 'grid' ? t('home.list') : t('home.grid')}
           </button>
-          <button class="btn portal-footer-btn" data-focusable onClick={() => setReorderOpen(true)}>
+          <button class="btn portal-footer-btn" data-focusable onClick={openReorder}>
             <ArrowUpDown size={18} /> {t('home.categories')}
           </button>
           <button
@@ -1885,10 +1937,10 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
           text={t('home.noCatalogText')}
         >
           <div class="home-toolbar-group" style={{ justifyContent: 'center' }}>
-            <button class="btn primary" data-focusable data-autofocus onClick={() => resetRoute({ name: 'modules' })}>
+            <button class="btn primary" data-focusable data-autofocus onClick={() => openRestrictedRoute('modules')}>
               {t('nav.modules')}
             </button>
-            <button class="btn" data-focusable onClick={() => resetRoute({ name: 'sources' })}>
+            <button class="btn" data-focusable onClick={() => openRestrictedRoute('sources')}>
               {t('nav.sources')}
             </button>
           </div>
@@ -1912,10 +1964,10 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
             >
               <RefreshCw size={18} /> {t('home.retry')}
             </button>
-            <button class="btn" data-focusable onClick={() => resetRoute({ name: 'modules' })}>
+            <button class="btn" data-focusable onClick={() => openRestrictedRoute('modules')}>
               {t('nav.modules')}
             </button>
-            <button class="btn" data-focusable onClick={() => resetRoute({ name: 'sources' })}>
+            <button class="btn" data-focusable onClick={() => openRestrictedRoute('sources')}>
               {t('nav.sources')}
             </button>
           </div>
@@ -1927,7 +1979,7 @@ export const HomeScreen = memo(function HomeScreen({ active = true }: { active?:
           text={t('home.hiddenText')}
         >
           <div class="home-toolbar-group" style={{ justifyContent: 'center' }}>
-            <button class="btn primary" data-focusable data-autofocus onClick={() => setReorderOpen(true)}>
+            <button class="btn primary" data-focusable data-autofocus onClick={openReorder}>
               <Plus size={18} /> {t('home.setupCategories')}
             </button>
             <button class="btn" data-focusable onClick={resetRowOrder}>

@@ -21,8 +21,9 @@ import { lang, localizeText, t } from '../core/i18n';
 import { toast } from '../store/ui';
 import { activeFavoriteEntries, favorites, sanitizeFavoriteEntry, setFavoriteEntries } from '../store/favorites';
 import { deletePlaylistCache } from './cache';
-import { history, sanitizeSeriesProgressList, seriesProgress } from '../store/history';
-import { activeProfiles, profileStorageKey } from '../store/profiles';
+import { flushHistoryPersist, history, sanitizeSeriesProgressList, seriesProgress } from '../store/history';
+import { profileStorageKey } from '../store/profiles';
+import { markSyncDirty } from './sync-dirty';
 import { exportProfileSkipRanges, importProfileSkipRanges, type SeriesSkipPrefMap } from '../media/series-skip-prefs';
 import { exportProfileTrackPrefs, importProfileTrackPrefs, type SeriesTrackPrefMap } from '../media/series-track-prefs';
 import {
@@ -336,6 +337,8 @@ function normaliseSource(raw: unknown): SourceConfig | null {
 
 /** Builds the backup zip for the given selection. */
 export async function buildBackup(selection: BackupSelection): Promise<Uint8Array> {
+  // Persist pending watch timecodes before taking the snapshot.
+  flushHistoryPersist();
   const manifest: BackupManifest = {
     schema: 1,
     app: 'sergPlayer',
@@ -394,8 +397,14 @@ export async function buildBackup(selection: BackupSelection): Promise<Uint8Arra
       files['series-tracks.json'] = encode(trackSnap);
     }
   }
-  if ((selection.favorites || selection.history) && activeProfiles.value.length > 1) {
-    files['profiles-sync.json'] = encode(exportAllProfilesSyncArchive());
+  if (selection.favorites || selection.history) {
+    files['profiles-sync.json'] = encode(
+      exportAllProfilesSyncArchive({
+        stripPin: true,
+        includeFavorites: selection.favorites,
+        includeHistory: selection.history,
+      }),
+    );
   }
 
   return zipSync(files, { level: 6 });
@@ -518,87 +527,102 @@ export async function restoreBackup(bytes: Uint8Array, deps?: HostApiDeps): Prom
     await Promise.all(restoredSourceIds.map((id) => deletePlaylistCache(id).catch(() => undefined)));
   }
 
-  // 4. Favorites / history replace the current signals and persist.
-  if (files['favorites.json']) {
-    const list = readJsonArray(files['favorites.json']).filter((value): value is string => typeof value === 'string');
-    favorites.value = list;
-    try {
-      localStorage.setItem(profileStorageKey('asp4.favorites.v1'), JSON.stringify(list));
-    } catch {
-      /* quota — the in-memory signal is still updated */
-    }
-    const keySet = new Set(list);
-    if (files['favorite-items.json']) {
-      const entries = readJsonArray(files['favorite-items.json'])
-        .map((raw) => sanitizeFavoriteEntry(raw))
-        .filter((entry): entry is FavoriteEntry => !!entry && keySet.has(entry.key));
-      setFavoriteEntries(entries);
-    } else {
-      setFavoriteEntries(activeFavoriteEntries.value.filter((entry) => keySet.has(entry.key)));
-    }
-    result.favorites = true;
-  }
-  if (files['history.json']) {
-    const list = readJsonArray(files['history.json'])
-      .filter(
-        (entry): entry is HistoryEntry =>
-          !!entry && typeof entry === 'object' && typeof (entry as HistoryEntry).key === 'string',
-      )
-      .slice(0, 100);
-    history.value = list;
-    try {
-      localStorage.setItem(profileStorageKey('asp4.history.v1'), JSON.stringify(list));
-    } catch {
-      /* quota — the in-memory signal is still updated */
-    }
-    result.history = true;
-  }
-  if (files['series-progress.json']) {
-    const spList = sanitizeSeriesProgressList(readJsonArray(files['series-progress.json']));
-    seriesProgress.value = spList;
-    try {
-      localStorage.setItem(profileStorageKey('asp4.seriesProgress.v1'), JSON.stringify(spList));
-    } catch {
-      /* quota — the in-memory signal is still updated */
-    }
-  } else if (files['history.json']) {
-    seriesProgress.value = [];
-    try {
-      localStorage.setItem(profileStorageKey('asp4.seriesProgress.v1'), '[]');
-    } catch {
-      /* quota — the in-memory signal is still updated */
-    }
-  }
-  if (files['series-skip-ranges.json']) {
-    try {
-      const parsed = JSON.parse(strFromU8(files['series-skip-ranges.json'])) as SeriesSkipPrefMap;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        importProfileSkipRanges(parsed);
-      }
-    } catch {
-      /* ignore broken skip-ranges entry */
-    }
-  }
-  if (files['series-tracks.json']) {
-    try {
-      const parsed = JSON.parse(strFromU8(files['series-tracks.json'])) as SeriesTrackPrefMap;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        importProfileTrackPrefs(parsed);
-      }
-    } catch {
-      /* ignore broken tracks entry */
-    }
-  }
+  // 4. Favorites / history: prefer the multi-profile archive so data is
+  //    merged into each owning profile instead of leaking into the active one.
+  let multiProfileApplied = false;
   if (files['profiles-sync.json']) {
     try {
       const parsed = JSON.parse(strFromU8(files['profiles-sync.json'])) as unknown;
       if (isMultiProfileSyncArchive(parsed)) {
-        applyAllProfilesSyncArchive(parsed, 'merge');
+        applyAllProfilesSyncArchive(parsed, 'merge', {
+          forceMetadata: true,
+          preserveExistingPin: true,
+          markDirty: true,
+        });
+        multiProfileApplied = true;
+        result.favorites = Boolean(files['favorites.json']);
+        result.history = Boolean(files['history.json']);
       }
     } catch {
-      /* ignore broken profiles archive */
+      /* fall back to legacy root single-profile files */
     }
   }
+  if (!multiProfileApplied) {
+    if (files['favorites.json']) {
+      const list = readJsonArray(files['favorites.json']).filter((value): value is string => typeof value === 'string');
+      favorites.value = list;
+      try {
+        localStorage.setItem(profileStorageKey('asp4.favorites.v1'), JSON.stringify(list));
+        // Clear stale tombstones so restored items are not filtered out by a later sync/merge.
+        localStorage.removeItem(profileStorageKey('asp4.favorites.tombstones.v1'));
+      } catch {
+        /* quota — the in-memory signal is still updated */
+      }
+      const keySet = new Set(list);
+      if (files['favorite-items.json']) {
+        const entries = readJsonArray(files['favorite-items.json'])
+          .map((raw) => sanitizeFavoriteEntry(raw))
+          .filter((entry): entry is FavoriteEntry => !!entry && keySet.has(entry.key));
+        setFavoriteEntries(entries);
+      } else {
+        setFavoriteEntries(activeFavoriteEntries.value.filter((entry) => keySet.has(entry.key)));
+      }
+      result.favorites = true;
+    }
+    if (files['history.json']) {
+      const list = readJsonArray(files['history.json'])
+        .filter(
+          (entry): entry is HistoryEntry =>
+            !!entry && typeof entry === 'object' && typeof (entry as HistoryEntry).key === 'string',
+        )
+        .slice(0, 100);
+      history.value = list;
+      try {
+        localStorage.setItem(profileStorageKey('asp4.history.v1'), JSON.stringify(list));
+        localStorage.removeItem(profileStorageKey('asp4.watch.tombstones.v1'));
+      } catch {
+        /* quota — the in-memory signal is still updated */
+      }
+      result.history = true;
+    }
+    if (files['series-progress.json']) {
+      const spList = sanitizeSeriesProgressList(readJsonArray(files['series-progress.json']));
+      seriesProgress.value = spList;
+      try {
+        localStorage.setItem(profileStorageKey('asp4.seriesProgress.v1'), JSON.stringify(spList));
+      } catch {
+        /* quota — the in-memory signal is still updated */
+      }
+    } else if (files['history.json']) {
+      seriesProgress.value = [];
+      try {
+        localStorage.setItem(profileStorageKey('asp4.seriesProgress.v1'), '[]');
+      } catch {
+        /* quota — the in-memory signal is still updated */
+      }
+    }
+    if (files['series-skip-ranges.json']) {
+      try {
+        const parsed = JSON.parse(strFromU8(files['series-skip-ranges.json'])) as SeriesSkipPrefMap;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          importProfileSkipRanges(parsed, {});
+        }
+      } catch {
+        /* ignore broken skip-ranges entry */
+      }
+    }
+    if (files['series-tracks.json']) {
+      try {
+        const parsed = JSON.parse(strFromU8(files['series-tracks.json'])) as SeriesTrackPrefMap;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          importProfileTrackPrefs(parsed);
+        }
+      } catch {
+        /* ignore broken tracks entry */
+      }
+    }
+  }
+  if (result.favorites || result.history) markSyncDirty();
 
   // 5. Modules: built-ins are skipped, the rest installed via installModuleRecord.
   const moduleNames = Object.keys(files)

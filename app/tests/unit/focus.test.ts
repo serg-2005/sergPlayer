@@ -457,6 +457,10 @@ describe('overlay focus trapping, Tab wrap, hover isolation, and recovery', () =
   let root: HTMLDivElement;
   let stopInput: () => void;
 
+  beforeEach(() => {
+    root = document.createElement('div');
+  });
+
   afterEach(() => {
     stopInput?.();
     root?.remove();
@@ -465,7 +469,6 @@ describe('overlay focus trapping, Tab wrap, hover isolation, and recovery', () =
 
   it('traps Tab, ignores external hoverFocus, skips hidden overlays, and recovers when focused button disables', () => {
     stopInput = installInput();
-    root = document.createElement('div');
 
     const content = document.createElement('main');
     content.setAttribute('data-nav-scope', 'content');

@@ -1,4 +1,5 @@
 import type { MediaItem, PlaybackListContext } from '../data/models';
+import { markSyncDirty } from '../data/sync-dirty';
 import type { PlayerTrack } from './player-state';
 
 import { profileStorageKey } from '../store/profiles';
@@ -156,6 +157,7 @@ export function saveSeriesTrackPref(
   key: string,
   patch: { audio?: SavedAudioPref; subtitle?: SavedSubtitlePref },
 ): void {
+  markSyncDirty();
   if (!key) return;
   const map = readPrefMap();
   const prev = map[key];

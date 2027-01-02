@@ -6,6 +6,7 @@ import { settings } from '../core/settings';
 import { normalizeGithubUrl, resolveUrl } from '../core/utils';
 import { resolveModulePage } from '../core/module-pages';
 import { t } from '../core/i18n';
+import { isAllowedForKidsItem, isKidsProfileActive } from '../core/kids-filter';
 import { LruMap } from '../core/lru';
 
 export interface PortalPage {
@@ -36,10 +37,18 @@ export interface PortalPage {
 
 const cache = new LruMap<string, PortalPage>(40);
 
+function filterPageForActiveProfile(page: PortalPage): PortalPage {
+  if (!isKidsProfileActive()) return page;
+  const items = page.items.filter((item) => isAllowedForKidsItem(item));
+  if (items.length === page.items.length) return page;
+  return { ...page, items };
+}
+
 export function peekPortalPage(url: string): PortalPage | undefined {
   const injected = resolveModulePage(url);
-  if (injected) return injected;
-  return cache.get(normalizeGithubUrl(resolveUrl(url)));
+  if (injected) return filterPageForActiveProfile(injected);
+  const cached = cache.get(normalizeGithubUrl(resolveUrl(url)));
+  return cached ? filterPageForActiveProfile(cached) : undefined;
 }
 
 /**
@@ -55,11 +64,11 @@ export async function loadPortalPage(
   // A module may have pushed this list (e.g. the files inside a torrent):
   // it is already materialised, no fetch or engine needed.
   const injected = resolveModulePage(url);
-  if (injected) return injected;
+  if (injected) return filterPageForActiveProfile(injected);
   const absolute = normalizeGithubUrl(resolveUrl(url));
   if (!options.force) {
     const cached = cache.get(absolute);
-    if (cached) return cached;
+    if (cached) return filterPageForActiveProfile(cached);
   }
 
   const started = performance.now();
@@ -74,7 +83,7 @@ export async function loadPortalPage(
     logger.info('portal', `${page.title}: ${page.items.length} элементов за ${Math.round(performance.now() - started)} мс`, {
       parser: direct.id,
     });
-    return page;
+    return filterPageForActiveProfile(page);
   }
 
   // (b) Download the payload and sniff the format through the engine registry.
@@ -95,7 +104,7 @@ export async function loadPortalPage(
   logger.info('portal', `${page.title}: ${page.items.length} элементов за ${Math.round(performance.now() - started)} мс`, {
     warnings: page.warnings,
   });
-  return page;
+  return filterPageForActiveProfile(page);
 }
 
 /** Sets (or removes, for an empty value) one query parameter of a page URL. */

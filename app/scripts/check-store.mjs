@@ -35,10 +35,19 @@ const FORBIDDEN = [
 const FORBIDDEN_CLEAN_MODULE_IDS = ['sp.net.edge', 'sp.torrserve'];
 const FORBIDDEN_CLEAN_PREFIXES = ['sp.parser.', 'sp.searcher.', 'sp.balancer.'];
 
+// First-party encrypted profile-sync backend (legal core feature; not a parser or bypass proxy).
+const ALLOWED_CLOUD_SYNC_HOSTS = [
+  'sergplayer-auth.sergplayer-cloud.workers.dev',
+  'sergplayer-sync.sergplayer-cloud.workers.dev',
+];
+
 let failed = false;
 const files = readdirSync(ASSETS).filter((name) => name.endsWith('.js') || name.endsWith('.css'));
 for (const name of files) {
-  const text = readFileSync(join(ASSETS, name), 'utf8').toLowerCase();
+  let text = readFileSync(join(ASSETS, name), 'utf8').toLowerCase();
+  for (const host of ALLOWED_CLOUD_SYNC_HOSTS) {
+    text = text.split(host).join('');
+  }
   for (const [needle, label] of FORBIDDEN) {
     if (text.includes(needle.toLowerCase())) {
       console.error(`store guard: ${label} found in assets/${name} ("${needle}")`);

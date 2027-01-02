@@ -1,8 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { signal } from '@preact/signals';
+import { effect, signal } from '@preact/signals';
 import { Lock } from 'lucide-preact';
-import { closeDialog, hasDialog, toast } from '../store/ui';
+import { closeDialog, dialogStack, hasDialog, openDialog, toast } from '../store/ui';
 import { activateAppWindow, exitApp } from '../core/platform';
 import { focusedElement, focusFirst, setActiveScope } from '../core/focus';
 import { installInput, pushKeyHandler, setActionHandler } from '../core/input';
@@ -17,8 +17,9 @@ import { gates } from '../modules/registry';
 import type { GateDef } from '../modules/types';
 import { AppShell } from './AppShell';
 import { DialogLayer, openProfileSwitcherDialog } from './components/Dialogs';
-import { activeProfiles, profilesRegistry } from '../store/profiles';
-import { initAutoWebdavSync } from '../data/webdav-sync';
+import { activeProfile, activeProfileId, activeProfiles, profilesRegistry, switchProfile, verifyProfilePin } from '../store/profiles';
+import { getPinLockoutRemainingSec, lockAdult } from '../store/security';
+import { initAutoCloudSync } from '../data/cloud-sync';
 import { PlayerLayer } from './components/PlayerLayer';
 import { Toasts } from './Toasts';
 import { Screensaver } from './components/Screensaver';
@@ -26,10 +27,14 @@ import { Snowfall } from './components/Snowfall';
 import { BusyProgressStage, CatButterflyPreloader } from './components/CatButterflyPreloader';
 import { TermsGate } from './components/TermsGate';
 import { termsAccepted } from '../core/legal';
+import { profileDeletionNotices } from '../store/profile-deletions';
+import { deviceRemovalNotice } from '../store/device-removal';
 
 /** Gate currently blocking the app (null = unlocked). */
 const lockGate = signal<GateDef | null>(null);
+const startupProfileLocked = signal<boolean>(false);
 let askedProfileThisSession = false;
+let appliedStartupProfile = false;
 
 let gateRun: Promise<void> | null = null;
 
@@ -173,12 +178,14 @@ export function App(): JSX.Element {
     const onRelaunch = (): void => {
       // appinfo.json declares handlesRelaunch: true, so webOS expects the app to
       // explicitly activate its window when launched again from the menu.
+      lockAdult();
       activateAppWindow();
       void runGates();
     };
     document.addEventListener('webOSRelaunch', onRelaunch);
     const onVisible = (): void => {
-      if (document.visibilityState === 'visible') void runGates();
+      if (document.visibilityState === 'hidden') lockAdult();
+      else if (document.visibilityState === 'visible') void runGates();
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
@@ -212,7 +219,7 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (playerOpen.value) {
       if (!player.value.resumeOffer) setActiveScope('overlay', { focus: false });
-    } else {
+    } else if (!hasDialog()) {
       setActiveScope('content');
     }
   }, [playerOpen.value]);
@@ -224,11 +231,133 @@ export function App(): JSX.Element {
   }, [lockGate.value]);
 
   useEffect(() => {
+    const offNotice = effect(() => {
+      if (lockGate.value || !accepted) return;
+      const notice = profileDeletionNotices.value[0];
+      if (!notice) return;
+      const stack = dialogStack.value;
+      const already = stack.some(
+        (d) => d.kind === 'profileDeletedNotice' && d.noticeId === notice.noticeId,
+      );
+      if (already) return;
+      // Queue one profile deletion notice at a time so closing one never leaves a stale duplicate underneath.
+      if (stack.some((d) => d.kind === 'profileDeletedNotice')) return;
+      openDialog({
+        kind: 'profileDeletedNotice',
+        noticeId: notice.noticeId,
+        profileId: notice.profileId,
+        profileName: notice.profileName,
+        fromDevice: notice.fromDevice,
+      });
+    });
+    return () => offNotice();
+  }, [accepted]);
+
+  useEffect(() => {
+    let lastKey = '';
+    const offNotice = effect(() => {
+      if (lockGate.value || !accepted) return;
+      const notice = deviceRemovalNotice.value;
+      if (!notice) {
+        lastKey = '';
+        return;
+      }
+      const key = `${notice.at}:${notice.fromDevice}`;
+      if (key === lastKey) return;
+      if (dialogStack.value.some((d) => d.kind === 'deviceRemovedNotice')) return;
+      lastKey = key;
+      openDialog({ kind: 'deviceRemovedNotice', fromDevice: notice.fromDevice });
+    });
+    return () => offNotice();
+  }, [accepted]);
+
+  useEffect(() => {
     if (!accepted || lockGate.value) return;
-    initAutoWebdavSync();
+    initAutoCloudSync();
+    const promptStartupPin = (target: ReturnType<typeof activeProfile.peek>): void => {
+      startupProfileLocked.value = true;
+      requestAnimationFrame(() => {
+        openDialog({
+          kind: 'input',
+          title: t('profiles.pinEnter', { name: target.name }),
+          value: '',
+          password: true,
+          numeric: true,
+          maxLength: 4,
+          language: 'en',
+          onApply: (entered) => {
+            const wait = getPinLockoutRemainingSec();
+            if (wait > 0) {
+              toast(t('profiles.pinLockedWait', { sec: wait }), 'error', 2500);
+              return false;
+            }
+            if (verifyProfilePin(target, entered)) {
+              setTimeout(() => {
+                if (activeProfileId.value !== target.id) switchProfile(target.id);
+                startupProfileLocked.value = false;
+              }, 0);
+              return;
+            }
+            toast(t('profiles.pinWrong'), 'error', 2500);
+            return false;
+          },
+          onCancel: () => {
+            if (!startupProfileLocked.value) return;
+            if (activeProfiles.value.length > 1) {
+              requestAnimationFrame(() =>
+                openProfileSwitcherDialog(false, {
+                  locked: true,
+                  onUnlocked: () => {
+                    startupProfileLocked.value = false;
+                  },
+                }),
+              );
+            } else {
+              promptStartupPin(target);
+            }
+          },
+        });
+      });
+    };
+    if (!appliedStartupProfile) {
+      appliedStartupProfile = true;
+      const reg = profilesRegistry.value;
+      if (reg.askOnStart && activeProfiles.value.length > 1) {
+        askedProfileThisSession = true;
+        startupProfileLocked.value = true;
+        requestAnimationFrame(() =>
+          openProfileSwitcherDialog(false, {
+            locked: true,
+            onUnlocked: () => {
+              startupProfileLocked.value = false;
+            },
+          }),
+        );
+        return;
+      }
+      const startupTarget =
+        (reg.startupProfileId ? activeProfiles.value.find((p) => p.id === reg.startupProfileId) : undefined) ||
+        activeProfile.value;
+      if (startupTarget && startupTarget.pin) {
+        promptStartupPin(startupTarget);
+        return;
+      }
+      if (startupTarget && activeProfileId.value !== startupTarget.id) {
+        switchProfile(startupTarget.id);
+      }
+      startupProfileLocked.value = false;
+    }
     if (!askedProfileThisSession && profilesRegistry.value.askOnStart && activeProfiles.value.length > 1) {
       askedProfileThisSession = true;
-      requestAnimationFrame(() => openProfileSwitcherDialog(false));
+      startupProfileLocked.value = true;
+      requestAnimationFrame(() =>
+        openProfileSwitcherDialog(false, {
+          locked: true,
+          onUnlocked: () => {
+            startupProfileLocked.value = false;
+          },
+        }),
+      );
     }
   }, [accepted, lockGate.value]);
 
@@ -249,6 +378,16 @@ export function App(): JSX.Element {
     return (
       <>
         <TermsGate onAccept={() => setAccepted(true)} />
+        <Toasts />
+      </>
+    );
+  }
+
+  if (startupProfileLocked.value) {
+    return (
+      <>
+        <div class="gate-lock-screen" aria-hidden="true" />
+        <DialogLayer />
         <Toasts />
       </>
     );

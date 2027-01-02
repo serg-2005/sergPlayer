@@ -33,6 +33,7 @@ interface WebOSHost {
   };
   PalmServiceBridge?: new () => {
     call: (uri: string, params: string) => void;
+    cancel?: () => void;
     onservicecallback: ((response: string) => void) | null;
   };
   AndroidHost?: {
@@ -72,6 +73,10 @@ function errorText(error: unknown): string {
   }
   return typeof error === 'string' ? error : t('phone.err.unavailable');
 }
+
+/** Keep live PalmServiceBridge instances rooted until settled (webOS V8 GC safety). */
+const activePalmBridges = new Set<unknown>();
+let lastPhoneServer: PhoneServerInfo | null = null;
 
 function request(method: string, parameters: Record<string, unknown>, timeoutMs = 10_000): Promise<ServiceReply> {
   const current = host();
@@ -125,25 +130,44 @@ function request(method: string, parameters: Record<string, unknown>, timeoutMs 
   if (current.PalmServiceBridge) {
     return new Promise((resolve) => {
       const bridge = new current.PalmServiceBridge!();
-      const timer = setTimeout(() => resolve({ ok: false, error: t('phone.err.noReply') }), timeoutMs);
-      bridge.onservicecallback = (response) => {
+      activePalmBridges.add(bridge);
+      let settled = false;
+      const finish = (reply: ServiceReply): void => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
+        activePalmBridges.delete(bridge);
+        try {
+          bridge.onservicecallback = null;
+        } catch {
+          /* ignore */
+        }
+        resolve(reply);
+      };
+      const timer = setTimeout(() => {
+        try {
+          bridge.cancel?.();
+        } catch {
+          /* ignore */
+        }
+        finish({ ok: false, error: t('phone.err.noReply') });
+      }, timeoutMs);
+      bridge.onservicecallback = (response) => {
         try {
           const parsed = JSON.parse(response) as Record<string, unknown>;
           if (parsed.returnValue === false || parsed.errorCode) {
-            resolve({ ok: false, error: errorText(parsed) });
+            finish({ ok: false, error: errorText(parsed) });
           } else {
-            resolve({ ok: true, data: parsed });
+            finish({ ok: true, data: parsed });
           }
         } catch {
-          resolve({ ok: false, error: response || t('phone.err.service') });
+          finish({ ok: false, error: response || t('phone.err.service') });
         }
       };
       try {
         bridge.call(`${SERVICE}/${method}`, JSON.stringify(parameters));
       } catch (error) {
-        clearTimeout(timer);
-        resolve({ ok: false, error: errorText(error) });
+        finish({ ok: false, error: errorText(error) });
       }
     });
   }
@@ -646,6 +670,48 @@ export async function ackPhoneImport(info: PhoneServerInfo, token: string): Prom
   }
 }
 
+/** Pushes the current account snapshot (profiles, sync prefs, vitrine, cloud) to the phone page. */
+export async function pushPhoneAccountState(
+  info: PhoneServerInfo,
+  token: string,
+  state: unknown,
+): Promise<void> {
+  await httpJson(info, token, '/api/account-state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ state }),
+  });
+}
+
+export interface PhoneAccountEdit {
+  id: string;
+  patch: Record<string, unknown>;
+}
+
+/** Returns a pending account edit submitted from the phone page, or null. */
+export async function pendingPhoneAccountEdit(
+  info: PhoneServerInfo,
+  token: string,
+): Promise<PhoneAccountEdit | null> {
+  const body = await httpJson(info, token, '/api/pending-account');
+  const edit = body.edit;
+  if (!edit || typeof edit !== 'object') return null;
+  const item = edit as Record<string, unknown>;
+  const id = typeof item.id === 'string' ? item.id : '';
+  const patch = item.patch && typeof item.patch === 'object' ? (item.patch as Record<string, unknown>) : null;
+  if (!id || !patch) return null;
+  return { id, patch };
+}
+
+/** Confirms the phone-submitted account edit was applied. */
+export async function ackPhoneAccountEdit(info: PhoneServerInfo, token: string, id?: string): Promise<void> {
+  await httpJson(info, token, '/api/ack-account', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(id ? { id } : {}),
+  });
+}
+
 /**
  * Pushes the proxy whitelist (union of installed modules' `proxyHosts`) to the
  * phone service. The service only fetches URLs whose host is on this list, so
@@ -687,10 +753,38 @@ export async function setPhoneProxyHosts(hosts: string[]): Promise<void> {
   await request('setProxyHosts', { hosts: clean });
 }
 
+async function isCachedPhoneServerAlive(cached: PhoneServerInfo): Promise<boolean> {
+  const hosts = Array.from(new Set(['127.0.0.1', ...cached.ips])).slice(0, 3);
+  for (const h of hosts) {
+    try {
+      await fetchText(`http://${h}:${cached.port}/api/ping`, {
+        identity: false,
+        timeoutMs: 1800,
+        maxBytes: 4096,
+      });
+      return true;
+    } catch {
+      /* try next host */
+    }
+  }
+  return false;
+}
+
 /** Starts the TV-side HTTP server and returns the QR connection details. */
 export async function startPhoneServer(): Promise<PhoneServerInfo> {
-  const reply = await request('start', {});
-  if (!reply.ok) throw new Error(reply.error || t('phone.err.startFailed'));
+  let reply = await request('start', {}, 12_000);
+  if (!reply.ok) {
+    if (lastPhoneServer && (await isCachedPhoneServerAlive(lastPhoneServer))) {
+      return lastPhoneServer;
+    }
+    reply = await request('start', {}, 15_000);
+  }
+  if (!reply.ok) {
+    if (lastPhoneServer && (await isCachedPhoneServerAlive(lastPhoneServer))) {
+      return lastPhoneServer;
+    }
+    throw new Error(reply.error || t('phone.err.startFailed'));
+  }
   const data = reply.data || {};
   if (data.returnValue === false) throw new Error(errorText(data));
   const port = Number(data.port);
@@ -700,6 +794,7 @@ export async function startPhoneServer(): Promise<PhoneServerInfo> {
     throw new Error(t('phone.err.badData'));
   }
   const info = { port, token, ips };
+  lastPhoneServer = info;
   // Right after the server comes up, push the current module proxy whitelist.
   // Deferred import: core must not depend statically on the module system.
   try {
@@ -936,106 +1031,23 @@ export async function pendingPhonePlaylists(
   return items;
 }
 
+let phoneServerOwners = 0;
+
+/** Acquires a shared reference to the device HTTP server so closing one panel/dialog does not kill another consumer. */
+export async function acquirePhoneServer(): Promise<PhoneServerInfo> {
+  const info = await startPhoneServer();
+  phoneServerOwners += 1;
+  return info;
+}
+
+/** Releases one shared reference and stops the HTTP server only when the last consumer releases it. */
+export async function releasePhoneServer(token: string, forceKeepAlive = false): Promise<void> {
+  phoneServerOwners = Math.max(0, phoneServerOwners - 1);
+  if (phoneServerOwners > 0 || forceKeepAlive || !token) return;
+  await stopPhoneServer(token);
+}
+
 export async function stopPhoneServer(token: string): Promise<void> {
   if (!token) return;
   await request('stop', { token });
-}
-
-export interface WebdavRequestOptions {
-  url: string;
-  method: 'GET' | 'PUT' | 'MKCOL' | 'PROPFIND' | 'DELETE' | 'HEAD';
-  headers?: Record<string, string>;
-  body?: string;
-  timeoutMs?: number;
-}
-
-export interface WebdavResponse {
-  ok: boolean;
-  status: number;
-  etag?: string;
-  bodyText: string;
-  error?: string;
-}
-
-function encodeUtf8Base64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
-function decodeUtf8Base64(b64: string): string {
-  if (!b64) return '';
-  const bytes = base64ToBytes(b64);
-  return new TextDecoder().decode(bytes);
-}
-
-/**
- * Performs a WebDAV request via the background Node service (bypassing webOS
- * CORS restrictions) or falls back to direct `fetch` in browser/dev mode.
- */
-export async function webdavServiceRequest(opts: WebdavRequestOptions): Promise<WebdavResponse> {
-  const timeoutMs = opts.timeoutMs ?? 15_000;
-  if (phoneServiceSupported()) {
-    const reply = await request(
-      'webdavRequest',
-      {
-        url: opts.url,
-        method: opts.method,
-        headers: opts.headers || {},
-        ...(opts.body != null && opts.body.length > 0 ? { bodyBase64: encodeUtf8Base64(opts.body) } : {}),
-        timeoutMs,
-      },
-      timeoutMs + 4_000,
-    );
-    if (!reply.ok || !reply.data) {
-      return { ok: false, status: 0, bodyText: '', error: reply.error || t('phone.err.unavailable') };
-    }
-    const status = Number(reply.data.status) || 0;
-    const bodyBase64 = typeof reply.data.bodyBase64 === 'string' ? reply.data.bodyBase64 : '';
-    let bodyText = '';
-    try {
-      bodyText = bodyBase64 ? decodeUtf8Base64(bodyBase64) : '';
-    } catch {
-      bodyText = '';
-    }
-    return {
-      ok: status >= 200 && status < 300,
-      status,
-      etag: typeof reply.data.etag === 'string' ? reply.data.etag : undefined,
-      bodyText,
-    };
-  }
-
-  try {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
-    try {
-      const response = await fetch(opts.url, {
-        method: opts.method,
-        headers: opts.headers,
-        body: opts.body,
-        signal: controller?.signal,
-      });
-      const bodyText = await response.text();
-      return {
-        ok: response.ok,
-        status: response.status,
-        etag: response.headers.get('etag') || undefined,
-        bodyText,
-      };
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  } catch (error) {
-    return {
-      ok: false,
-      status: 0,
-      bodyText: '',
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
 }

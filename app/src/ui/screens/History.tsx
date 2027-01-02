@@ -5,7 +5,7 @@ import type { HistoryEntry, MediaItem } from '../../data/models';
 import { favoriteItemIdSet, favoriteKey, favoriteNameKey, favoriteNameSet, favoriteSet } from '../../store/favorites';
 import { clearHistory, history, removeHistory } from '../../store/history';
 import { findItem } from '../../store/data';
-import { getSource } from '../../store/sources';
+import { getSource, sources } from '../../store/sources';
 import { openDialog, toast } from '../../store/ui';
 import { focusedElement, setActiveScope } from '../../core/focus';
 import { pushKeyHandler } from '../../core/input';
@@ -13,6 +13,7 @@ import { navigate } from '../../core/router';
 import { t } from '../../core/i18n';
 import { settings, updateSettingsDebounced } from '../../core/settings';
 import { modulePage } from '../../core/module-pages';
+import { extractInfoHash, isLocalEphemeralStreamUrl } from '../../core/watch-identity';
 import { parserForUrl } from '../../modules/registry';
 import { EmptyState, ListRow, ScreenHeader, SectionHead } from '../components/common';
 import { playSingle } from '../navigation';
@@ -34,14 +35,30 @@ function asItem(entry: HistoryEntry): MediaItem {
  * be opened: parser pages (`rutor://`, `nnm://`) need their module installed,
  * module-pushed pages live in memory. Old entries have no context.
  */
+function resolveHistorySourceId(entry: HistoryEntry, pageUrl?: string): string {
+  const direct = getSource(entry.sourceId);
+  if (direct) return direct.id;
+  if (pageUrl) {
+    const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(pageUrl);
+    if (schemeMatch) {
+      const scheme = `${schemeMatch[1].toLowerCase()}://`;
+      const byScheme = sources.value.find((s) => s.url.trim().toLowerCase().startsWith(scheme));
+      if (byScheme) return byScheme.id;
+    }
+    const byPrefix = sources.value.find((s) => s.url.trim() && pageUrl.startsWith(s.url.trim()));
+    if (byPrefix) return byPrefix.id;
+  }
+  return sources.value[0]?.id || entry.sourceId;
+}
+
 function listPageUrl(entry: HistoryEntry): string | undefined {
   const list = entry.list;
-  if (!list?.pageUrl || !getSource(entry.sourceId)) return undefined;
+  if (!list?.pageUrl) return undefined;
   const url = list.pageUrl;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url) && !/^https?:/i.test(url)) {
     return parserForUrl(url) || modulePage(url) ? url : undefined;
   }
-  return url;
+  return getSource(entry.sourceId) ? url : undefined;
 }
 
 export function HistoryScreen(): JSX.Element {
@@ -54,20 +71,43 @@ export function HistoryScreen(): JSX.Element {
     // A file watched inside a multi-file release returns to its file list,
     // focused on that row; the row's own playback then offers the resume.
     const pageUrl = listPageUrl(entry);
+    const resolvedSourceId = resolveHistorySourceId(entry, pageUrl);
     if (pageUrl && entry.list) {
-      rememberPortalView(portalViewKey(entry.sourceId, pageUrl), {
+      rememberPortalView(portalViewKey(resolvedSourceId, pageUrl), {
         itemId: entry.list.itemId || '',
         scrollTop: 0,
         groupKey: 'all',
         filter: '',
       });
-      navigate({ name: 'portal', sourceId: entry.sourceId, url: pageUrl, title: entry.list.pageTitle });
+      navigate({ name: 'portal', sourceId: resolvedSourceId, url: pageUrl, title: entry.list.pageTitle });
       return;
     }
-    const source = getSource(entry.sourceId);
+    const source = getSource(resolvedSourceId);
+    const btih = entry.btih || extractInfoHash(entry.url) || extractInfoHash(entry.list?.pageUrl);
+    if (isLocalEphemeralStreamUrl(entry.url)) {
+      if (btih) {
+        playSingle(
+          {
+            id: entry.itemId || `btih:${btih}`,
+            name: entry.seriesTitle || entry.name,
+            url: `magnet:?xt=urn:btih:${btih}`,
+            logo: entry.logo,
+            group: entry.group,
+            kind: 'movie',
+          },
+          resolvedSourceId,
+          source?.name || t('nav.history'),
+          0,
+          entry.list,
+        );
+        return;
+      }
+      navigate({ name: 'search', query: entry.seriesTitle || entry.name });
+      return;
+    }
     playSingle(
-      findItem(entry.sourceId, entry.itemId) || asItem(entry),
-      entry.sourceId,
+      findItem(resolvedSourceId, entry.itemId) || asItem(entry),
+      resolvedSourceId,
       source?.name || t('nav.history'),
       entry.position,
     );

@@ -14,6 +14,15 @@
 
 Плеер для Smart TV (webOS): IPTV-плейлисты, каталоги FXML/JSON, EPG и воспроизведение торрентов через встроенный движок **serg** (а также внешние Seedpipe и TorrServe). Ядро модульное: каталоги и парсеры подключаются модулями.
 [Версия для Android](https://github.com/serg-2005/SergPlayer-android)
+
+### Возможности
+
+- **Семейные профили и облачная синхронизация** — отдельные профили с аватарками прямо в верхней панели меню, выбор профиля при запуске, синхронизация «Избранного», «Вы смотрели», прогресса серий и собственных таймкодов между телевизорами (подключение по 4-значному коду).
+- **Детский режим (16+) и PIN-защита** — фильтрация витрины и поиска от взрослого контента, PIN-код входа в профиль и защита от отключения детского режима.
+- **Торренты без внешнего сервера** — встроенный движок **serg v1.91** (MSE/PE RC4-шифрование, адаптивный кэш `40–80 МБ` по объёму ОЗУ ТВ, защита от зависаний) плюс поддержка внешних **Seedpipe** и **TorrServe** с настройкой приоритета.
+- **Продвинутый плеер** — детальное меню аудиодорожек (язык, озвучка, каналы, кодек) с автовыбором русской дорожки, настраиваемые субтитры с предпросмотром, главы, умный пропуск заставок/превью и ручной редактор таймкодов, двухколоночная панель информации, стабильная сетка буферизации и запуск во внешних плеерах (**Media Player**, **Pylon**, **Kodi**).
+- **Витрина, поиск, IPTV и DLNA** — обновляемая витрина новинок с трейлерами, сквозной поиск по каталогам и **JacRed / Jackett**, плейлисты **M3U / Xtream** с программой передач (EPG), локальные серверы **DLNA**, а также управление и резервные копии с телефона по QR-коду.
+- **Поддержка старых и новых LG webOS** — совместимость с webOS 3.5+ (Chrome 53+), 10 тем оформления, OLED-заставка, навигация обычным пультом и Magic Remote (аэромышь и голос).
 ### Установка
 
 `sergPlayer` ставится файлом `.ipk` в режиме разработчика LG; в LG Content Store приложения нет.
@@ -55,7 +64,7 @@
 **Основные возможности**
 - **Работает «из коробки»:** запускается автоматически при открытии торрента, не требует установки сторонних приложений.
 - **Потоковое воспроизведение и перемотка:** поддержка HTTP `Range` (`206 Partial Content`), приоритизация запрашиваемых кусков и предзагрузка хвоста MP4 (`moov`).
-- **Скользящее окно кэша и контроль памяти:** на LG webOS используется окно `80 МБ` в `/tmp` (`tmpfs`), на Android — в RAM; встроенный GC-страж следит за RSS и вовремя освобождает память.
+- **Скользящее окно кэша и контроль памяти:** на LG webOS используется адаптивное окно `40–80 МБ` в `/tmp` (`tmpfs`, автоматически `40 МБ` на ТВ с ОЗУ до 1.4 ГБ), на Android — в RAM; встроенный GC-страж следит за RSS и вовремя освобождает память.
 - **Поиск пиров и метаданных:** DHT (BEP-43 read-only), PEX, LSD, проверенный список публичных и RU-ретрекеров, кэш `.torrent`-метаданных.
 - **Шифрование соединений (MSE/PE RC4):** включено по умолчанию — помогает при ограничениях торрент-трафика провайдером.
 - **Частичная совместимость с API TorrServer:** упрощает переключение и резервную работу в связке с Seedpipe и TorrServe.
@@ -155,6 +164,40 @@
 
 </details>
 
+#### Семейные профили и облачная синхронизация
+
+В `sergPlayer` можно создать отдельные профили для каждого члена семьи (с аватарками, детским режимом 16+ и PIN-кодом) и объединить несколько телевизоров в одну семейную группу с синхронизацией «Избранного», «Вы смотрели», прогресса серий и собственных таймкодов.
+
+<details>
+<summary><b>Подробная инструкция: создание профилей и подключение других ТВ в семейную группу</b></summary>
+
+**1. Создание и настройка профиля**
+1. В верхней панели меню (справа, рядом с часами) нажмите на иконку текущего профиля.
+2. Выберите **«Добавить профиль»** и введите имя — сразу откроется окно **«Редактировать профиль»** (для настройки уже существующего профиля нажмите **«Редактировать профиль»**).
+3. Настройте параметры:
+   - **Имя** и **Иконка** (выбор аватара);
+   - **Детский профиль** — скрывает контент 16+ на витрине, в каталогах и поиске;
+   - **PIN входа в профиль** — 4-значный код для входа в этот профиль;
+   - **PIN защиты от изменений** (раздел **«Безопасность»**) — защищает настройки и отключение детского режима;
+   - **Профиль при запуске** — **«Спрашивать»**, **«Последний выбранный»** или конкретный профиль.
+
+**2. Включение семейного облака на первом ТВ**
+1. Откройте **Профиль → Редактировать профиль → Облачная синхронизация**.
+2. Нажмите **«Подключить облачную синхронизацию» → «Создать новое облако»**.
+3. В разделе **«Что синхронизировать»** отметьте нужные пункты: **Избранное**, **История и таймкоды**, **Пропуски интро**, **Дорожки и субтитры**, **Витрина и порядок категорий**.
+4. При желании нажмите **«Показать код восстановления»** и сохраните 16-символьный код (пригодится после переустановки приложения или для подключения удалённого ТВ).
+
+**3. Подключение другого ТВ в семейную группу**
+- **По 4-значному коду (быстрое подключение):**
+  1. На **первом ТВ** откройте **Профиль → Редактировать профиль → Облачная синхронизация** и нажмите **«Создать код привязки»** — на экране появится одноразовый 4-значный код (3 попытки, сгорает после подключения).
+  2. На **втором ТВ** откройте **Профиль → Редактировать профиль → Облачная синхронизация → «Подключить облачную синхронизацию» → «Подключиться к облаку по быстрому подключению»**.
+  3. Введите 4-значный код — второй ТВ присоединится к семейной группе и загрузит профили и данные.
+- **По коду восстановления (16 символов, для удалённого ТВ или после переустановки):**
+  1. На **втором ТВ** выберите **«Подключить облачную синхронизацию» → «Подключиться к облаку по коду восстановления»** и введите сохранённый код.
+- Список всех привязанных ТВ и их отключение доступны в разделе **«Подключённые устройства»** в редакторе профиля.
+
+</details>
+
 #### Сравнение торрент-движков на LG webOS
 
 <details>
@@ -248,6 +291,15 @@
 A player for Smart TV (webOS): IPTV playlists, FXML/JSON catalogs, EPG and torrent playback through the built-in **serg** engine (plus external Seedpipe and TorrServe). The core is modular: catalogs and parsers are plugged in as modules.
 [Android version](https://github.com/serg-2005/SergPlayer-android)
 
+### Features
+
+- **Family profiles & cloud sync** — multiple profiles with avatars right in the top menu bar, startup profile selector, and cloud synchronization of Favorites, Watch History, episode progress and custom skip timecodes across TVs (pair by 4-digit code).
+- **Kids mode (16+) & PIN protection** — filters mature 16+ content from catalogs and search, with optional profile login PIN and protection against disabling kids mode.
+- **Built-in & external torrent engines** — built-in **serg v1.91** engine (MSE/PE RC4 encryption, adaptive `40–80 MB` cache cap for low-RAM TVs, freeze protection) plus external **Seedpipe** and **TorrServe** with configurable priority.
+- **Advanced player** — detailed audio track picker (language, dubbing, channels, codec) with automatic Russian track preference, customizable subtitles with live preview, chapters, smart intro/recap skip and manual timecode editor, two-column info panel, jitter-free buffering stats grid, and external player launch (**Media Player**, **Pylon**, **Kodi**).
+- **Catalogs, universal search, IPTV & DLNA** — curated showcase with trailers, cross-source search via **JacRed / Jackett**, **M3U / Xtream** playlists with EPG, local **DLNA** media servers, plus phone companion & backup via QR code.
+- **Wide LG webOS compatibility** — works on webOS 3.5+ (Chrome 53+), includes 10 themes, OLED screensaver, and full D-pad / Magic Remote (pointer & voice) navigation.
+
 ### Installation
 
 `sergPlayer` is installed as an `.ipk` file in LG Developer Mode; it is not available in the LG Content Store.
@@ -289,7 +341,7 @@ If **Homebrew Channel** is installed on your TV, add the app repository:
 **Key features**
 - **Works out of the box:** starts automatically when opening a torrent, with no extra apps to install.
 - **Streaming & seeking:** HTTP `Range` (`206 Partial Content`), requested-piece prioritization and MP4 tail (`moov`) prefetch.
-- **Sliding cache window & memory guard:** `80 MB` window in `/tmp` (`tmpfs`) on LG webOS (RAM on Android), paired with a GC guard that monitors RSS and releases memory proactively.
+- **Sliding cache window & memory guard:** adaptive `40–80 MB` window in `/tmp` (`tmpfs`, automatically `40 MB` on TVs with ≤ 1.4 GB RAM) on LG webOS (RAM on Android), paired with a GC guard that monitors RSS and releases memory proactively.
 - **Peer & metadata discovery:** DHT (BEP-43 read-only), PEX, LSD, curated public and RU retrackers, plus `.torrent` metadata caching.
 - **Connection encryption (MSE/PE RC4):** enabled by default to help with ISP BitTorrent throttling.
 - **Partial TorrServer API compatibility:** simplifies switching and fallback alongside Seedpipe and TorrServe.
@@ -386,6 +438,40 @@ On LG webOS TVs you can open videos not only in the built-in `sergPlayer` player
   - **Kodi** (when installed with remote control enabled);
   - **Web Browser**.
 - **Automatic return:** after you close the external player, `sergPlayer` automatically returns to the foreground within a couple of seconds (unless you switched to another app yourself).
+
+</details>
+
+#### Family profiles & cloud sync
+
+`sergPlayer` lets you create separate profiles for each family member (with avatars, 16+ kids mode and PIN) and link multiple TVs into one family group to sync Favorites, Watch History, episode progress and custom skip timecodes.
+
+<details>
+<summary><b>Detailed guide: creating profiles and linking other TVs to a family group</b></summary>
+
+**1. Creating and configuring a profile**
+1. In the top menu bar (on the right, next to the clock), select the current profile icon.
+2. Select **Add profile** and enter a name — the **Edit profile** dialog opens automatically (to edit an existing profile, choose **Edit profile**).
+3. Configure the profile options:
+   - **Name** and **Icon** (avatar picker);
+   - **Kids profile** — filters mature 16+ content from the showcase, catalogs and search;
+   - **Profile login PIN** — 4-digit PIN required to enter this profile;
+   - **Change-protection PIN** (under **Security**) — protects profile settings and disabling kids mode;
+   - **Startup profile** — **Ask**, **Last used**, or a specific profile.
+
+**2. Enabling family cloud sync on the first TV**
+1. Open **Profile → Edit profile → Cloud sync**.
+2. Select **Enable cloud sync → Create new cloud**.
+3. Under **What to sync**, choose which items to sync for the profile: **Favorites**, **History & timecodes**, **Intro skips**, **Audio & subtitles**, **Showcase & category order**.
+4. Optionally select **Show recovery code** and save the 16-character code (useful after reinstalling the app or linking a remote TV).
+
+**3. Linking another TV to the family group**
+- **With a 4-digit quick pairing code:**
+  1. On the **first TV**, open **Profile → Edit profile → Cloud sync** and select **Create pairing code** — a one-time 4-digit code will appear (3 attempts, expires right after pairing).
+  2. On the **second TV**, open **Profile → Edit profile → Cloud sync → Enable cloud sync → Connect via quick pairing**.
+  3. Enter the 4-digit code — the second TV joins the family group and syncs all profiles and data.
+- **With the 16-character recovery code (remote TV or after reinstall):**
+  1. On the **second TV**, select **Enable cloud sync → Connect with recovery code** and enter your saved code.
+- You can view and remove linked TVs under **Connected devices** in the profile editor.
 
 </details>
 

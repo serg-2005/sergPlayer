@@ -341,32 +341,59 @@ export function PlayerLayer(): JSX.Element {
     };
   }, []);
 
-  useEffect(() => {
-    if (snapshot.status === 'error') {
-      if (snapshot.error) {
-        maybeAutoReportPlayerError(snapshot.error);
-      }
-      setActiveScope('overlay', { focus: false });
-      const focusErr = (): void => {
-        if (player.value.status !== 'error' || hasDialog() || subSettingsOpenRef.current || introEditorOpenRef.current) return;
-        const first = document.querySelector<HTMLElement>('.player-error [data-focusable]:not([disabled])');
-        if (first) focusElement(first);
-        else focusFirst('overlay');
-      };
-      focusErr();
-      const raf = requestAnimationFrame(focusErr);
-      const tmr = window.setTimeout(() => {
-        const el = focusedElement();
-        if (!el || !el.closest('.player-error')) focusErr();
-      }, 80);
-      return () => {
-        cancelAnimationFrame(raf);
-        window.clearTimeout(tmr);
-      };
-    }
-  }, [snapshot.status]);
-
   const dialogsOpen = dialogStack.value.length > 0;
+
+  useEffect(() => {
+    if (snapshot.error) {
+      maybeAutoReportPlayerError(snapshot.error);
+    }
+  }, [snapshot.error]);
+
+  useEffect(() => {
+    const errorVisible =
+      (snapshot.status === 'error' || Boolean(snapshot.error)) &&
+      !snapshot.resumeOffer &&
+      !dialogsOpen &&
+      !subSettingsOpen &&
+      !introEditorOpen;
+    if (!errorVisible) return;
+    setActiveScope('overlay', { focus: false });
+    const focusErr = (): void => {
+      const s = player.value;
+      if (
+        (s.status !== 'error' && !s.error) ||
+        s.resumeOffer ||
+        hasDialog() ||
+        subSettingsOpenRef.current ||
+        introEditorOpenRef.current
+      ) {
+        return;
+      }
+      const target =
+        document.querySelector<HTMLElement>('.player-error [data-autofocus]:not([disabled])') ||
+        document.querySelector<HTMLElement>('.player-error [data-focusable]:not([disabled])');
+      if (target) focusElement(target);
+      else focusFirst('overlay');
+    };
+    focusErr();
+    const raf = requestAnimationFrame(() => {
+      const el = focusedElement();
+      if (!el || !el.closest('.player-error')) focusErr();
+    });
+    const tmr1 = window.setTimeout(() => {
+      const el = focusedElement();
+      if (!el || !el.closest('.player-error')) focusErr();
+    }, 80);
+    const tmr2 = window.setTimeout(() => {
+      const el = focusedElement();
+      if (!el || !el.closest('.player-error')) focusErr();
+    }, 200);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(tmr1);
+      window.clearTimeout(tmr2);
+    };
+  }, [snapshot.status, snapshot.error, snapshot.resumeOffer, dialogsOpen, subSettingsOpen, introEditorOpen]);
 
   useEffect(() => {
     if (!snapshot.resumeOffer || dialogsOpen) return;
@@ -823,7 +850,7 @@ export function PlayerLayer(): JSX.Element {
         setActiveScope('content');
         return true;
       }
-      if (state.status === 'error') {
+      if ((state.status === 'error' || Boolean(state.error)) && !state.resumeOffer) {
         const errBtns = Array.from(
           document.querySelectorAll<HTMLElement>('.player-error [data-focusable]:not([disabled])'),
         );
@@ -1418,7 +1445,7 @@ export function PlayerLayer(): JSX.Element {
         </div>
       </div>
 
-      {snapshot.error ? (
+      {snapshot.error && !snapshot.resumeOffer ? (
         <div class="player-error" data-nav-scope="overlay">
           <div class="player-error-card">
             <div class="player-error-icon">
@@ -1529,129 +1556,135 @@ export function PlayerLayer(): JSX.Element {
         <div class="player-panel">
           <div class="player-panel-title">{t('player.infoTitle')}</div>
 
-          <div class="player-info-section is-first">{t('player.infoSectionMedia')}</div>
-          <div class="player-info-row">
-            <span>{t('player.engineLabel')}</span>
-            <b>{snapshot.engine || '—'}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.resolutionLabel')}</span>
-            <b>{snapshot.width && snapshot.height ? `${snapshot.width}×${snapshot.height}` : '—'}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.videoCodec')}</span>
-            <b>{snapshot.videoCodec || '—'}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.audioCodec')}</span>
-            <b>{snapshot.audioCodec || '—'}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.decoder')}</span>
-            <b>
-              {snapshot.decode
-                ? snapshot.decode.mode === 'hw'
-                  ? t('player.decoderHw')
-                  : snapshot.decode.mode === 'sw'
-                    ? t('player.decoderSw')
-                    : t('player.decoderUnknown')
-                : '—'}
-            </b>
-          </div>
-          {snapshot.decode && snapshot.decode.dropped != null && snapshot.decode.total ? (
-            <div class="player-info-row">
-              <span>{t('player.droppedFrames')}</span>
-              <b>{`${snapshot.decode.dropped}/${snapshot.decode.total}`}</b>
-            </div>
-          ) : null}
-          <div class="player-info-row">
-            <span>{t('player.quality')}</span>
-            <b>
-              {snapshot.levelIndex < 0
-                ? t('player.auto')
-                : snapshot.levels.find((level) => level.index === snapshot.levelIndex)?.label || '—'}
-            </b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.audio')}</span>
-            <b>{currentAudio ? currentAudio.name : '—'}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.subtitles')}</span>
-            <b>{currentSubtitle ? currentSubtitle.name : t('player.off')}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.aspect')}</span>
-            <b>{aspectLabel(snapshot.aspectMode)}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.bufferLabel')}</span>
-            <b>{snapshot.buffered.toFixed(1)} s</b>
-          </div>
-
-          {streamInfo?.info ? (
-            <>
-              <div class="player-info-section">{t('player.infoSectionTorrent')}</div>
-              {streamInfo.info.rows && streamInfo.info.rows.length > 0 ? (
-                streamInfo.info.rows.map((row, idx) => (
-                  <div class="player-info-row" key={`${row.label}:${idx}`}>
-                    <span>{row.label}</span>
-                    <b>{row.value}</b>
-                  </div>
-                ))
-              ) : (
+          <div class="player-info-cols">
+            <div class="player-info-col">
+              <div class="player-info-section is-first">{t('player.infoSectionMedia')}</div>
+              <div class="player-info-row">
+                <span>{t('player.engineLabel')}</span>
+                <b>{snapshot.engine || '—'}</b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.resolutionLabel')}</span>
+                <b>{snapshot.width && snapshot.height ? `${snapshot.width}×${snapshot.height}` : '—'}</b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.videoCodec')}</span>
+                <b>{snapshot.videoCodec || '—'}</b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.audioCodec')}</span>
+                <b>{snapshot.audioCodec || '—'}</b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.decoder')}</span>
+                <b>
+                  {snapshot.decode
+                    ? snapshot.decode.mode === 'hw'
+                      ? t('player.decoderHw')
+                      : snapshot.decode.mode === 'sw'
+                        ? t('player.decoderSw')
+                        : t('player.decoderUnknown')
+                    : '—'}
+                </b>
+              </div>
+              {snapshot.decode && snapshot.decode.dropped != null && snapshot.decode.total ? (
                 <div class="player-info-row">
-                  <span>{t('player.torrentStream')}</span>
-                  <b style={{ maxWidth: '62%', textAlign: 'right', whiteSpace: 'normal' }}>
-                    {streamInfo.info.status || '—'}
+                  <span>{t('player.droppedFrames')}</span>
+                  <b>{`${snapshot.decode.dropped}/${snapshot.decode.total}`}</b>
+                </div>
+              ) : null}
+              <div class="player-info-row">
+                <span>{t('player.quality')}</span>
+                <b>
+                  {snapshot.levelIndex < 0
+                    ? t('player.auto')
+                    : snapshot.levels.find((level) => level.index === snapshot.levelIndex)?.label || '—'}
+                </b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.audio')}</span>
+                <b>{currentAudio ? currentAudio.name : '—'}</b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.subtitles')}</span>
+                <b>{currentSubtitle ? currentSubtitle.name : t('player.off')}</b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.aspect')}</span>
+                <b>{aspectLabel(snapshot.aspectMode)}</b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.bufferLabel')}</span>
+                <b>{snapshot.buffered.toFixed(1)} s</b>
+              </div>
+            </div>
+
+            <div class="player-info-col">
+              {streamInfo?.info ? (
+                <>
+                  <div class="player-info-section is-first">{t('player.infoSectionTorrent')}</div>
+                  {streamInfo.info.rows && streamInfo.info.rows.length > 0 ? (
+                    streamInfo.info.rows.map((row, idx) => (
+                      <div class="player-info-row" key={`${row.label}:${idx}`}>
+                        <span>{row.label}</span>
+                        <b>{row.value}</b>
+                      </div>
+                    ))
+                  ) : (
+                    <div class="player-info-row">
+                      <span>{t('player.torrentStream')}</span>
+                      <b style={{ maxWidth: '62%', textAlign: 'right', whiteSpace: 'normal' }}>
+                        {streamInfo.info.status || '—'}
+                      </b>
+                    </div>
+                  )}
+                </>
+              ) : null}
+
+              <div class={`player-info-section ${streamInfo?.info ? '' : 'is-first'}`}>{t('player.infoSectionSystem')}</div>
+              <div class="player-info-row">
+                <span>{t('player.cpuLoad')}</span>
+                <b>{snapshot.sysInfo?.load1 != null ? snapshot.sysInfo.load1.toFixed(2) : '—'}</b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.cpuTemp')}</span>
+                <b>{snapshot.sysInfo?.cpuTempC != null ? `${snapshot.sysInfo.cpuTempC} °C` : '—'}</b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.memUsed')}</span>
+                <b>
+                  {snapshot.sysInfo?.memUsedMb != null
+                    ? snapshot.sysInfo.memTotalMb != null
+                      ? `${snapshot.sysInfo.memUsedMb} / ${snapshot.sysInfo.memTotalMb} ${t('player.mb')}`
+                      : `${snapshot.sysInfo.memUsedMb} ${t('player.mb')}`
+                    : '—'}
+                </b>
+              </div>
+              <div class="player-info-row">
+                <span>{t('player.memFree')}</span>
+                <b>{snapshot.sysInfo?.memFreeMb != null ? `${snapshot.sysInfo.memFreeMb} ${t('player.mb')}` : '—'}</b>
+              </div>
+              {snapshot.sysInfo?.appRssMb != null || snapshot.sysInfo?.svcRssMb != null ? (
+                <div class="player-info-row">
+                  <span>{t('player.memProcess')}</span>
+                  <b>
+                    {snapshot.sysInfo.appRssMb != null && snapshot.sysInfo.svcRssMb != null
+                      ? `${snapshot.sysInfo.appRssMb} / ${snapshot.sysInfo.svcRssMb} ${t('player.mb')}`
+                      : `${snapshot.sysInfo.appRssMb ?? snapshot.sysInfo.svcRssMb} ${t('player.mb')}`}
                   </b>
                 </div>
-              )}
-            </>
-          ) : null}
-
-          <div class="player-info-section">{t('player.infoSectionSystem')}</div>
-          <div class="player-info-row">
-            <span>{t('player.cpuLoad')}</span>
-            <b>{snapshot.sysInfo?.load1 != null ? snapshot.sysInfo.load1.toFixed(2) : '—'}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.cpuTemp')}</span>
-            <b>{snapshot.sysInfo?.cpuTempC != null ? `${snapshot.sysInfo.cpuTempC} °C` : '—'}</b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.memUsed')}</span>
-            <b>
-              {snapshot.sysInfo?.memUsedMb != null
-                ? snapshot.sysInfo.memTotalMb != null
-                  ? `${snapshot.sysInfo.memUsedMb} / ${snapshot.sysInfo.memTotalMb} ${t('player.mb')}`
-                  : `${snapshot.sysInfo.memUsedMb} ${t('player.mb')}`
-                : '—'}
-            </b>
-          </div>
-          <div class="player-info-row">
-            <span>{t('player.memFree')}</span>
-            <b>{snapshot.sysInfo?.memFreeMb != null ? `${snapshot.sysInfo.memFreeMb} ${t('player.mb')}` : '—'}</b>
-          </div>
-          {snapshot.sysInfo?.appRssMb != null || snapshot.sysInfo?.svcRssMb != null ? (
-            <div class="player-info-row">
-              <span>{t('player.memProcess')}</span>
-              <b>
-                {snapshot.sysInfo.appRssMb != null && snapshot.sysInfo.svcRssMb != null
-                  ? `${snapshot.sysInfo.appRssMb} / ${snapshot.sysInfo.svcRssMb} ${t('player.mb')}`
-                  : `${snapshot.sysInfo.appRssMb ?? snapshot.sysInfo.svcRssMb} ${t('player.mb')}`}
-              </b>
+              ) : null}
             </div>
-          ) : null}
+          </div>
 
           <div class="player-info-section">{t('player.infoSectionSource')}</div>
           <div class="player-info-row">
             <span>{t('player.urlLabel')}</span>
-            <b style={{ maxWidth: '62%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <b style={{ maxWidth: '80%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {snapshot.item ? maskUrl(snapshot.item.url) : ''}
             </b>
           </div>
-          <div class="player-hint" style={{ marginTop: '0.7rem' }}>{t('player.hints')}</div>
+          <div class="player-hint" style={{ marginTop: '0.6rem' }}>{t('player.hints')}</div>
         </div>
       ) : null}
 
@@ -2071,8 +2104,21 @@ export function PlayerLayer(): JSX.Element {
                       <span style={{ width: `${streamPercent}%` }} />
                     </div>
                   ) : null}
-                  {streamInfo.info.detail ? <div class="stream-stat-line">{streamInfo.info.detail}</div> : null}
-                  {streamInfo.info.status ? <div class="stream-stat-line">{streamInfo.info.status}</div> : null}
+                  {streamInfo.info.rows && streamInfo.info.rows.length > 0 ? (
+                    <div class="stream-stat-grid">
+                      {streamInfo.info.rows.map((row, idx) => (
+                        <div class="stream-stat-cell" key={`${row.label}-${idx}`}>
+                          <span class="stream-stat-label">{row.label}</span>
+                          <span class="stream-stat-val">{row.value}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <>
+                      {streamInfo.info.detail ? <div class="stream-stat-line">{streamInfo.info.detail}</div> : null}
+                      {streamInfo.info.status ? <div class="stream-stat-line">{streamInfo.info.status}</div> : null}
+                    </>
+                  )}
                 </>
               ) : (
                 <div class="stream-stat-line">

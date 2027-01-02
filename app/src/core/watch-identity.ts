@@ -305,3 +305,26 @@ export function canonicalWatchId(opts: CanonicalWatchIdOptions): string {
 
   return `item:${opts.sourceId || ''}:${opts.itemId || ''}`;
 }
+
+const LOCAL_HOST_RE = /^(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})$/i;
+const EPHEMERAL_STREAM_PORT_RE = /^(?:8977|7373|8090)$/;
+
+/**
+ * Returns true when `url` points to a device-local/LAN torrent engine stream
+ * (which carries a session token/IP that is dead on another TV or after restart).
+ */
+export function isLocalEphemeralStreamUrl(url?: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (!LOCAL_HOST_RE.test(parsed.hostname)) return false;
+    if (/\/torrent\/stream\b/i.test(parsed.pathname)) return true;
+    if (parsed.searchParams.has('room')) return true;
+    if (EPHEMERAL_STREAM_PORT_RE.test(parsed.port)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}

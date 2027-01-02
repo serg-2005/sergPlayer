@@ -59,10 +59,18 @@ function main() {
   const serviceAssetsDir = path.join(ASSETS_DIR, 'service');
   fs.rmSync(serviceAssetsDir, { recursive: true, force: true });
   fs.mkdirSync(serviceAssetsDir, { recursive: true });
-  for (const name of ['phone-service.js', 'phone.html', 'isrg-root-x1.pem']) {
+  for (const name of ['phone-service.js', 'phone.html', 'account.html', 'isrg-root-x1.pem']) {
     const src = path.join(ROOT_DIR, 'service', name);
     if (fs.existsSync(src)) {
       fs.copyFileSync(src, path.join(serviceAssetsDir, name));
+    }
+  }
+  const avatarsSrc = path.join(ROOT_DIR, 'service', 'avatars');
+  if (fs.existsSync(avatarsSrc)) {
+    const avatarsDst = path.join(serviceAssetsDir, 'avatars');
+    fs.mkdirSync(avatarsDst, { recursive: true });
+    for (const file of fs.readdirSync(avatarsSrc)) {
+      if (file.endsWith('.png')) fs.copyFileSync(path.join(avatarsSrc, file), path.join(avatarsDst, file));
     }
   }
 

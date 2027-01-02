@@ -23,7 +23,6 @@ import {
   Sparkles,
   Timer,
   Trash2,
-  Users,
 } from 'lucide-preact';
 import type { Accent, Settings } from '../../core/settings';
 import { resetSettings, settings, updateSettings } from '../../core/settings';
@@ -37,10 +36,9 @@ import { builtInSkins, getSkin, sanitizeSkin } from '../../core/skins';
 import { forgetAllRuntimes, refreshAllPlaylists, runtimes, splitEpgUrls } from '../../store/data';
 import { sources } from '../../store/sources';
 import { openDialog, toast } from '../../store/ui';
+import { requireAdultPin } from '../components/Dialogs';
 import { ListRow, ScreenHeader, type IconComponent } from '../components/common';
-import { openFeedbackDialog, openProfileSwitcherDialog, openUpdateDialog } from '../components/Dialogs';
-import { activeProfile, activeProfiles } from '../../store/profiles';
-import { ProfileSyncPanel } from '../components/ProfileSyncPanel';
+import { openFeedbackDialog, openUpdateDialog } from '../components/Dialogs';
 import { availableUpdate, checkForUpdates, updateChecking } from '../../core/updates';
 import { STORE_SHELL } from '../../core/build';
 import { BackupPanel } from '../components/BackupPanel';
@@ -72,7 +70,7 @@ function selectValue(title: string, options: { value: string; label: string }[],
 function ToggleIndicator({ enabled }: { enabled: boolean }): JSX.Element {
   return (
     <span class={`toggle-indicator ${enabled ? 'is-on' : 'is-off'}`}>
-      <span class="status-dot" aria-hidden="true" />
+      <span class="status-dot" aria-hidden="true" />{' '}
       {enabled ? t('common.enabled') : t('common.disabled')}
     </span>
   );
@@ -156,17 +154,19 @@ export function SettingsScreen(): JSX.Element {
   };
 
   const askReset = (): void => {
-    openDialog({
-      kind: 'confirm',
-      title: t('settings.reset'),
-      text: t('settings.resetConfirm'),
-      danger: true,
-      confirmLabel: t('settings.reset'),
-      onConfirm: () => {
-        resetSettings();
-        toast(t('settings.resetDone'), 'success');
-      },
-    });
+    requireAdultPin(() => {
+      openDialog({
+        kind: 'confirm',
+        title: t('settings.reset'),
+        text: t('settings.resetConfirm'),
+        danger: true,
+        confirmLabel: t('settings.reset'),
+        onConfirm: () => {
+          resetSettings();
+          toast(t('settings.resetDone'), 'success');
+        },
+      });
+    }, { alwaysPrompt: true });
   };
 
   const askClearCache = (): void => {
@@ -291,14 +291,6 @@ export function SettingsScreen(): JSX.Element {
                   set({ timezoneOffset: Number(value) }),
                 );
               }}
-              chevron
-            />
-            <ListRow
-              icon={Users}
-              title={t('profiles.title')}
-              subtitle={t('profiles.count', { n: activeProfiles.value.length })}
-              value={activeProfile.value.name}
-              onClick={() => openProfileSwitcherDialog(true)}
               chevron
             />
           </div>
@@ -511,8 +503,6 @@ export function SettingsScreen(): JSX.Element {
             />
             <ListRow icon={RefreshCw} title={t('settings.reloadSources')} subtitle={t('settings.reloadSourcesDesc')} onClick={askReload} chevron />
             <ListRow icon={Trash2} title={t('settings.clearCache')} subtitle={t('settings.clearCacheDesc')} onClick={askClearCache} chevron />
-
-            <ProfileSyncPanel />
 
             <div class="settings-group-title">{t('backup.title')}</div>
             <BackupPanel />

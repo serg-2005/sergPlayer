@@ -216,6 +216,7 @@ describe('buildBackup', () => {
       'modules/e.test.json',
       'modules/p.test.json',
       'modules/r.test.json',
+      'profiles-sync.json',
       'settings.json',
       'sources.json',
     ]);

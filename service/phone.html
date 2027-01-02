@@ -73,7 +73,7 @@
     <div class="mark">a</div>
     <div>
       <div class="brand-name">sergPlayer</div>
-      <div class="brand-sub" data-i18n="brandSub">управление телевизором с телефона</div>
+      <div class="brand-sub" data-i18n="brandSub">управление устройством с телефона</div>
     </div>
     <button type="button" class="lang-btn" id="lang-toggle">EN</button>
   </div>
@@ -86,12 +86,12 @@
 
   <section id="playlists-section">
     <h1 id="page-title">Добавить плейлист</h1>
-    <p class="lead" id="page-lead">Вставьте ссылку или выберите файл — телевизор подхватит плейлист автоматически.</p>
+    <p class="lead" id="page-lead">Вставьте ссылку или выберите файл — устройство подхватит плейлист автоматически.</p>
 
     <form class="card" id="search-form" autocomplete="off" style="margin-bottom:14px">
-      <label for="search-q" data-i18n="searchLabel">Поиск на телевизоре</label>
+      <label for="search-q" data-i18n="searchLabel">Поиск на устройстве</label>
       <input id="search-q" type="search" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Название фильма или канала" data-i18n-placeholder="searchPlaceholder">
-      <button id="search-submit" class="primary" type="submit" data-i18n="searchSubmit">Искать на ТВ</button>
+      <button id="search-submit" class="primary" type="submit" data-i18n="searchSubmit">Искать на устройстве</button>
       <div id="search-status" class="status" role="status" aria-live="polite"></div>
     </form>
 
@@ -140,29 +140,29 @@
       <label for="epg" data-i18n="epgLabel">Адрес EPG (необязательно)</label>
       <input id="epg" name="epg" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="http://example.com/guide.xml">
 
-      <button id="submit" class="primary" type="submit">Добавить на телевизор</button>
+      <button id="submit" class="primary" type="submit">Добавить на устройство</button>
       <div id="status" class="status" role="status" aria-live="polite"></div>
     </form>
-    <div class="note" data-i18n-html="wifiNote"><b>Телефон и телевизор</b> должны быть подключены к одной домашней Wi-Fi сети. Не закрывайте окно с QR-кодом на ТВ, пока работаете с телефоном.</div>
+    <div class="note" data-i18n-html="wifiNote"><b>Телефон и устройство</b> должны быть подключены к одной домашней Wi-Fi сети. Не закрывайте окно с QR-кодом на устройстве, пока работаете с телефоном.</div>
 
     <div class="sub-head">
-      <span><span data-i18n="tvPlaylistsTitle">Плейлисты на телевизоре</span> <span class="count" id="source-count"></span></span>
+      <span><span data-i18n="tvPlaylistsTitle">Плейлисты на устройстве</span> <span class="count" id="source-count"></span></span>
       <button type="button" class="link-button" id="sources-refresh" data-i18n="refresh">Обновить</button>
     </div>
     <div id="sources-list" class="sources-list"></div>
     <div id="list-status" class="status" role="status" aria-live="polite"></div>
-    <div class="note" data-i18n="autoSyncNote">Изменения применяются на телевизоре сразу. Список обновляется автоматически.</div>
+    <div class="note" data-i18n="autoSyncNote">Изменения применяются на устройстве сразу. Список обновляется автоматически.</div>
   </section>
 
   <section id="modules-section" class="hidden">
     <h1 data-i18n="modulesTitle">Модули</h1>
-    <p class="lead" data-i18n="modulesLead">Установка и управление модулями на телевизоре.</p>
+    <p class="lead" data-i18n="modulesLead">Установка и управление модулями на устройстве.</p>
 
     <div class="card">
       <label for="module-file" data-i18n="moduleFileLabel">Архив модуля (.zip)</label>
       <input type="file" id="module-file" accept=".zip,application/zip,application/octet-stream">
-      <p class="hint" data-i18n="moduleFileHint">Максимальный размер — 5 МБ. Архив отправляется телевизору, тот установит модуль сам.</p>
-      <button id="module-upload" class="primary" type="button" data-i18n="moduleUpload">Установить на телевизор</button>
+      <p class="hint" data-i18n="moduleFileHint">Максимальный размер — 5 МБ. Архив отправляется устройству, тот установит модуль сам.</p>
+      <button id="module-upload" class="primary" type="button" data-i18n="moduleUpload">Установить на устройство</button>
       <div id="module-status" class="status" role="status" aria-live="polite"></div>
     </div>
 
@@ -171,32 +171,32 @@
       <button type="button" class="link-button" id="modules-refresh" data-i18n="refresh">Обновить</button>
     </div>
     <div id="modules-list" class="sources-list"></div>
-    <div class="note" data-i18n="modulesNote">Список модулей телевизор присылает сам. «Включить»/«Выключить» и «Удалить» отправляют команду на телевизор — изменения появятся в списке через пару секунд.</div>
+    <div class="note" data-i18n="modulesNote">Список модулей устройство присылает сам. «Включить»/«Выключить» и «Удалить» отправляют команду на устройство — изменения появятся в списке через пару секунд.</div>
   </section>
 
   <section id="backup-section" class="hidden">
     <h1 data-i18n="backupTitle">Резервная копия</h1>
-    <p class="lead" data-i18n="backupLead">Скачивание и восстановление резервной копии телевизора.</p>
+    <p class="lead" data-i18n="backupLead">Скачивание и восстановление резервной копии устройства.</p>
 
     <div class="card">
-      <div style="font-size:15px;font-weight:700;color:#d7e2ff" data-i18n="backupCardTitle">Копия на телевизоре</div>
+      <div style="font-size:15px;font-weight:700;color:#d7e2ff" data-i18n="backupCardTitle">Копия на устройстве</div>
       <div class="backup-meta" id="backup-meta">Загружаем данные…</div>
       <a class="button hidden" id="backup-download" download="sergplayer-backup.zip" href="#" data-i18n="backupDownload">Скачать архив</a>
-      <p class="hint" data-i18n="backupHoldHint">Архив хранится в памяти телевизора, пока открыт QR-код «С телефона». После закрытия окна копия исчезает.</p>
+      <p class="hint" data-i18n="backupHoldHint">Архив хранится в памяти устройства, пока открыт QR-код «С телефона». После закрытия окна копия исчезает.</p>
     </div>
 
     <div class="card" style="margin-top:14px">
-      <label for="backup-file" data-i18n="backupFileLabel">Загрузить архив на телевизор</label>
+      <label for="backup-file" data-i18n="backupFileLabel">Загрузить архив на устройство</label>
       <input type="file" id="backup-file" accept=".zip,application/zip,application/octet-stream">
-      <p class="hint" data-i18n="backupFileHint">Файл sergplayer-backup.zip (до 10 МБ), созданный в приложении на телевизоре.</p>
-      <button id="backup-import" class="primary" type="button" data-i18n="backupImport">Загрузить архив на ТВ</button>
+      <p class="hint" data-i18n="backupFileHint">Файл sergplayer-backup.zip (до 10 МБ), созданный в приложении на устройстве.</p>
+      <button id="backup-import" class="primary" type="button" data-i18n="backupImport">Загрузить архив на устройстве</button>
       <div id="backup-status" class="status" role="status" aria-live="polite"></div>
     </div>
 
-    <div class="note" data-i18n="backupApplyNote">Чтобы применить архив, на телевизоре откройте «Источники» → «Резервная копия» и подтвердите восстановление. Телефон только передаёт файл.</div>
+    <div class="note" data-i18n="backupApplyNote">Чтобы применить архив, на устройстве откройте «Источники» → «Резервная копия» и подтвердите восстановление. Телефон только передаёт файл.</div>
   </section>
 
-  <div class="foot" data-i18n="footer">sergPlayer · страница работает на вашем телевизоре</div>
+  <div class="foot" data-i18n="footer">sergPlayer · страница работает на вашем устройствое</div>
 </div>
 <script>
 (function () {
@@ -204,19 +204,19 @@
   var DICT = {
     ru: {
       docTitle: 'sergPlayer — управление',
-      brandSub: 'управление телевизором с телефона',
+      brandSub: 'управление устройством с телефона',
       langSwitch: 'EN',
       langSwitchLabel: 'Switch to English',
       tabPlaylists: 'Плейлисты',
       tabModules: 'Модули',
       tabBackup: 'Резервная копия',
       addTitle: 'Добавить плейлист',
-      addLead: 'Вставьте ссылку или выберите файл — телевизор подхватит плейлист автоматически.',
+      addLead: 'Вставьте ссылку или выберите файл — устройство подхватит плейлист автоматически.',
       editTitle: 'Изменить плейлист',
       editLead: 'Проверьте название, ссылку и другие параметры.',
-      searchLabel: 'Поиск на телевизоре',
+      searchLabel: 'Поиск на устройстве',
       searchPlaceholder: 'Название фильма или канала',
-      searchSubmit: 'Искать на ТВ',
+      searchSubmit: 'Искать на устройстве',
       editingPlaylist: 'Редактирование плейлиста',
       cancel: 'Отменить',
       urlLabel: 'Ссылка на плейлист',
@@ -234,113 +234,113 @@
       nameLabel: 'Название (необязательно)',
       namePlaceholder: 'Например, «Домашний плейлист»',
       epgLabel: 'Адрес EPG (необязательно)',
-      submitAdd: 'Добавить на телевизор',
+      submitAdd: 'Добавить на устройство',
       submitSave: 'Сохранить изменения',
-      wifiNote: '<b>Телефон и телевизор</b> должны быть подключены к одной домашней Wi-Fi сети. Не закрывайте окно с QR-кодом на ТВ, пока работаете с телефоном.',
-      tvPlaylistsTitle: 'Плейлисты на телевизоре',
+      wifiNote: '<b>Телефон и устройство</b> должны быть подключены к одной домашней Wi-Fi сети. Не закрывайте окно с QR-кодом на устройстве, пока работаете с телефоном.',
+      tvPlaylistsTitle: 'Плейлисты на устройстве',
       refresh: 'Обновить',
-      autoSyncNote: 'Изменения применяются на телевизоре сразу. Список обновляется автоматически.',
+      autoSyncNote: 'Изменения применяются на устройстве сразу. Список обновляется автоматически.',
       modulesTitle: 'Модули',
-      modulesLead: 'Установка и управление модулями на телевизоре.',
+      modulesLead: 'Установка и управление модулями на устройстве.',
       moduleFileLabel: 'Архив модуля (.zip)',
-      moduleFileHint: 'Максимальный размер — 5 МБ. Архив отправляется телевизору, тот установит модуль сам.',
-      moduleUpload: 'Установить на телевизор',
+      moduleFileHint: 'Максимальный размер — 5 МБ. Архив отправляется устройству, тот установит модуль сам.',
+      moduleUpload: 'Установить на устройство',
       installedModulesTitle: 'Установленные модули',
-      modulesNote: 'Список модулей телевизор присылает сам. «Включить»/«Выключить» и «Удалить» отправляют команду на телевизор — изменения появятся в списке через пару секунд.',
+      modulesNote: 'Список модулей устройство присылает сам. «Включить»/«Выключить» и «Удалить» отправляют команду на устройство — изменения появятся в списке через пару секунд.',
       backupTitle: 'Резервная копия',
-      backupLead: 'Скачивание и восстановление резервной копии телевизора.',
-      backupCardTitle: 'Копия на телевизоре',
+      backupLead: 'Скачивание и восстановление резервной копии устройства.',
+      backupCardTitle: 'Копия на устройстве',
       backupLoading: 'Загружаем данные…',
       backupDownload: 'Скачать архив',
-      backupHoldHint: 'Архив хранится в памяти телевизора, пока открыт QR-код «С телефона». После закрытия окна копия исчезает.',
-      backupFileLabel: 'Загрузить архив на телевизор',
-      backupFileHint: 'Файл sergplayer-backup.zip (до 10 МБ), созданный в приложении на телевизоре.',
-      backupImport: 'Загрузить архив на ТВ',
-      backupApplyNote: 'Чтобы применить архив, на телевизоре откройте «Источники» → «Резервная копия» и подтвердите восстановление. Телефон только передаёт файл.',
-      footer: 'sergPlayer · страница работает на вашем телевизоре',
-      tvNoReply: 'Телевизор не ответил',
-      tvRejectedFile: 'Телевизор не принял файл',
+      backupHoldHint: 'Архив хранится в памяти устройства, пока открыт QR-код «С телефона». После закрытия окна копия исчезает.',
+      backupFileLabel: 'Загрузить архив на устройство',
+      backupFileHint: 'Файл sergplayer-backup.zip (до 10 МБ), созданный в приложении на устройстве.',
+      backupImport: 'Загрузить архив на устройстве',
+      backupApplyNote: 'Чтобы применить архив, на устройстве откройте «Источники» → «Резервная копия» и подтвердите восстановление. Телефон только передаёт файл.',
+      footer: 'sergPlayer · страница работает на вашем устройствое',
+      tvNoReply: 'Устройство не ответил',
+      tvRejectedFile: 'Устройство не принял файл',
       readFileErr: 'Не удалось прочитать файл',
       readFileErrDot: 'Не удалось прочитать файл.',
       searchingSend: 'Отправляю…',
-      searchingOk: 'Телевизор ищет: {q}',
+      searchingOk: 'Устройство ищет: {q}',
       searchingErr: 'Не удалось отправить',
       untitled: 'Без названия',
       editBtn: 'Изменить',
       deleteBtn: 'Удалить',
-      emptySources: 'На телевизоре пока нет плейлистов. Добавьте первый через форму выше.',
+      emptySources: 'На устройстве пока нет плейлистов. Добавьте первый через форму выше.',
       loadSourcesErr: 'Не удалось получить список.',
-      confirmDeleteSource: 'Удалить плейлист «{name}» с телевизора?',
+      confirmDeleteSource: 'Удалить плейлист «{name}» с устройства?',
       deletingSend: 'Отправляем удаление…',
-      deletingOk: 'Удаление отправлено на телевизор.',
+      deletingOk: 'Удаление отправлено на устройство.',
       deletingErr: 'Не удалось удалить.',
       modEnabled: 'Включён',
       modDisabled: 'Выключен',
       modBuiltin: 'встроенный',
       modEnable: 'Включить',
       modDisable: 'Выключить',
-      confirmDeleteModule: 'Удалить модуль «{name}» с телевизора?',
-      emptyModules: 'Телевизор не сообщил об установленных модулях. Нажмите «Обновить».',
+      confirmDeleteModule: 'Удалить модуль «{name}» с устройства?',
+      emptyModules: 'Устройство не сообщил об установленных модулях. Нажмите «Обновить».',
       loadModulesErr: 'Не удалось получить список модулей.',
-      sendingCommand: 'Отправляем на телевизор…',
-      commandSent: 'Команда отправлена на телевизор.',
+      sendingCommand: 'Отправляем на устройство…',
+      commandSent: 'Команда отправлена на устройство.',
       commandErr: 'Не удалось отправить команду.',
       moduleTooLarge: 'Архив больше 5 МБ.',
       pickModuleZip: 'Выберите ZIP-архив модуля.',
       uploadingModule: 'Загружаем «{name}»…',
-      moduleSent: 'Модуль отправлен на телевизор.',
+      moduleSent: 'Модуль отправлен на устройство.',
       moduleUploadErr: 'Не удалось загрузить модуль.',
       unitB: 'Б',
       unitKb: 'КБ',
       unitMb: 'МБ',
-      noBackup: 'На телевизоре ещё нет резервной копии. Создайте её в приложении на телевизоре.',
+      noBackup: 'На устройстве ещё нет резервной копии. Создайте её в приложении на устройстве.',
       loadBackupErr: 'Не удалось получить данные о копии.',
       backupTooLarge: 'Архив больше 10 МБ.',
       pickBackupZip: 'Выберите ZIP-архив.',
       uploadingBackup: 'Загружаем архив…',
-      backupSent: 'Архив отправлен на телевизор. Подтвердите восстановление в приложении.',
+      backupSent: 'Архив отправлен на устройство. Подтвердите восстановление в приложении.',
       backupUploadErr: 'Не удалось загрузить архив.',
       ipkError: 'ipk устанавливается только через LG Content Store или ares-install',
       detectingFile: 'Определяем тип файла…',
-      detectedBundle: 'Определено: модуль и плейлист. Загружаем на телевизор…',
+      detectedBundle: 'Определено: модуль и плейлист. Загружаем на устройство…',
       bundleOk: 'Модуль и плейлист установлены',
       bundleErrPrefix: 'Модуль и плейлист: ',
       bundleErrFallback: 'не удалось установить.',
-      detectedModule: 'Определено: модуль. Загружаем на телевизор…',
+      detectedModule: 'Определено: модуль. Загружаем на устройство…',
       moduleOk: 'Модуль установлен',
       moduleErrPrefix: 'Модуль: ',
       moduleErrFallback: 'не удалось загрузить.',
-      detectedBackup: 'Определено: резервная копия. Загружаем на телевизор…',
+      detectedBackup: 'Определено: резервная копия. Загружаем на устройство…',
       backupErrPrefix: 'Резервная копия: ',
-      detectedPlaylist: 'Определено: плейлист. Отправляем на телевизор…',
+      detectedPlaylist: 'Определено: плейлист. Отправляем на устройство…',
       needUrlOrFile: 'Укажите ссылку на плейлист или выберите файл.',
       badUrlScheme: 'Ссылка должна начинаться с http://, https://, magnet: или torrserve:',
       fileTooLarge: 'Файл больше 16 МБ.',
       savingChanges: 'Сохраняем изменения…',
-      changesSent: 'Изменения отправлены на телевизор.',
-      fileSentList: 'Файл отправлен на телевизор. Плейлист появится в списке.',
-      linkSentList: 'Ссылка отправлена на телевизор. Плейлист появится в списке.',
-      fileSentShort: 'Файл отправлен на телевизор.',
-      linkSentShort: 'Ссылка отправлена на телевизор.',
+      changesSent: 'Изменения отправлены на устройство.',
+      fileSentList: 'Файл отправлен на устройство. Плейлист появится в списке.',
+      linkSentList: 'Ссылка отправлена на устройство. Плейлист появится в списке.',
+      fileSentShort: 'Файл отправлен на устройство.',
+      linkSentShort: 'Ссылка отправлена на устройство.',
       sendErrWifi: 'Не удалось отправить. Проверьте Wi-Fi и попробуйте ещё раз.',
-      uploadingFile: 'Загружаем файл на телевизор…',
+      uploadingFile: 'Загружаем файл на устройство…',
       uploadFileErr: 'Не удалось загрузить файл.'
     },
     en: {
       docTitle: 'sergPlayer — remote control',
-      brandSub: 'control your TV from your phone',
+      brandSub: 'control your device from your phone',
       langSwitch: 'RU',
       langSwitchLabel: 'Переключить на русский',
       tabPlaylists: 'Playlists',
       tabModules: 'Modules',
       tabBackup: 'Backup',
       addTitle: 'Add playlist',
-      addLead: 'Paste a link or choose a file — your TV will pick up the playlist automatically.',
+      addLead: 'Paste a link or choose a file — your device will pick up the playlist automatically.',
       editTitle: 'Edit playlist',
       editLead: 'Check the name, URL and other parameters.',
-      searchLabel: 'Search on TV',
+      searchLabel: 'Search on the device',
       searchPlaceholder: 'Movie or channel title',
-      searchSubmit: 'Search on TV',
+      searchSubmit: 'Search on the device',
       editingPlaylist: 'Editing playlist',
       cancel: 'Cancel',
       urlLabel: 'Playlist URL',
@@ -358,96 +358,96 @@
       nameLabel: 'Name (optional)',
       namePlaceholder: 'For example, "Home playlist"',
       epgLabel: 'EPG URL (optional)',
-      submitAdd: 'Add to TV',
+      submitAdd: 'Add to the device',
       submitSave: 'Save changes',
-      wifiNote: '<b>Phone and TV</b> must be on the same home Wi-Fi network. Keep the QR code screen open on the TV while using your phone.',
-      tvPlaylistsTitle: 'Playlists on TV',
+      wifiNote: '<b>Phone and device</b> must be on the same home Wi-Fi network. Keep the QR code screen open on the device while using your phone.',
+      tvPlaylistsTitle: 'Playlists on the device',
       refresh: 'Refresh',
-      autoSyncNote: 'Changes apply on the TV immediately. The list refreshes automatically.',
+      autoSyncNote: 'Changes apply on the device immediately. The list refreshes automatically.',
       modulesTitle: 'Modules',
-      modulesLead: 'Install and manage modules on your TV.',
+      modulesLead: 'Install and manage modules on your device.',
       moduleFileLabel: 'Module archive (.zip)',
-      moduleFileHint: 'Max size is 5 MB. The archive is sent to the TV, which installs the module itself.',
-      moduleUpload: 'Install on TV',
+      moduleFileHint: 'Max size is 5 MB. The archive is sent to the device, which installs the module itself.',
+      moduleUpload: 'Install on the device',
       installedModulesTitle: 'Installed modules',
-      modulesNote: 'The TV pushes the module list itself. "Enable"/"Disable" and "Delete" send a command to the TV — changes appear in a couple of seconds.',
+      modulesNote: 'The device pushes the module list itself. "Enable"/"Disable" and "Delete" send a command to the device — changes appear in a couple of seconds.',
       backupTitle: 'Backup',
-      backupLead: 'Download and restore your TV backup.',
-      backupCardTitle: 'Backup on TV',
+      backupLead: 'Download and restore your device backup.',
+      backupCardTitle: 'Backup on the device',
       backupLoading: 'Loading…',
       backupDownload: 'Download archive',
-      backupHoldHint: 'The archive stays in TV memory while the "From phone" QR code is open. It disappears when you close that dialog.',
-      backupFileLabel: 'Upload archive to TV',
-      backupFileHint: 'A sergplayer-backup.zip file (up to 10 MB) created in the TV app.',
-      backupImport: 'Upload archive to TV',
-      backupApplyNote: 'To apply the archive, open "Sources" → "Backup" on the TV and confirm restore. The phone only transfers the file.',
-      footer: 'sergPlayer · hosted on your TV',
-      tvNoReply: 'TV did not respond',
-      tvRejectedFile: 'TV rejected the file',
+      backupHoldHint: 'The archive stays in device memory while the "From phone" QR code is open. It disappears when you close that dialog.',
+      backupFileLabel: 'Upload archive to the device',
+      backupFileHint: 'A sergplayer-backup.zip file (up to 10 MB) created in the device app.',
+      backupImport: 'Upload archive to the device',
+      backupApplyNote: 'To apply the archive, open "Sources" → "Backup" on the device and confirm restore. The phone only transfers the file.',
+      footer: 'sergPlayer · hosted on your device',
+      tvNoReply: 'Device did not respond',
+      tvRejectedFile: 'Device rejected the file',
       readFileErr: 'Failed to read file',
       readFileErrDot: 'Failed to read file.',
       searchingSend: 'Sending…',
-      searchingOk: 'TV is searching: {q}',
+      searchingOk: 'Device is searching: {q}',
       searchingErr: 'Failed to send',
       untitled: 'Untitled',
       editBtn: 'Edit',
       deleteBtn: 'Delete',
-      emptySources: 'No playlists on the TV yet. Add the first one using the form above.',
+      emptySources: 'No playlists on the device yet. Add the first one using the form above.',
       loadSourcesErr: 'Failed to load playlist list.',
-      confirmDeleteSource: 'Delete playlist "{name}" from TV?',
+      confirmDeleteSource: 'Delete playlist "{name}" from the device?',
       deletingSend: 'Sending delete…',
-      deletingOk: 'Delete sent to TV.',
+      deletingOk: 'Delete sent to the device.',
       deletingErr: 'Failed to delete.',
       modEnabled: 'Enabled',
       modDisabled: 'Disabled',
       modBuiltin: 'built-in',
       modEnable: 'Enable',
       modDisable: 'Disable',
-      confirmDeleteModule: 'Delete module "{name}" from TV?',
-      emptyModules: 'The TV has not reported installed modules yet. Tap "Refresh".',
+      confirmDeleteModule: 'Delete module "{name}" from the device?',
+      emptyModules: 'The device has not reported installed modules yet. Tap "Refresh".',
       loadModulesErr: 'Failed to load module list.',
-      sendingCommand: 'Sending to TV…',
-      commandSent: 'Command sent to TV.',
+      sendingCommand: 'Sending to the device…',
+      commandSent: 'Command sent to the device.',
       commandErr: 'Failed to send command.',
       moduleTooLarge: 'Archive is larger than 5 MB.',
       pickModuleZip: 'Select a module ZIP archive.',
       uploadingModule: 'Uploading "{name}"…',
-      moduleSent: 'Module sent to TV.',
+      moduleSent: 'Module sent to the device.',
       moduleUploadErr: 'Failed to upload module.',
       unitB: 'B',
       unitKb: 'KB',
       unitMb: 'MB',
-      noBackup: 'No backup on the TV yet. Create one in the TV app.',
+      noBackup: 'No backup on the device yet. Create one in the device app.',
       loadBackupErr: 'Failed to load backup info.',
       backupTooLarge: 'Archive is larger than 10 MB.',
       pickBackupZip: 'Select a ZIP archive.',
       uploadingBackup: 'Uploading archive…',
-      backupSent: 'Archive sent to TV. Confirm restore in the app.',
+      backupSent: 'Archive sent to the device. Confirm restore in the app.',
       backupUploadErr: 'Failed to upload archive.',
       ipkError: 'ipk can only be installed via LG Content Store or ares-install',
       detectingFile: 'Detecting file type…',
-      detectedBundle: 'Detected: module and playlist. Uploading to TV…',
+      detectedBundle: 'Detected: module and playlist. Uploading to the device…',
       bundleOk: 'Module and playlist installed',
       bundleErrPrefix: 'Module and playlist: ',
       bundleErrFallback: 'installation failed.',
-      detectedModule: 'Detected: module. Uploading to TV…',
+      detectedModule: 'Detected: module. Uploading to the device…',
       moduleOk: 'Module installed',
       moduleErrPrefix: 'Module: ',
       moduleErrFallback: 'upload failed.',
-      detectedBackup: 'Detected: backup. Uploading to TV…',
+      detectedBackup: 'Detected: backup. Uploading to the device…',
       backupErrPrefix: 'Backup: ',
-      detectedPlaylist: 'Detected: playlist. Sending to TV…',
+      detectedPlaylist: 'Detected: playlist. Sending to the device…',
       needUrlOrFile: 'Enter a playlist URL or choose a file.',
       badUrlScheme: 'URL must start with http://, https://, magnet:, or torrserve:',
       fileTooLarge: 'File is larger than 16 MB.',
       savingChanges: 'Saving changes…',
-      changesSent: 'Changes sent to TV.',
-      fileSentList: 'File sent to TV. The playlist will appear in the list.',
-      linkSentList: 'Link sent to TV. The playlist will appear in the list.',
-      fileSentShort: 'File sent to TV.',
-      linkSentShort: 'Link sent to TV.',
+      changesSent: 'Changes sent to the device.',
+      fileSentList: 'File sent to the device. The playlist will appear in the list.',
+      linkSentList: 'Link sent to the device. The playlist will appear in the list.',
+      fileSentShort: 'File sent to the device.',
+      linkSentShort: 'Link sent to the device.',
       sendErrWifi: 'Failed to send. Check Wi-Fi and try again.',
-      uploadingFile: 'Uploading file to TV…',
+      uploadingFile: 'Uploading file to the device…',
       uploadFileErr: 'Failed to upload file.'
     }
   };
@@ -571,8 +571,8 @@
   var searchQuery = document.getElementById('search-q');
   var searchStatus = document.getElementById('search-status');
 
-  /* Uploads the picked file as-is (the TV unpacks a zip itself) and returns
-   * its own URL on the TV, plus the name the playlist carries inside it. */
+  /* Uploads the picked file as-is (the device unpacks a zip itself) and returns
+   * its own URL on the device, plus the name the playlist carries inside it. */
   function uploadPlaylistFile(file) {
     return new Promise(function (resolve, reject) {
       var reader = new FileReader();
@@ -587,7 +587,7 @@
         }).then(function (response) {
           return response.json().catch(function () { return {}; }).then(function (body) {
             if (!response.ok || !body.ok || !body.url) throw new Error(body.error || t('tvRejectedFile'));
-            /* The service answers with a path; the TV app needs an absolute
+            /* The service answers with a path; the device app needs an absolute
              * URL (its own LAN address) to fetch the file back. */
             resolve({
               url: new URL(body.url, window.location.href).href,
@@ -1101,7 +1101,7 @@
         });
         return;
       }
-      /* 'playlist' (a zip with a playlist inside is unpacked by the TV). */
+      /* 'playlist' (a zip with a playlist inside is unpacked by the device). */
       setStatus(status, t('detectedPlaylist'));
       submitPlaylistForm();
     }).catch(function (error) {

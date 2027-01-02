@@ -18,6 +18,7 @@ import { goBack, goToRoute, navigate, routeStack } from '../../core/router';
 import { activeScopeId, focusElement, focusFirst, focusedElement, registerCustomNav, setActiveScope } from '../../core/focus';
 import { pushKeyHandler } from '../../core/input';
 import { lang, t } from '../../core/i18n';
+import { isAllowedForKidsItem, isKidsProfileActive } from '../../core/kids-filter';
 import { settings, updateSettings, updateSettingsDebounced } from '../../core/settings';
 import { sanitizeDescriptionHtml, sanitizeNameHtml } from '../../core/html';
 import { isAuthErrorMessage } from '../../core/text-patterns';
@@ -713,7 +714,7 @@ export function PortalScreen({
           return {
             url: source.url,
             title: playlist.title || source.name || title || t('portal.title'),
-            items: playlist.items,
+            items: isKidsProfileActive() ? playlist.items.filter((item) => isAllowedForKidsItem(item)) : playlist.items,
             groups: playlist.groups,
             warnings: playlist.warnings,
             fetchedAt: playlist.fetchedAt,
@@ -1273,12 +1274,23 @@ export function PortalScreen({
     return keys;
   }, [page?.card?.query?.title, page?.title, title]);
 
+  const isGenericRowItemId = (id?: string): boolean => {
+    const s = String(id || '').trim();
+    if (!s) return true;
+    if (/^sp\.(?:torrent\.local|seedpipe|torrserve):file:\d+$/i.test(s)) return true;
+    if (/^file:\d+$/i.test(s)) return true;
+    if (/^\d+$/.test(s)) return true;
+    return false;
+  };
+
   const watchLookup = useMemo(() => {
     const byUrl = new Map<string, number>();
     const byKey = new Map<string, number>();
     const byTitleDate = new Map<string, number>();
     const byTitle = new Map<string, number>();
     const byDateForShow = new Map<number, number>();
+    const byEpisodeForShow = new Map<string, number>();
+    const pageKpId = page?.card?.query?.kpId ? String(page.card.query.kpId).trim() : '';
     const putMax = <K,>(map: Map<K, number>, key: K, val: number): void => {
       if (!key || val <= 0) return;
       const prev = map.get(key) || 0;
@@ -1297,23 +1309,32 @@ export function PortalScreen({
         putMax(byUrl, entry.url, pct);
         putMax(byUrl, stripQuery(entry.url), pct);
       }
-      if (entry.list?.pageUrl) {
+      if (entry.list?.pageUrl && !/^module-items:\/\//i.test(entry.list.pageUrl)) {
         putMax(byUrl, entry.list.pageUrl, pct);
         putMax(byUrl, stripQuery(entry.list.pageUrl), pct);
       }
-      if (entry.sourceId && entry.itemId) {
-        putMax(byKey, `${entry.sourceId}|${entry.itemId}`, pct);
+      if (entry.itemId && !isGenericRowItemId(entry.itemId)) {
+        if (entry.sourceId) putMax(byKey, `${entry.sourceId}|${entry.itemId}`, pct);
+        putMax(byKey, entry.itemId, pct);
       }
-      if (entry.itemId) putMax(byKey, entry.itemId, pct);
-      if (entry.list?.itemId) putMax(byKey, entry.list.itemId, pct);
+      if (entry.list?.itemId && !isGenericRowItemId(entry.list.itemId)) {
+        putMax(byKey, entry.list.itemId, pct);
+      }
 
       const dk =
         parseDateKeyFromText(entry.name) ||
         parseDateKeyFromText(entry.list?.pageTitle) ||
         parseDateKeyFromText(entry.list?.pageUrl) ||
         parseDateKeyFromText(entry.seriesTitle);
+      const entryEp =
+        entry.episode != null
+          ? { season: entry.season, episode: entry.episode }
+          : parseEpisodeInfo(entry.name);
+      const hasEp = Boolean(entryEp && entryEp.episode != null);
       const titles = [entry.name, entry.list?.pageTitle, entry.seriesTitle].filter(Boolean) as string[];
-      let matchesCurrentShow = false;
+      let matchesCurrentShow = Boolean(
+        pageKpId && (String(entry.kpId || '') === pageKpId || String(entry.list?.kpId || '') === pageKpId),
+      );
       for (const tStr of titles) {
         const nk = favoriteNameKey(tStr);
         const tk = translitKey(tStr);
@@ -1322,13 +1343,17 @@ export function PortalScreen({
         if (dk > 0) {
           if (nk) putMax(byTitleDate, `${nk}|${dk}`, pct);
           if (tk) putMax(byTitleDate, `${tk}|${dk}`, pct);
-        } else {
+        } else if (!hasEp) {
           if (nk) putMax(byTitle, nk, pct);
           if (tk) putMax(byTitle, tk, pct);
         }
       }
       if (dk > 0 && matchesCurrentShow) {
         putMax(byDateForShow, dk, pct);
+      }
+      if (hasEp && matchesCurrentShow && entryEp && entryEp.episode != null) {
+        if (entryEp.season != null) putMax(byEpisodeForShow, `s${entryEp.season}e${entryEp.episode}`, pct);
+        putMax(byEpisodeForShow, `e${entryEp.episode}`, pct);
       }
     }
 
@@ -1344,7 +1369,7 @@ export function PortalScreen({
             ? 0.5
             : 0;
       if (recPct > 0) {
-        if (rec.pageUrl) {
+        if (rec.pageUrl && !/^module-items:\/\//i.test(rec.pageUrl)) {
           putMax(byUrl, rec.pageUrl, recPct);
           putMax(byUrl, stripQuery(rec.pageUrl), recPct);
         }
@@ -1360,8 +1385,8 @@ export function PortalScreen({
         }
       }
     }
-    return { byUrl, byKey, byTitleDate, byTitle, byDateForShow, seriesByKey };
-  }, [historyList, seriesList, cardShowKeys]);
+    return { byUrl, byKey, byTitleDate, byTitle, byDateForShow, byEpisodeForShow, seriesByKey };
+  }, [historyList, seriesList, cardShowKeys, page?.card?.query?.kpId]);
 
   const pageSeriesRecord = useMemo(() => {
     const cardTitle = page?.card?.query?.title || page?.title || title || '';
@@ -1379,21 +1404,31 @@ export function PortalScreen({
           ? watchLookup.byUrl.get(item.detailUrl) || watchLookup.byUrl.get(stripQuery(item.detailUrl)) || 0
           : 0);
       if (directUrl > 0) return directUrl;
-      const directKey = watchLookup.byKey.get(`${sourceId}|${item.id}`) || watchLookup.byKey.get(item.id) || 0;
-      if (directKey > 0) return directKey;
-      if (pageSeriesRecord) {
-        const epInfo = parseEpisodeInfo(item.name);
-        if (epInfo && epInfo.episode != null) {
+      if (!isGenericRowItemId(item.id)) {
+        const directKey = watchLookup.byKey.get(`${sourceId}|${item.id}`) || watchLookup.byKey.get(item.id) || 0;
+        if (directKey > 0) return directKey;
+      }
+      const epInfo = item.kind !== 'page' ? parseEpisodeInfo(item.name) : null;
+      if (epInfo && epInfo.episode != null) {
+        const epPct =
+          (epInfo.season != null ? watchLookup.byEpisodeForShow.get(`s${epInfo.season}e${epInfo.episode}`) || 0 : 0) ||
+          watchLookup.byEpisodeForShow.get(`e${epInfo.episode}`) ||
+          0;
+        if (epPct > 0) return epPct;
+        if (pageSeriesRecord) {
           const epKey = epInfo.season != null ? `s${epInfo.season}e${epInfo.episode}` : `e${epInfo.episode}`;
           if (pageSeriesRecord.watchedEpisodes.includes(epKey)) return 1;
           if (
-            pageSeriesRecord.lastSeason === epInfo.season &&
+            (epInfo.season == null || pageSeriesRecord.lastSeason == null || pageSeriesRecord.lastSeason === epInfo.season) &&
             pageSeriesRecord.lastEpisode === epInfo.episode &&
-            pageSeriesRecord.lastDuration > 0
+            pageSeriesRecord.lastDuration > 0 &&
+            pageSeriesRecord.lastPosition > 0
           ) {
             return Math.min(1, Math.max(0, pageSeriesRecord.lastPosition / pageSeriesRecord.lastDuration));
           }
         }
+        // Specific episode rows must never fall through to series-level progress.
+        return 0;
       }
       const nk = favoriteNameKey(item.name);
       const tk = translitKey(item.name);
@@ -1411,6 +1446,9 @@ export function PortalScreen({
           (tk ? watchLookup.byTitle.get(tk) || 0 : 0);
         if (titled > 0) return titled;
       }
+      if (item.kind !== 'page' && page?.forceList && renderedItems.length > 1) {
+        return 0;
+      }
       const sk = normalizeSeriesKey(item.name);
       const sRec = sk ? watchLookup.seriesByKey.get(sk) : undefined;
       if (sRec && dk === 0) {
@@ -1423,7 +1461,7 @@ export function PortalScreen({
       }
       return 0;
     },
-    [watchLookup, sourceId, pageSeriesRecord],
+    [watchLookup, sourceId, pageSeriesRecord, page?.forceList, renderedItems.length],
   );
 
   const rowProgress = useMemo(() => {

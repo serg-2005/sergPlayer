@@ -1,4 +1,5 @@
 import { signal } from '@preact/signals';
+import { sha256SyncHex } from '../store/security';
 
 export interface WebOSDeviceInfo {
   modelName?: string;
@@ -22,12 +23,13 @@ export interface PlatformInfo {
 }
 
 export const webOSDeviceInfo = signal<WebOSDeviceInfo | null>(null);
-let deviceInfoRequested = false;
+let deviceInfoPromise: Promise<WebOSDeviceInfo | null> | null = null;
+let deviceInfoRetryAt = 0;
 
 export function fetchWebOSDeviceInfo(): Promise<WebOSDeviceInfo | null> {
   if (webOSDeviceInfo.value) return Promise.resolve(webOSDeviceInfo.value);
-  if (deviceInfoRequested) return Promise.resolve(webOSDeviceInfo.value);
-  deviceInfoRequested = true;
+  if (deviceInfoPromise) return deviceInfoPromise;
+  if (deviceInfoRetryAt && Date.now() < deviceInfoRetryAt) return Promise.resolve(null);
 
   const w = window as unknown as {
     webOS?: {
@@ -50,14 +52,17 @@ export function fetchWebOSDeviceInfo(): Promise<WebOSDeviceInfo | null> {
     };
   };
 
-  return new Promise((resolve) => {
+  deviceInfoPromise = new Promise((resolve) => {
     let settled = false;
     const finish = (info: WebOSDeviceInfo | null) => {
       if (settled) return;
       settled = true;
       if (info && (info.modelName || info.version || info.sdkVersion || info.uhd || info.hdr10 || info.dolbyVision)) {
         webOSDeviceInfo.value = info;
+      } else {
+        deviceInfoRetryAt = Date.now() + 10_000;
       }
+      deviceInfoPromise = null;
       resolve(webOSDeviceInfo.value);
     };
 
@@ -121,6 +126,7 @@ export function fetchWebOSDeviceInfo(): Promise<WebOSDeviceInfo | null> {
 
     done(null);
   });
+  return deviceInfoPromise;
 }
 
 interface AndroidHostLike {
@@ -159,6 +165,143 @@ export function platformInfo(): PlatformInfo {
     screen: `${window.innerWidth}×${window.innerHeight}`,
     userAgent: ua,
   };
+}
+
+
+/**
+ * Compact human-readable identity for server device list:
+ * "model (name) OS version" (e.g. "43UA73006LA.CDKSKH (sergPlayer) webOS 25").
+ */
+export async function currentDeviceLabel(): Promise<string> {
+  const dev = await fetchWebOSDeviceInfo().catch(() => null);
+  const p = platformInfo();
+  let model = 'Device';
+  let name = 'sergPlayer';
+  let osType = 'OS';
+  let osVersion = '';
+  if (p.isWebOS || dev) {
+    osType = 'webOS';
+    const rawVersion = p.webOSVersion || '';
+    const m = rawVersion.match(/^(\d+(?:\.\d+)?)/);
+    osVersion = m ? m[1] : '';
+    model = String(dev?.modelName || p.modelName || '').trim() || 'Device';
+    name = 'sergPlayer';
+  } else if (p.isAndroid) {
+    osType = 'Android';
+    const ua = p.userAgent || '';
+    const m = ua.match(/Android\s+([\d.]+)(?:;\s*([^;)]+))?/i);
+    osVersion = m?.[1] || '';
+    model = (m?.[2] || '').replace(/\s+Build\/.*$/i, '').trim() || 'Device';
+    name = 'sergPlayer';
+  }
+  const osPart = [osType, osVersion].filter(Boolean).join(' ');
+  return [model, `(${name})`, osPart].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+const INSTALL_ID_KEY = 'asp4.device.installId.v1';
+let deviceFpPromise: Promise<string> | null = null;
+
+function readWebOSDeviceId(): Promise<string> {
+  const w = window as unknown as {
+    webOS?: {
+      service?: {
+        request?: (
+          uri: string,
+          opts: {
+            method?: string;
+            parameters?: Record<string, unknown>;
+            onSuccess?: (res: Record<string, unknown>) => void;
+            onFailure?: () => void;
+          },
+        ) => void;
+      };
+    };
+    PalmServiceBridge?: new () => {
+      call: (uri: string, payload: string) => void;
+      onservicecallback: (raw: string) => void;
+    };
+  };
+  const extract = (res: Record<string, unknown> | null): string => {
+    if (!res || !Array.isArray(res.idList)) return '';
+    for (const item of res.idList as Array<Record<string, unknown>>) {
+      if (item && typeof item.idValue === 'string' && item.idValue.trim()) {
+        return item.idValue.trim();
+      }
+    }
+    return '';
+  };
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (id: string) => {
+      if (settled) return;
+      settled = true;
+      resolve(id);
+    };
+    const timer = window.setTimeout(() => finish(''), 2000);
+    const done = (id: string) => {
+      window.clearTimeout(timer);
+      finish(id);
+    };
+    if (typeof w.webOS?.service?.request === 'function') {
+      try {
+        w.webOS.service.request('luna://com.webos.service.sm', {
+          method: 'deviceid/getIDs',
+          parameters: { idType: ['LGUDID'] },
+          onSuccess: (res) => done(extract(res)),
+          onFailure: () => done(''),
+        });
+        return;
+      } catch {
+        /* fall through */
+      }
+    }
+    if (typeof w.PalmServiceBridge === 'function') {
+      try {
+        const bridge = new w.PalmServiceBridge();
+        bridge.onservicecallback = (raw: string) => {
+          try {
+            done(extract(JSON.parse(raw) as Record<string, unknown>));
+          } catch {
+            done('');
+          }
+        };
+        bridge.call('luna://com.webos.service.sm/deviceid/getIDs', JSON.stringify({ idType: ['LGUDID'] }));
+        return;
+      } catch {
+        /* fall through */
+      }
+    }
+    done('');
+  });
+}
+
+function localInstallId(): string {
+  try {
+    const existing = typeof localStorage !== 'undefined' ? localStorage.getItem(INSTALL_ID_KEY) : null;
+    if (existing && existing.length >= 16) return existing;
+    const bytes = new Uint8Array(16);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    const id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    if (typeof localStorage !== 'undefined') localStorage.setItem(INSTALL_ID_KEY, id);
+    return id;
+  } catch {
+    return 'fallback-device';
+  }
+}
+
+/**
+ * Privacy-preserving 64-hex SHA-256 fingerprint for this device.
+ * Uses webOS LGUDID when available (survives app reinstall), falling back to a persistent install ID.
+ */
+export function currentDeviceFingerprint(): Promise<string> {
+  if (deviceFpPromise) return deviceFpPromise;
+  deviceFpPromise = (async () => {
+    const hwId = typeof window !== 'undefined' ? await readWebOSDeviceId().catch(() => '') : '';
+    const raw = hwId ? `lg:${hwId}` : `inst:${localInstallId()}`;
+    return sha256SyncHex(`sp-devfp:${raw}`);
+  })();
+  return deviceFpPromise;
 }
 
 /** Close the application the way webOS expects, with browser fallbacks. */

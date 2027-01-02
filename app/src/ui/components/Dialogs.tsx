@@ -1,9 +1,10 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ArrowDown, ArrowUp, Check, ChevronRight, Lock, Pencil, Plus, RotateCcw, Send, Smartphone } from 'lucide-preact';
+import { ArrowDown, ArrowUp, Check, ChevronRight, Lock, Plus, RotateCcw, Send, Smartphone, Trash2 } from 'lucide-preact';
 import type { SourceConfig, SourceType } from '../../data/models';
 import { activeScopeId, focusElement, focusFirst, focusedElement, recoverFocusInScope, setActiveScope, type ScopeId } from '../../core/focus';
-import { t, lang, localizeText } from '../../core/i18n';
+import { t, lang, localizeText, currentIntlLocale } from '../../core/i18n';
+import { isKidsProfileActive } from '../../core/kids-filter';
 import { pushKeyHandler } from '../../core/input';
 import {
   openDialog,
@@ -33,46 +34,53 @@ import {
   ackPhoneModuleActions,
   ackPhoneModules,
   ackPhonePending,
+  acquirePhoneServer,
   fetchPhoneActions,
   takePhoneSearch,
   fetchPhoneModuleActions,
   pendingPhoneModules,
   pendingPhonePlaylists,
   phoneServiceSupported,
-  startPhoneServer,
-  stopPhoneServer,
+  releasePhoneServer,
   syncPhoneModules,
   syncPhoneSources,
 } from '../../core/phone-service';
 import { QrCode } from './QrCode';
+import { AccountEditorDialog } from './AccountEditorDialog';
+import { AVATAR_KINDS, ProfileAvatar, ProfileAvatarImage, avatarLabel } from './ProfileAvatar';
 import { Spinner } from './common';
 import { VirtualKeyboard } from './VirtualKeyboard';
 import { launchHomebrewChannel, skipUpdateVersion, type UpdateInfo } from '../../core/updates';
 import {
+  activeProfile,
   activeProfileId,
   activeProfiles,
   createProfile,
-  DEFAULT_PROFILE_ID,
-  deleteProfile,
-  PROFILE_COLORS,
   switchProfile,
   updateProfile,
+  verifyProfilePin,
   type FamilyProfile,
 } from '../../store/profiles';
+import { getPinLockoutRemainingSec, hasAdultPin, isAdultUnlocked, unlockAdult, verifyAdultPin } from '../../store/security';
+import { listCloudDevices, removeCloudDevice, resolvePendingProfileDeletion, type CloudDevice } from '../../data/cloud-sync';
+import { clearDeviceRemovalNotice } from '../../store/device-removal';
+import { currentDeviceLabel } from '../../core/platform';
 
 function DialogShell({
   title,
   wide,
+  className,
   children,
   foot,
 }: {
   title: string;
   wide?: boolean;
+  className?: string;
   children: ComponentChildren;
   foot?: JSX.Element;
 }): JSX.Element {
   return (
-    <div class={`dialog ${wide ? 'wide' : ''}`} role="dialog" aria-label={title}>
+    <div class={`dialog ${wide ? 'wide' : ''} ${className || ''}`.trim()} role="dialog" aria-label={title}>
       <div class="dialog-head">
         <div class="dialog-title">{title}</div>
       </div>
@@ -284,33 +292,74 @@ function ReorderDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 
 
 function InputDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'input' }> }): JSX.Element {
   const [value, setValue] = useState(dialog.value);
+  const numericInput = Boolean(dialog.numeric || (dialog.password && dialog.maxLength === 4));
   const apply = (): void => {
-    dialog.onApply(value.trim());
+    const keep = dialog.onApply(value.trim()) === false;
+    if (keep) {
+      setValue('');
+      return;
+    }
     closeDialog();
   };
+  useEffect(() => {
+    if (!numericInput) return;
+    const max = dialog.maxLength || 4;
+    if (value.length < max) return;
+    const timer = window.setTimeout(() => {
+      const keep = dialog.onApply(value.trim()) === false;
+      if (keep) {
+        setValue('');
+        return;
+      }
+      closeDialog();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [value, numericInput, dialog]);
   return (
     <DialogShell
       title={dialog.title}
-      wide
+      wide={!numericInput}
+      className={numericInput ? 'pin-dialog' : undefined}
       foot={
         <>
-          <button class="btn" data-focusable onClick={() => closeDialog()}>
+          <button
+            class="btn"
+            data-focusable
+            onClick={() => {
+              closeDialog();
+              dialog.onCancel?.();
+            }}
+          >
             {t('common.cancel')}
           </button>
-          <button class="btn primary" data-focusable onClick={apply}>
-            {t('common.ok')}
-          </button>
+          {!numericInput ? (
+            <button class="btn primary" data-focusable onClick={apply}>
+              {t('common.ok')}
+            </button>
+          ) : null}
         </>
       }
     >
       <div class="dialog-label" style={{ marginBottom: '0.45rem' }}>{dialog.label || ''}</div>
-      {(dialog.native ?? settings.value.nativeKeyboard) ? (
+      {numericInput ? (
+        <VirtualKeyboard
+          value={value}
+          onChange={setValue}
+          onDone={apply}
+          language="en"
+          maxLength={dialog.maxLength || 4}
+          placeholder={dialog.placeholder}
+          masked={Boolean(dialog.password)}
+          numeric
+        />
+      ) : (dialog.native ?? settings.value.nativeKeyboard) ? (
         <input
           class="text-input"
           data-focusable
           data-autofocus
           autofocus
           type={dialog.password ? 'password' : 'text'}
+          inputMode={dialog.password ? 'numeric' : undefined}
           value={value}
           maxLength={dialog.maxLength}
           placeholder={dialog.placeholder}
@@ -772,6 +821,23 @@ function PhoneImportDialogView({ search = false }: { search?: boolean }): JSX.El
 
     const poll = async (): Promise<void> => {
       if (cancelled || !token || !serverInfo) return;
+      const searchOnly = search || isKidsProfileActive();
+
+      // A query typed on the phone: leave the dialog and run it on the TV.
+      const phoneQuery = await takePhoneSearch(serverInfo, token).catch(() => '');
+      if (cancelled) return;
+      if (phoneQuery) {
+        phoneSearchRequest.value = { query: phoneQuery, at: Date.now() };
+        closeDialog();
+        navigate({ name: 'search' });
+        return;
+      }
+
+      if (searchOnly) {
+        timer = window.setTimeout(() => void poll(), 800);
+        return;
+      }
+
       let items;
       try {
         items = await pendingPhonePlaylists(serverInfo, token, t('phone.defaultName'));
@@ -784,16 +850,6 @@ function PhoneImportDialogView({ search = false }: { search?: boolean }): JSX.El
       }
       const actions = await fetchPhoneActions(serverInfo, token).catch(() => []);
       if (cancelled) return;
-
-      // A query typed on the phone: leave the dialog and run it on the TV.
-      const phoneQuery = await takePhoneSearch(serverInfo, token).catch(() => '');
-      if (cancelled) return;
-      if (phoneQuery) {
-        phoneSearchRequest.value = { query: phoneQuery, at: Date.now() };
-        closeDialog();
-        navigate({ name: 'search' });
-        return;
-      }
 
       let changed = false;
       const actionIds: string[] = [];
@@ -903,9 +959,9 @@ function PhoneImportDialogView({ search = false }: { search?: boolean }): JSX.El
 
     const boot = async (): Promise<void> => {
       try {
-        const started = await startPhoneServer();
+        const started = await acquirePhoneServer();
         if (cancelled) {
-          void stopPhoneServer(started.token);
+          void releasePhoneServer(started.token, isPhoneKeepAlive());
           return;
         }
         serverInfo = started;
@@ -933,10 +989,7 @@ function PhoneImportDialogView({ search = false }: { search?: boolean }): JSX.El
     return () => {
       cancelled = true;
       clearTimeout(timer);
-      // Do not stop the service while a module (the torrent engine) holds a
-      // keep-alive: stopping it wipes the engine and the module would keep
-      // reporting "ready" while /torrent/* is dead.
-      if (token && !isPhoneKeepAlive()) void stopPhoneServer(token);
+      if (token) void releasePhoneServer(token, isPhoneKeepAlive());
       if (activePhoneServer.value && activePhoneServer.value.token === token) {
         activePhoneServer.value = null;
       }
@@ -1115,189 +1168,360 @@ function QrDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'qr' 
   );
 }
 
-function ProfilesDialogView({ initialManage }: { initialManage: boolean }): JSX.Element {
-  const [manage, setManage] = useState(initialManage);
-  const profiles = activeProfiles.value;
-  const currentId = activeProfileId.value;
+function AvatarPickerDialogView({ dialog }: { dialog: Extract<DialogRequest, { kind: 'avatar' }> }): JSX.Element {
+  const current = dialog.value || 'man';
+  return (
+    <DialogShell
+      title={dialog.title || t('profiles.avatar')}
+      foot={
+        <button class="btn" data-focusable onClick={() => closeDialog()}>
+          {t('common.close')}
+        </button>
+      }
+    >
+      <div class="dialog-options">
+        {AVATAR_KINDS.map((kind) => (
+          <button
+            key={kind}
+            class="option-row profile-row"
+            data-focusable
+            data-autofocus={kind === current ? '' : undefined}
+            onClick={() => {
+              updateProfile(dialog.profileId, { avatar: kind });
+              closeDialog();
+            }}
+          >
+            <ProfileAvatarImage avatar={kind} size={40} className="account-avatar-option-img" />
+            <span class="list-main">
+              <span class="list-title">{avatarLabel(kind)}</span>
+            </span>
+            {kind === current ? (
+              <span class="option-check">
+                <Check size={20} />
+              </span>
+            ) : null}
+          </button>
+        ))}
+      </div>
+    </DialogShell>
+  );
+}
 
-  const COLOR_LABELS: Record<string, string> = {
-    '#3b82f6': t('profiles.colors.blue'),
-    '#8b5cf6': t('profiles.colors.violet'),
-    '#10b981': t('profiles.colors.green'),
-    '#f59e0b': t('profiles.colors.amber'),
-    '#ef4444': t('profiles.colors.red'),
-    '#ec4899': t('profiles.colors.pink'),
+function ProfileDeletedNoticeView({
+  dialog,
+}: {
+  dialog: Extract<DialogRequest, { kind: 'profileDeletedNotice' }>;
+}): JSX.Element {
+  useEffect(() => {
+    try {
+      return pushKeyHandler((command) => {
+        if (command !== 'back') return false;
+        const top = dialogStack.value[dialogStack.value.length - 1];
+        return top?.kind === 'profileDeletedNotice';
+      });
+    } catch {
+      return undefined;
+    }
+  }, []);
+  const act = (action: 'delete' | 'disconnect' | 'restore'): void => {
+    closeDialog();
+    resolvePendingProfileDeletion(dialog.noticeId, action);
+    if (action === 'delete') toast(t('account.profileDeleted', { name: dialog.profileName }), 'info', 3000);
+    else if (action === 'restore') toast(t('profileDeletedRestore'), 'success', 2000);
+  };
+  return (
+    <DialogShell
+      title={t('profileDeletedNoticeTitle')}
+      wide
+      foot={
+        <>
+          <button class="btn danger" data-focusable onClick={() => act('delete')}>
+            {t('profileDeletedDelete')}
+          </button>
+          <button class="btn" data-focusable onClick={() => act('disconnect')}>
+            {t('profileDeletedDisconnect')}
+          </button>
+          <button
+            class="btn primary"
+            data-focusable
+            data-autofocus
+            onClick={() => act('restore')}
+          >
+            {t('profileDeletedRestore')}
+          </button>
+        </>
+      }
+    >
+      <div class="dialog-text" style={{ padding: 0 }}>
+        {t('profileDeletedNoticeText', {
+          name: dialog.profileName,
+          device: dialog.fromDevice || t('profileDeletedDeviceUnknown'),
+        })}
+      </div>
+    </DialogShell>
+  );
+}
+
+function DeviceRemovedNoticeView({
+  dialog,
+}: {
+  dialog: Extract<DialogRequest, { kind: 'deviceRemovedNotice' }>;
+}): JSX.Element {
+  useEffect(() => () => clearDeviceRemovalNotice(), []);
+  return (
+    <DialogShell
+      title={t('cloud.removedNoticeTitle')}
+      wide
+      foot={
+        <button class="btn primary" data-focusable data-autofocus onClick={() => closeDialog()}>
+          {t('common.close')}
+        </button>
+      }
+    >
+      <div class="dialog-text" style={{ padding: 0 }}>
+        {t('cloud.removedNoticeText', {
+          device: dialog.fromDevice || t('cloud.removedDeviceUnknown'),
+        })}
+      </div>
+    </DialogShell>
+  );
+}
+
+function DevicesDialogView(): JSX.Element {
+  const [devices, setDevices] = useState<CloudDevice[]>([]);
+  const [selfLabel, setSelfLabel] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadDevices = async (): Promise<void> => {
+    setLoading(true);
+    setError('');
+    try {
+      const [list, label] = await Promise.all([
+        listCloudDevices(),
+        currentDeviceLabel().catch(() => ''),
+      ]);
+      if (!mountedRef.current) return;
+      setDevices(list);
+      setSelfLabel(label);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mountedRef.current) setLoading(false);
+    }
   };
 
-  const askPin = (profile: FamilyProfile, onOk: () => void): void => {
-    if (!profile.pin) {
-      onOk();
-      return;
-    }
-    openDialog({
-      kind: 'input',
-      title: t('profiles.pinEnter', { name: profile.name }),
-      value: '',
-      password: true,
-      maxLength: 4,
-      language: 'en',
-      onApply: (entered) => {
-        if (entered.trim() === profile.pin) {
-          // InputDialogView closes itself right after onApply; open the next dialog afterwards.
-          setTimeout(onOk, 0);
-        } else {
-          toast(t('profiles.pinWrong'), 'error', 2500);
-        }
-      },
+  useEffect(() => {
+    void loadDevices();
+  }, []);
+
+  const formatSeen = (ts: number): string => {
+    if (!ts) return '—';
+    return new Date(ts).toLocaleString(currentIntlLocale(), {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
     });
   };
 
-  const askPinThenSwitch = (profile: FamilyProfile): void => {
-    if (!profile.pin || profile.id === currentId) {
-      switchProfile(profile.id);
-      closeDialog();
-      toast(t('profiles.switched', { name: profile.name }), 'success', 2000);
-      return;
-    }
-    askPin(profile, () => {
-      switchProfile(profile.id);
-      closeDialog();
-      toast(t('profiles.switched', { name: profile.name }), 'success', 2000);
-    });
-  };
-
-  const askAddProfile = (): void => {
+  const askRemoveDevice = (device: CloudDevice): void => {
+    const name = device.name || t('account.deviceFallback');
     openDialog({
-      kind: 'input',
-      title: t('profiles.add'),
-      value: '',
-      placeholder: t('profiles.namePlaceholder'),
-      maxLength: 32,
-      onApply: (rawName) => {
-        const name = rawName.trim();
-        if (!name) return;
-        const created = createProfile({ name });
-        toast(t('profiles.created', { name: created.name }), 'success', 2500);
-      },
-    });
-  };
-
-  const openEditMenu = (profile: FamilyProfile): void => {
-    const options: SelectOption[] = [
-      { value: 'rename', label: t('profiles.rename') },
-      { value: 'color', label: t('profiles.color') },
-      {
-        value: 'kids',
-        label: `${profile.kids ? '✓ ' : ''}${t('profiles.kidsToggle')}`,
-      },
-      {
-        value: 'pin',
-        label: profile.pin ? t('profiles.pinRemove') : t('profiles.pinSet'),
-      },
-    ];
-    if (profile.id !== DEFAULT_PROFILE_ID && profiles.length > 1) {
-      options.push({ value: 'delete', label: t('profiles.delete') });
-    }
-    openDialog({
-      kind: 'select',
-      title: profile.name,
-      options,
-      onSelect: (action) => {
-        if (action === 'rename') {
-          openDialog({
-            kind: 'input',
-            title: t('profiles.rename'),
-            value: profile.name,
-            maxLength: 32,
-            onApply: (val) => {
-              const name = val.trim();
-              if (name) updateProfile(profile.id, { name });
-            },
-          });
-        } else if (action === 'color') {
-          openDialog({
-            kind: 'select',
-            title: t('profiles.color'),
-            value: profile.color,
-            options: PROFILE_COLORS.map((hex) => ({
-              value: hex,
-              label: COLOR_LABELS[hex] || hex,
-            })),
-            onSelect: (hex) => updateProfile(profile.id, { color: hex }),
-          });
-        } else if (action === 'kids') {
-          updateProfile(profile.id, { kids: !profile.kids });
-        } else if (action === 'pin') {
-          if (profile.pin) {
-            updateProfile(profile.id, { pin: undefined });
-          } else {
-            openDialog({
-              kind: 'input',
-              title: t('profiles.pinSet'),
-              value: '',
-              password: true,
-              maxLength: 4,
-              language: 'en',
-              onApply: (val) => {
-                const digits = val.replace(/\D+/g, '');
-                if (digits.length === 4) {
-                  updateProfile(profile.id, { pin: digits });
-                } else {
-                  toast(t('profiles.pinInvalid'), 'error', 2500);
-                }
-              },
-            });
+      kind: 'confirm',
+      title: t('account.deviceRemoveTitle'),
+      text: t('account.deviceRemoveText', { name }),
+      danger: true,
+      confirmLabel: t('account.deviceRemove'),
+      onConfirm: () => {
+        void (async () => {
+          try {
+            await removeCloudDevice(device.id);
+            toast(t('account.deviceRemoved'), 'success', 2500);
+            await loadDevices();
+            if (mountedRef.current && dialogStack.value[dialogStack.value.length - 1]?.kind === 'devices') {
+              requestAnimationFrame(() => recoverFocusInScope('overlay'));
+            }
+          } catch (err) {
+            toast(
+              t('cloud.failed', { error: err instanceof Error ? err.message : String(err) }),
+              'error',
+              4000,
+            );
           }
-        } else if (action === 'delete') {
-          openDialog({
-            kind: 'confirm',
-            title: t('profiles.delete'),
-            text: t('profiles.deleteConfirm', { name: profile.name }),
-            danger: true,
-            confirmLabel: t('common.delete'),
-            onConfirm: () => {
-              if (deleteProfile(profile.id)) {
-                toast(t('profiles.deleted', { name: profile.name }), 'info', 2500);
-              }
-            },
-          });
-        }
+        })();
       },
     });
   };
 
   return (
     <DialogShell
-      title={manage ? t('profiles.manageTitle') : t('profiles.title')}
+      title={t('account.devicesTitle')}
+      wide
       foot={
-        <>
-          <button class="btn" data-focusable onClick={() => setManage(!manage)}>
-            <Pencil size={16} /> {manage ? t('common.done') : t('profiles.edit')}
-          </button>
-          <button class="btn primary" data-focusable onClick={askAddProfile}>
-            <Plus size={16} /> {t('profiles.add')}
-          </button>
-          <button class="btn" data-focusable onClick={() => closeDialog()}>
-            {t('common.close')}
-          </button>
-        </>
+        <button class="btn primary" data-focusable data-autofocus onClick={() => closeDialog()}>
+          {t('common.close')}
+        </button>
       }
     >
-      <div class="dialog-options">
-        {profiles.map((profile, idx) => {
+      {loading ? (
+        <div class="muted-note">{t('common.loading')}</div>
+      ) : error ? (
+        <div class="muted-note">{t('cloud.failed', { error })}</div>
+      ) : devices.length ? (
+        <div class="account-devices-list">
+          {devices.map((device) => (
+            <div class="account-device-row" key={device.id}>
+              <div class="account-device-main">
+                <span class="account-device-name">
+                  {device.current && selfLabel ? selfLabel : device.name || t('account.deviceFallback')}
+                </span>
+                {device.current ? <span class="profile-pill-tag">{t('account.devicesThis')}</span> : null}
+              </div>
+              <div class="account-device-side">
+                <div class="account-device-seen">
+                  {t('account.devicesLastSeen', { time: formatSeen(device.lastSeenAt) })}
+                </div>
+                {!device.current ? (
+                  <button
+                    class="btn account-device-remove"
+                    data-focusable
+                    onClick={() => askRemoveDevice(device)}
+                  >
+                    <Trash2 size={15} /> {t('account.deviceRemove')}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div class="muted-note">{t('account.devicesEmpty')}</div>
+      )}
+    </DialogShell>
+  );
+}
+
+function AccountMenuDialogView({
+  dialog,
+}: {
+  dialog: Extract<DialogRequest, { kind: 'accountMenu' }>;
+}): JSX.Element {
+  const profiles = activeProfiles.value;
+  const currentId = activeProfileId.value;
+  const currentProfile = activeProfile.value;
+  const hideAdd = Boolean(dialog.locked && currentProfile.kids);
+
+  const switchTo = (profile: FamilyProfile): void => {
+    if (profile.id === currentId && !dialog.locked) {
+      closeDialog();
+      return;
+    }
+    const doSwitch = (): void => {
+      const changed = profile.id !== currentId;
+      switchProfile(profile.id);
+      dialog.onUnlocked?.();
+      closeDialog();
+      if (changed) toast(t('profiles.switched', { name: profile.name }), 'success', 2000);
+    };
+    const checkProfilePin = (): void => {
+      if (!profile.pin) {
+        doSwitch();
+        return;
+      }
+      const waitNow = getPinLockoutRemainingSec();
+      if (waitNow > 0) {
+        toast(t('profiles.pinLockedWait', { sec: waitNow }), 'error', 2500);
+        return;
+      }
+      openDialog({
+        kind: 'input',
+        title: t('profiles.pinEnter', { name: profile.name }),
+        value: '',
+        password: true,
+        maxLength: 4,
+        language: 'en',
+        onApply: (entered) => {
+          const wait = getPinLockoutRemainingSec();
+          if (wait > 0) {
+            toast(t('profiles.pinLockedWait', { sec: wait }), 'error', 2500);
+            return false;
+          }
+          if (verifyProfilePin(profile, entered)) {
+            setTimeout(doSwitch, 0);
+            return;
+          }
+          const lockedAfter = getPinLockoutRemainingSec();
+          toast(
+            lockedAfter > 0 ? t('profiles.pinLockedWait', { sec: lockedAfter }) : t('profiles.pinWrong'),
+            'error',
+            2500,
+          );
+          return false;
+        },
+      });
+    };
+    // Leaving a kids profile to an adult profile requires adult PIN when configured (unless target has its own PIN).
+    if (currentProfile.kids && !profile.kids && !profile.pin && hasAdultPin()) {
+      requireAdultPin(checkProfilePin, { alwaysPrompt: true });
+      return;
+    }
+    checkProfilePin();
+  };
+
+  const addProfile = (): void => {
+    const promptName = (): void => {
+      openDialog({
+        kind: 'input',
+        title: t('account.add'),
+        value: '',
+        placeholder: t('profiles.namePlaceholder'),
+        maxLength: 32,
+        onApply: (rawName) => {
+          const name = rawName.trim();
+          if (!name) return;
+          const created = createProfile({ name });
+          toast(t('profiles.created', { name: created.name }), 'success', 2500);
+          setTimeout(() => {
+            switchProfile(created.id);
+            dialog.onUnlocked?.();
+            closeDialog();
+            openDialog({ kind: 'accountEditor' });
+          }, 0);
+        },
+      });
+    };
+    if (hasAdultPin()) {
+      requireAdultPin(promptName, { alwaysPrompt: true });
+      return;
+    }
+    promptName();
+  };
+
+  return (
+    <div class="dialog account-menu" role="dialog" aria-label={t('account.menuTitle')}>
+      <div class="account-menu-list">
+        {profiles.map((profile) => {
           const isCurrent = profile.id === currentId;
-          const initial = (profile.name.trim()[0] || '?').toUpperCase();
           return (
             <button
               key={profile.id}
-              class="option-row profile-row"
+              class="option-row profile-row account-menu-item"
               data-focusable
-              data-autofocus={isCurrent || (idx === 0 && !profiles.some((p) => p.id === currentId)) ? '' : undefined}
-              onClick={() => (manage ? askPin(profile, () => openEditMenu(profile)) : askPinThenSwitch(profile))}
+              data-autofocus={isCurrent ? '' : undefined}
+              onClick={() => switchTo(profile)}
             >
-              <span class="profile-avatar" style={{ background: profile.color }} aria-hidden="true">
-                {initial}
-              </span>
+              <ProfileAvatar profile={profile} size={20} />
               <span class="list-main">
                 <span class="list-title">
                   {profile.name}
@@ -1306,9 +1530,7 @@ function ProfilesDialogView({ initialManage }: { initialManage: boolean }): JSX.
                 </span>
                 {isCurrent ? <span class="list-sub">{t('profiles.current')}</span> : null}
               </span>
-              {manage ? (
-                <ChevronRight size={18} />
-              ) : isCurrent ? (
+              {isCurrent ? (
                 <span class="option-check">
                   <Check size={20} />
                 </span>
@@ -1316,8 +1538,18 @@ function ProfilesDialogView({ initialManage }: { initialManage: boolean }): JSX.
             </button>
           );
         })}
+        {!hideAdd ? (
+          <button class="option-row account-menu-add" data-focusable onClick={addProfile}>
+            <span class="account-menu-plus">
+              <Plus size={20} />
+            </span>
+            <span class="list-main">
+              <span class="list-title">{t('account.add')}</span>
+            </span>
+          </button>
+        ) : null}
       </div>
-    </DialogShell>
+    </div>
   );
 }
 
@@ -1345,8 +1577,18 @@ function renderDialog(dialog: DialogRequest): JSX.Element {
       return <UpdateDialogView info={dialog.info} />;
     case 'qr':
       return <QrDialogView dialog={dialog} />;
-    case 'profiles':
-      return <ProfilesDialogView initialManage={Boolean(dialog.manage)} />;
+    case 'accountMenu':
+      return <AccountMenuDialogView dialog={dialog} />;
+    case 'accountEditor':
+      return <AccountEditorDialog />;
+    case 'avatar':
+      return <AvatarPickerDialogView dialog={dialog} />;
+    case 'devices':
+      return <DevicesDialogView />;
+    case 'profileDeletedNotice':
+      return <ProfileDeletedNoticeView dialog={dialog} />;
+    case 'deviceRemovedNotice':
+      return <DeviceRemovedNoticeView dialog={dialog} />;
     default:
       return <div />;
   }
@@ -1363,7 +1605,10 @@ export function DialogLayer(): JSX.Element | null {
     let raf = 0;
     let fallbackTimer = 0;
     if (length) {
-      if (previousLength.current === 0) previousScope.current = activeScopeId();
+      if (previousLength.current === 0) {
+        const curScope = activeScopeId();
+        if (curScope !== 'overlay') previousScope.current = curScope;
+      }
       setActiveScope('overlay', { focus: false });
       if (length > previousLength.current) {
         raf = requestAnimationFrame(() => {
@@ -1375,6 +1620,15 @@ export function DialogLayer(): JSX.Element | null {
               if (!dialogStack.value.length) return;
               focusFirst('overlay');
             }, 220);
+          } else {
+            fallbackTimer = window.setTimeout(() => {
+              fallbackTimer = 0;
+              if (!dialogStack.value.length) return;
+              const root = document.querySelector<HTMLElement>('[data-nav-scope="overlay"]');
+              const cur = focusedElement();
+              if (!root || (cur && root.contains(cur))) return;
+              focusFirst('overlay');
+            }, 320);
           }
         });
       } else if (length < previousLength.current) {
@@ -1389,14 +1643,15 @@ export function DialogLayer(): JSX.Element | null {
         setActiveScope('overlay', { focus: false });
       }
     } else {
-      setActiveScope(previousScope.current);
+      const targetScope: ScopeId = previousScope.current === 'overlay' ? 'content' : previousScope.current;
+      setActiveScope(targetScope);
     }
     previousLength.current = length;
     return () => {
       if (raf) cancelAnimationFrame(raf);
       if (fallbackTimer) clearTimeout(fallbackTimer);
     };
-  }, [stack.length]);
+  }, [stack.length, playerOpen.value]);
 
   useEffect(() => {
     const root = activeBackdropRef.current;
@@ -1426,7 +1681,10 @@ export function DialogLayer(): JSX.Element | null {
   useEffect(() => {
     const remove = pushKeyHandler((command) => {
       if (command === 'back' && dialogStack.value.length) {
+        const top = dialogStack.value[dialogStack.value.length - 1];
+        if (top.kind === 'accountMenu' && top.locked) return true;
         closeDialog();
+        if (top.kind === 'input') top.onCancel?.();
         return true;
       }
       return false;
@@ -1443,17 +1701,30 @@ export function DialogLayer(): JSX.Element | null {
         // The platform keyboard owns the lower third of the screen: lift the
         // dialogs that use it. The effective setting counts, not only the
         // per-request `native` flag (the search box relies on the setting).
+        const numericInput =
+          dialog.kind === 'input' && Boolean(dialog.numeric || (dialog.password && dialog.maxLength === 4));
         const top =
           dialog.kind === 'input' &&
+          !numericInput &&
           (dialog.top ?? (dialog.native ?? settings.value.nativeKeyboard));
         return (
           <div
             key={index}
             ref={active ? activeBackdropRef : undefined}
-            class={`overlay-backdrop ${active && top ? 'dialog-top' : ''}`}
+            class={`overlay-backdrop ${active && top ? 'dialog-top' : ''} ${active && dialog.kind === 'accountMenu' ? 'account-menu-backdrop' : ''}`}
             data-nav-scope={active ? 'overlay' : undefined}
             style={active ? undefined : { display: 'none' }}
             aria-hidden={!active}
+            onClick={(event) => {
+              if (
+                active &&
+                dialog.kind === 'accountMenu' &&
+                !dialog.locked &&
+                event.target === event.currentTarget
+              ) {
+                closeDialog();
+              }
+            }}
           >
             {renderDialog(dialog)}
           </div>
@@ -1487,6 +1758,60 @@ export function openFeedbackDialog(): void {
   openDialog({ kind: 'feedback' });
 }
 
-export function openProfileSwitcherDialog(manage = false): void {
-  openDialog({ kind: 'profiles', manage });
+/** Prompts for the change-protection PIN before executing a protected action. */
+export function requireAdultPin(onAuthorized: () => void, options?: { alwaysPrompt?: boolean }): void {
+  if (!hasAdultPin() || (!options?.alwaysPrompt && isAdultUnlocked())) {
+    onAuthorized();
+    return;
+  }
+  const waitNow = getPinLockoutRemainingSec();
+  if (waitNow > 0) {
+    toast(t('profiles.pinLockedWait', { sec: waitNow }), 'error', 2500);
+    return;
+  }
+  openDialog({
+    kind: 'input',
+    title: t('account.adultPinEnter'),
+    value: '',
+    password: true,
+    maxLength: 4,
+    language: 'en',
+    onApply: (val) => {
+      const wait = getPinLockoutRemainingSec();
+      if (wait > 0) {
+        toast(t('profiles.pinLockedWait', { sec: wait }), 'error', 2500);
+        return false;
+      }
+      const ok = options?.alwaysPrompt ? verifyAdultPin(val) : unlockAdult(val);
+      if (!ok) {
+        const lockedAfter = getPinLockoutRemainingSec();
+        toast(
+          lockedAfter > 0 ? t('profiles.pinLockedWait', { sec: lockedAfter }) : t('account.adultPinWrong'),
+          'error',
+          2500,
+        );
+        return false;
+      }
+      setTimeout(onAuthorized, 0);
+    },
+  });
+}
+
+export function openProfileSwitcherDialog(
+  manage = false,
+  options?: { locked?: boolean; onUnlocked?: () => void },
+): void {
+  if (manage) {
+    openAccountEditorDialog();
+    return;
+  }
+  openAccountMenuDialog(options);
+}
+
+export function openAccountMenuDialog(options?: { locked?: boolean; onUnlocked?: () => void }): void {
+  openDialog({ kind: 'accountMenu', locked: options?.locked, onUnlocked: options?.onUnlocked });
+}
+
+export function openAccountEditorDialog(): void {
+  requireAdultPin(() => openDialog({ kind: 'accountEditor' }));
 }

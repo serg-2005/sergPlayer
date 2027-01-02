@@ -4,6 +4,7 @@ import {
   Blocks,
   Home,
   Layers,
+  Pencil,
   Search,
   Settings,
 } from 'lucide-preact';
@@ -16,8 +17,11 @@ import { t } from '../core/i18n';
 import { formatCalendar, formatClock } from '../core/utils';
 import type { IconComponent } from './components/common';
 import { HomeScreen } from './screens/Home';
-import { activeProfile, activeProfiles } from '../store/profiles';
-import { openProfileSwitcherDialog } from './components/Dialogs';
+import { activeProfile } from '../store/profiles';
+import { hasAdultPin } from '../store/security';
+import { toast } from '../store/ui';
+import { openAccountEditorDialog, openAccountMenuDialog, requireAdultPin } from './components/Dialogs';
+import { ProfileAvatar } from './components/ProfileAvatar';
 import { TvScreen } from './screens/Tv';
 import { SourcesScreen } from './screens/Sources';
 import { PortalScreen } from './screens/Portal';
@@ -167,7 +171,7 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
 
   return (
     <div class="app-shell">
-      <header class="topbar">
+      <header class="topbar" data-nav-scope="rail">
         <div class="brand">
           <span class="brand-mark">
             <img src="./app-icon-film.png" alt="" draggable={false} />
@@ -176,7 +180,7 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
           <span class="brand-version">{__APP_VERSION__}</span>
         </div>
 
-        <nav class="topbar-nav" data-nav-scope="rail" aria-label={t('nav.ariaLabel')}>
+        <nav class="topbar-nav" aria-label={t('nav.ariaLabel')}>
           {ITEMS.map((item) => (
             <button
               key={item.id}
@@ -184,8 +188,20 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
               data-focusable
               data-nav-active={current === item.id ? 'true' : undefined}
               onClick={() => {
-                resetRoute({ name: item.id } as Route);
-                window.requestAnimationFrame(() => focusFirst('content'));
+                const go = (): void => {
+                  resetRoute({ name: item.id } as Route);
+                  window.requestAnimationFrame(() => focusFirst('content'));
+                };
+                const restricted = item.id === 'settings' || item.id === 'sources' || item.id === 'modules';
+                if (restricted && activeProfile.value.kids) {
+                  if (hasAdultPin()) {
+                    requireAdultPin(go, { alwaysPrompt: true });
+                  } else {
+                    toast(t('profiles.kidsRestricted'), 'info', 2500);
+                  }
+                  return;
+                }
+                go();
               }}
               aria-label={t(item.label)}
             >
@@ -193,24 +209,30 @@ export function AppShell({ route }: { route: Route }): JSX.Element {
               <span>{t(item.label)}</span>
             </button>
           ))}
-          {activeProfiles.value.length > 1 ? (
-            <button
-              class="topbar-nav-item rail-item topbar-profile-btn"
-              data-focusable
-              onClick={() => openProfileSwitcherDialog(false)}
-              aria-label={t('profiles.switcherLabel', { name: activeProfile.value.name })}
-            >
-              <span
-                class="topbar-profile-dot"
-                style={{ background: activeProfile.value.color }}
-                aria-hidden="true"
-              />
-              <span>{activeProfile.value.name}</span>
-            </button>
-          ) : null}
         </nav>
 
         <TopbarStatus />
+
+        <div class="topbar-account-group" role="group" aria-label={t('account.menuTitle')}>
+          <button
+            class="topbar-account-part topbar-account-main"
+            data-focusable
+            onClick={() => openAccountMenuDialog()}
+            aria-label={t('account.button')}
+          >
+            <ProfileAvatar profile={activeProfile.value} className="topbar-account-avatar" />
+            <span class="topbar-account-name">{activeProfile.value.name}</span>
+          </button>
+          <button
+            class="topbar-account-part topbar-account-edit"
+            data-focusable
+            onClick={() => openAccountEditorDialog()}
+            aria-label={t('account.editButton')}
+            title={t('account.editButton')}
+          >
+            <Pencil size={17} />
+          </button>
+        </div>
       </header>
 
       <main class="screen-host" data-nav-scope="content">

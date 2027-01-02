@@ -16,6 +16,7 @@ import {
 } from '../core/watch-identity';
 import type { HistoryEntry, MediaItem, PlaybackListContext, SeriesWatchRecord } from '../data/models';
 import { onBeforeProfileSwitch, onProfileSwitch, profileStorageKey } from './profiles';
+import { markSyncDirty } from '../data/sync-dirty';
 
 export const HISTORY_KEY = 'asp4.history.v1';
 export const SERIES_PROGRESS_KEY = 'asp4.seriesProgress.v1';
@@ -632,6 +633,232 @@ export function historyKey(sourceId: string, itemId: string): string {
   return `${sourceId}|${itemId}`;
 }
 
+export interface ResumeHistoryQuery {
+  sourceId?: string;
+  wantedId?: string;
+  itemId?: string;
+  url?: string;
+  intentUrl?: string;
+  pageUrl?: string;
+  cardId?: string;
+  kpId?: string;
+  seriesTitle?: string;
+  name?: string;
+}
+
+function extractCardIdFromPageUrl(pageUrl?: string): string | undefined {
+  if (!pageUrl) return undefined;
+  const m = /^novinki:\/\/item\/[^/]+\/([^?#]+)/i.exec(pageUrl.trim());
+  if (!m) return undefined;
+  try {
+    return decodeURIComponent(m[1]).trim() || undefined;
+  } catch {
+    return m[1].trim() || undefined;
+  }
+}
+
+function isSpecificItemId(id?: string): boolean {
+  const s = String(id || '').trim();
+  if (s.length < 4) return false;
+  if (/^sp\.(?:torrent\.local|seedpipe|torrserve):file:\d+$/i.test(s)) return false;
+  if (/^file:\d+$/i.test(s)) return false;
+  if (/^\d+$/.test(s)) return false;
+  return true;
+}
+
+function isSameMediaEntry(
+  a: { btih?: string; cardId?: string; kpId?: string; title?: string },
+  b: { btih?: string; cardId?: string; kpId?: string; title?: string },
+): boolean {
+  if (a.btih && b.btih && a.btih.toLowerCase() !== b.btih.toLowerCase()) return false;
+  if (a.cardId && b.cardId && a.cardId !== b.cardId) return false;
+  if (a.kpId && b.kpId && String(a.kpId) !== String(b.kpId)) return false;
+  const ta = cleanReleaseTitle(a.title || '');
+  const tb = cleanReleaseTitle(b.title || '');
+  if (ta && tb && !isGenericWatchTitle(ta) && !isGenericWatchTitle(tb) && !titlesCompatible(ta, tb)) {
+    return false;
+  }
+  return true;
+}
+
+function pickBestResumeCandidate(list: HistoryEntry[]): HistoryEntry | undefined {
+  if (!list.length) return undefined;
+  const ranked = list.slice().sort((a, b) => {
+    const aPos = (a.position || 0) > 10 ? 1 : 0;
+    const bPos = (b.position || 0) > 10 ? 1 : 0;
+    if (bPos !== aPos) return bPos - aPos;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+  return ranked[0];
+}
+
+/**
+ * Finds the best saved history entry for resuming playback, matching first
+ * inside the current source and then across TVs/sources with different random
+ * `sourceId`s using specific `itemId`, torrent `btih`, `cardId`, or `kpId`.
+ */
+export function findResumeHistoryEntry(
+  entries: readonly HistoryEntry[],
+  query: ResumeHistoryQuery,
+): HistoryEntry | undefined {
+  if (!entries.length) return undefined;
+  const qSource = query.sourceId || '';
+  const qWantedId = query.wantedId || '';
+  const qItemId = query.itemId || '';
+  const qUrl = query.url || '';
+
+  const qBtih =
+    extractInfoHash(qUrl) || extractInfoHash(query.intentUrl) || extractInfoHash(query.pageUrl);
+  const qCardId = (query.cardId || extractCardIdFromPageUrl(query.pageUrl) || '').trim();
+  const qKpId = query.kpId ? String(query.kpId).trim() : '';
+  const qTitle = cleanReleaseTitle(query.seriesTitle || query.name || '');
+  const qEp = query.name ? parseEpisodeInfo(query.name) : null;
+  const hasQueryEp = Boolean(qEp && qEp.episode != null);
+
+  const episodeCompatible = (entry: HistoryEntry): boolean => {
+    const eHasEp = entry.episode != null;
+    if (hasQueryEp && eHasEp) {
+      if (qEp!.season != null && entry.season != null && qEp!.season !== entry.season) return false;
+      return qEp!.episode === entry.episode;
+    }
+    if (hasQueryEp && !eHasEp) return false;
+    return true;
+  };
+
+  const mediaCompatible = (entry: HistoryEntry): boolean => {
+    const eBtih = entry.btih || extractInfoHash(entry.url) || extractInfoHash(entry.list?.pageUrl);
+    const eCardId = entry.cardId || entry.list?.cardId;
+    const eKpId = entry.kpId || entry.list?.kpId;
+    const eTitle = entry.seriesTitle || entry.list?.seriesTitle || entry.list?.pageTitle || entry.name;
+    return isSameMediaEntry(
+      { btih: qBtih, cardId: qCardId || undefined, kpId: qKpId || undefined, title: qTitle || undefined },
+      { btih: eBtih, cardId: eCardId, kpId: eKpId, title: eTitle },
+    );
+  };
+
+  // Tier 1: exact sourceId + specific (wantedId / itemId) or exact url, guarded by media compatibility.
+  if (qSource) {
+    const specificWanted1 = isSpecificItemId(qWantedId) ? qWantedId : '';
+    const specificItem1 = isSpecificItemId(qItemId) ? qItemId : '';
+    if (specificWanted1 || specificItem1) {
+      const exactId = entries.filter(
+        (e) =>
+          e.sourceId === qSource &&
+          ((specificWanted1 && e.itemId === specificWanted1) || (specificItem1 && e.itemId === specificItem1)) &&
+          (!hasQueryEp || episodeCompatible(e)) &&
+          mediaCompatible(e),
+      );
+      const bestExact = pickBestResumeCandidate(exactId);
+      if (bestExact) return bestExact;
+    }
+    if (qUrl) {
+      const exactUrl = entries.filter(
+        (e) => e.sourceId === qSource && e.url === qUrl && mediaCompatible(e),
+      );
+      const bestUrl = pickBestResumeCandidate(exactUrl);
+      if (bestUrl) return bestUrl;
+    }
+  }
+
+  // Tier 2: cross-sourceId by specific itemId (e.g. `rutor:1121527:play`).
+  const specificWanted = isSpecificItemId(qWantedId) ? qWantedId : '';
+  const specificItem = isSpecificItemId(qItemId) ? qItemId : '';
+  if (specificWanted || specificItem) {
+    const byItem = entries.filter(
+      (e) =>
+        ((specificWanted && e.itemId === specificWanted) || (specificItem && e.itemId === specificItem)) &&
+        (!hasQueryEp || episodeCompatible(e)),
+    );
+    const bestItem = pickBestResumeCandidate(byItem);
+    if (bestItem) return bestItem;
+  }
+
+  // Tier 3: cross-sourceId by torrent info-hash (btih).
+  if (qBtih) {
+    const btihLow = qBtih.toLowerCase();
+    const byBtih = entries.filter((e) => {
+      const eBtih = (e.btih || extractInfoHash(e.url) || extractInfoHash(e.list?.pageUrl) || '').toLowerCase();
+      if (!eBtih || eBtih !== btihLow) return false;
+      if (hasQueryEp) return episodeCompatible(e);
+      if (e.episode != null) return false;
+      return true;
+    });
+    const bestBtih = pickBestResumeCandidate(byBtih);
+    if (bestBtih) return bestBtih;
+  }
+
+  // Tier 4: cross-sourceId by cardId or kpId.
+  if (qCardId || qKpId) {
+    const byMeta = entries.filter((e) => {
+      const cardMatch = Boolean(qCardId && (e.cardId === qCardId || e.list?.cardId === qCardId));
+      const kpMatch = Boolean(qKpId && (String(e.kpId || '') === qKpId || String(e.list?.kpId || '') === qKpId));
+      if (!cardMatch && !kpMatch) return false;
+      if (hasQueryEp) return episodeCompatible(e);
+      if (e.episode != null) return false;
+      return true;
+    });
+    const bestMeta = pickBestResumeCandidate(byMeta);
+    if (bestMeta) return bestMeta;
+  }
+
+  // Tier 5: cross-sourceId / cross-release by compatible series/movie title + episode.
+  if (qTitle && !isGenericWatchTitle(qTitle)) {
+    const byTitle = entries.filter((e) => {
+      const eTitle = cleanReleaseTitle(
+        e.seriesTitle || e.list?.seriesTitle || e.list?.pageTitle || e.name || '',
+      );
+      if (!eTitle || isGenericWatchTitle(eTitle)) return false;
+      if (!titlesCompatible(qTitle, eTitle)) return false;
+      if (hasQueryEp) return episodeCompatible(e);
+      if (e.episode != null) return false;
+      return true;
+    });
+    const bestTitle = pickBestResumeCandidate(byTitle);
+    if (bestTitle) return bestTitle;
+  }
+
+  return undefined;
+}
+
+/**
+ * Fallback resume lookup from synced `seriesProgress` when a specific episode
+ * has no matching raw history entry (e.g. different torrent release on TV #2).
+ */
+export function findResumeFromSeriesProgress(
+  records: readonly SeriesWatchRecord[],
+  query: ResumeHistoryQuery,
+): { position: number; duration: number } | undefined {
+  if (!records.length) return undefined;
+  const qEp = query.name ? parseEpisodeInfo(query.name) : null;
+  if (!qEp || qEp.episode == null) return undefined;
+
+  const qBtih = (
+    extractInfoHash(query.url) ||
+    extractInfoHash(query.intentUrl) ||
+    extractInfoHash(query.pageUrl) ||
+    ''
+  ).toLowerCase();
+  const qCardId = (query.cardId || extractCardIdFromPageUrl(query.pageUrl) || '').trim();
+  const qKpId = query.kpId ? String(query.kpId).trim() : '';
+  const qTitle = cleanReleaseTitle(query.seriesTitle || query.name || '');
+
+  const matches = records.filter((rec) => {
+    if ((rec.lastPosition || 0) <= 10) return false;
+    if (rec.lastEpisode !== qEp.episode) return false;
+    if (qEp.season != null && rec.lastSeason != null && rec.lastSeason !== qEp.season) return false;
+    if (qCardId && rec.cardId === qCardId) return true;
+    if (qKpId && String(rec.kpId || '') === qKpId) return true;
+    if (qBtih && rec.btih && rec.btih.toLowerCase() === qBtih) return true;
+    if (qTitle && !isGenericWatchTitle(qTitle) && titlesCompatible(qTitle, rec.title)) return true;
+    return false;
+  });
+
+  if (!matches.length) return undefined;
+  matches.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const best = matches[0];
+  return { position: best.lastPosition, duration: best.lastDuration || 0 };
+}
+
 export interface RecordPlayMeta {
   /** Identity to file the entry under when a module rewrote the played item
    *  (a torrent stream link keeps the release-file id from the catalog). */
@@ -817,15 +1044,42 @@ export function recordPlay(sourceId: string, item: MediaItem, meta?: RecordPlayM
   const btih = extractInfoHash(item.url) || extractInfoHash(meta?.list?.pageUrl);
   const preliminaryDerived = deriveSeriesInfo(sourceId, item, meta?.list);
   let itemId = meta?.itemId || item.id;
-  // Stabilize volatile 8-hex stream-hash ids using the torrent's btih so
-  // replaying across restarts (with a new `?room=` token) never duplicates.
-  if (!meta?.itemId && VOLATILE_HASH_ID_RE.test(item.id) && btih) {
-    itemId = preliminaryDerived?.episodeKey ? `${btih}:${preliminaryDerived.episodeKey}` : `${btih}:0`;
+  // Stabilize generic torrent file ids (`sp.torrent.local:file:0`, etc.) and
+  // volatile 8-hex stream-hash ids so different torrents never collide on the
+  // same `sourceId|sp.torrent.local:file:N` key.
+  if (!isSpecificItemId(itemId) || (!meta?.itemId && VOLATILE_HASH_ID_RE.test(item.id))) {
+    const scopePrefix =
+      btih ||
+      (meta?.list?.cardId ? `card:${meta.list.cardId}` : '') ||
+      (meta?.list?.kpId ? `kp:${meta.list.kpId}` : '');
+    if (scopePrefix) {
+      itemId = preliminaryDerived?.episodeKey
+        ? `${scopePrefix}:${preliminaryDerived.episodeKey}`
+        : `${scopePrefix}:${itemId}`;
+    }
   }
   const key = historyKey(sourceId, itemId);
-  const existing = history.value.find((entry) => entry.key === key);
-  const list = meta?.list ?? existing?.list;
+  const rawExisting = history.value.find((entry) => entry.key === key);
+  const list = meta?.list ?? rawExisting?.list;
   const derived = deriveSeriesInfo(sourceId, item, list);
+  const existing =
+    rawExisting &&
+    isSameMediaEntry(
+      {
+        btih,
+        cardId: derived?.cardId ?? meta?.list?.cardId,
+        kpId: derived?.kpId ?? meta?.list?.kpId,
+        title: derived?.seriesTitle || meta?.list?.seriesTitle || meta?.list?.pageTitle || item.name,
+      },
+      {
+        btih: rawExisting.btih || extractInfoHash(rawExisting.url) || extractInfoHash(rawExisting.list?.pageUrl),
+        cardId: rawExisting.cardId || rawExisting.list?.cardId,
+        kpId: rawExisting.kpId || rawExisting.list?.kpId,
+        title: rawExisting.seriesTitle || rawExisting.list?.seriesTitle || rawExisting.list?.pageTitle || rawExisting.name,
+      },
+    )
+      ? rawExisting
+      : undefined;
 
   const movieDisplayTitle = !derived
     ? pickBestDisplayTitle(list?.seriesTitle, list?.pageTitle, existing?.seriesTitle) || undefined
@@ -884,6 +1138,7 @@ export function recordPlay(sourceId: string, item: MediaItem, meta?: RecordPlayM
   if (entry.seriesKey && entry.seriesKey in tombs) { delete tombs[entry.seriesKey]; tombChanged = true; }
   if (tombChanged) persistTombstones(tombs);
 
+  markSyncDirty();
   history.value = [entry, ...history.value.filter((item2) => item2.key !== key)].slice(0, MAX_ENTRIES);
   if (entry.seriesKey) {
     upsertSeriesRecord(entry, Boolean(entry.watched), true);
@@ -893,20 +1148,34 @@ export function recordPlay(sourceId: string, item: MediaItem, meta?: RecordPlayM
   return entry;
 }
 
-export function updatePosition(key: string, position: number, duration: number, persistNow = true): void {
+export function updatePosition(key: string, position: number, duration: number, persistNow = true, restart = false): void {
   const found = history.value.find((entry) => entry.key === key);
   if (!found) return;
-  const rounded = Math.max(0, position);
-  if (Math.abs(found.position - rounded) < 2 && Math.abs(found.duration - duration) < 2) return;
-  const reachedEnd = duration > 10 && rounded / duration >= 0.85;
+  const now = Date.now();
+  let rounded = Math.max(0, position);
+  let nextWatched = found.watched;
+  let restartAt = found.restartAt;
+  if (restart) {
+    restartAt = now;
+    nextWatched = undefined;
+  } else if (found.position > rounded) {
+    // Concurrent viewing / power-off: a smaller position must not roll progress back.
+    rounded = found.position;
+  }
+  const nextDuration = Math.max(duration || 0, found.duration || 0);
+  if (!restart && Math.abs(found.position - rounded) < 2 && Math.abs(found.duration - nextDuration) < 2) return;
+  const reachedEnd = nextDuration > 10 && rounded / nextDuration >= 0.85;
   const updated: HistoryEntry = {
     ...found,
     position: rounded,
-    duration,
-    updatedAt: Date.now(),
-    ...(reachedEnd ? { watched: true } : {}),
+    duration: nextDuration,
+    updatedAt: now,
+    restartAt,
+    watched: nextWatched,
+    ...(reachedEnd && !restart ? { watched: true } : {}),
   };
   history.value = history.value.map((entry) => (entry.key === key ? updated : entry));
+  markSyncDirty();
   if (updated.seriesKey) {
     upsertSeriesRecord(updated, Boolean(updated.watched), persistNow);
   } else if (persistNow) {
@@ -919,6 +1188,7 @@ export function updatePosition(key: string, position: number, duration: number, 
 export function markEntryWatched(key: string): void {
   const found = history.value.find((entry) => entry.key === key);
   if (!found) return;
+  markSyncDirty();
   const updated: HistoryEntry = { ...found, watched: true, updatedAt: Date.now() };
   history.value = history.value.map((entry) => (entry.key === key ? updated : entry));
   if (updated.seriesKey) {
@@ -929,6 +1199,7 @@ export function markEntryWatched(key: string): void {
 }
 
 export function clearHistory(): void {
+  markSyncDirty();
   const tombs = loadTombstones();
   const now = Date.now();
   for (const e of history.value) {
@@ -970,6 +1241,7 @@ export function clearHistory(): void {
 }
 
 export function removeHistory(key: string): void {
+  markSyncDirty();
   const target = history.value.find((entry) => entry.key === key);
   const tombs = loadTombstones();
   const now = Date.now();
@@ -1024,9 +1296,20 @@ export function removeWatchedShowcaseItem(item: WatchedShowcaseItem): void {
   } else if (item.entry) {
     tombs[item.entry.key] = now;
     if (item.cardId) tombs[`card:${item.cardId}`] = now;
+    if (item.entry.kpId) tombs[`kp:${item.entry.kpId}`] = now;
+    const cid = canonicalWatchId({
+      title: item.entry.seriesTitle || item.entry.name,
+      kpId: item.entry.kpId,
+      imdbId: item.entry.imdbId,
+      cardId: item.entry.cardId || item.cardId,
+      url: item.entry.url,
+      pageUrl: item.entry.list?.pageUrl,
+    });
+    if (cid) tombs[cid] = now;
     history.value = history.value.filter((entry) => entry.key !== item.entry!.key);
   }
   persistTombstones(tombs);
+  markSyncDirty();
   writeNow();
 }
 

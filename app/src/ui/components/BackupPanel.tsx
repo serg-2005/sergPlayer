@@ -27,11 +27,12 @@ import type { ModuleRecord } from '../../modules/types';
 import { sources } from '../../store/sources';
 import { closeDialog, dialogStack, openDialog, toast } from '../../store/ui';
 import { fetchModuleZip } from '../../modules/installer';
-import { ackPhoneImport, pendingPhoneImport, putPhoneBackup, startPhoneServer, stopPhoneServer } from '../../core/phone-service';
+import { ackPhoneImport, acquirePhoneServer, pendingPhoneImport, putPhoneBackup, releasePhoneServer } from '../../core/phone-service';
 import { activePhoneServer } from '../../core/phone-active';
 import { phoneBackupUrl, type PhoneServerInfo, type ModuleUploadItem } from '../../core/phone-add';
 import { QrCode } from './QrCode';
 import { Icon, ListRow } from './common';
+import { requireAdultPin } from './Dialogs';
 
 type GroupId = 'plugins' | 'engines' | 'parsers' | 'settings' | 'sources' | 'skins';
 
@@ -95,10 +96,10 @@ export function BackupPanel(): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [busyRestore, setBusyRestore] = useState(false);
 
-  // Stop our own phone server when the panel goes away or is replaced.
+  // Release our phone-server reference when the panel goes away or is replaced.
   useEffect(() => {
     return () => {
-      if (phone) void stopPhoneServer(phone.info.token).catch(() => undefined);
+      if (phone) void releasePhoneServer(phone.info.token).catch(() => undefined);
     };
   }, [phone]);
 
@@ -200,11 +201,11 @@ export function BackupPanel(): JSX.Element {
     if (!archive) return;
     setBusy(true);
     try {
-      if (phone) await stopPhoneServer(phone.info.token).catch(() => undefined);
-      const info = await startPhoneServer();
+      const info = phone ? phone.info : await acquirePhoneServer();
       const id = 'sergplayer-backup.zip';
       await putPhoneBackup(info, info.token, id, 'sergplayer-backup.zip', bytesToBase64(archive.bytes));
-      setPhone({ info, url: phoneBackupUrl(info, id) });
+      if (!phone) setPhone({ info, url: phoneBackupUrl(info, id) });
+      else setPhone({ info, url: phoneBackupUrl(info, id) });
       toast(t('backup.phoneUpload'), 'success', 3000);
     } catch (error) {
       toast(`${t('backup.phoneStartFailed')}: ${messageOf(error)}`, 'error', 4500);
@@ -262,61 +263,67 @@ export function BackupPanel(): JSX.Element {
   const restoreFromPhone = (): void => {
     // Guard against double activation: one restore flow at a time.
     if (busyRestore) return;
-    setBusyRestore(true);
-    openDialog({ kind: 'phone' });
-    void (async () => {
-      try {
-        const info = await waitForServer();
-        if (!info) {
-          toast(t('backup.phoneStartFailed'), 'error', 4000);
-          return;
-        }
-        while (dialogStack.value.some((dialog) => dialog.kind === 'phone')) {
-          let item: ModuleUploadItem | null = null;
-          try {
-            item = await pendingPhoneImport(info, info.token);
-          } catch {
-            /* server hiccup — retry after the interval */
+    requireAdultPin(() => {
+      if (busyRestore) return;
+      setBusyRestore(true);
+      openDialog({ kind: 'phone' });
+      void (async () => {
+        try {
+          const info = await waitForServer();
+          if (!info) {
+            toast(t('backup.phoneStartFailed'), 'error', 4000);
+            return;
           }
-          if (item) {
-            const done = await applyImport(item.bytesBase64, () => ackPhoneImport(info, info.token));
-            if (done) return;
+          while (dialogStack.value.some((dialog) => dialog.kind === 'phone')) {
+            let item: ModuleUploadItem | null = null;
+            try {
+              item = await pendingPhoneImport(info, info.token);
+            } catch {
+              /* server hiccup — retry after the interval */
+            }
+            if (item) {
+              const done = await applyImport(item.bytesBase64, () => ackPhoneImport(info, info.token));
+              if (done) return;
+            }
+            await sleep(2000);
           }
-          await sleep(2000);
+        } finally {
+          setBusyRestore(false);
         }
-      } finally {
-        setBusyRestore(false);
-      }
-    })();
+      })();
+    }, { alwaysPrompt: true });
   };
 
   const restoreByUrl = (): void => {
     if (busyRestore) return;
-    openDialog({
-      kind: 'input',
-      title: t('backup.restoreByUrl'),
-      value: '',
-      language: 'en',
-      placeholder: 'https://…/backup.zip',
-      onApply: (url) => {
-        const target = url.trim();
-        if (!/^https?:\/\//i.test(target)) {
-          toast(t('backup.noUrl'), 'error', 3500);
-          return;
-        }
-        setBusyRestore(true);
-        void (async () => {
-          try {
-            const bytes = await fetchModuleZip(target, { maxBytes: 50 * 1024 * 1024 });
-            await applyImport(bytesToBase64(bytes), async () => undefined);
-          } catch (error) {
-            toast(`${t('backup.restoreByUrl')}: ${messageOf(error)}`, 'error', 4500);
-          } finally {
-            setBusyRestore(false);
+    requireAdultPin(() => {
+      if (busyRestore) return;
+      openDialog({
+        kind: 'input',
+        title: t('backup.restoreByUrl'),
+        value: '',
+        language: 'en',
+        placeholder: 'https://…/backup.zip',
+        onApply: (url) => {
+          const target = url.trim();
+          if (!/^https?:\/\//i.test(target)) {
+            toast(t('backup.noUrl'), 'error', 3500);
+            return;
           }
-        })();
-      },
-    });
+          setBusyRestore(true);
+          void (async () => {
+            try {
+              const bytes = await fetchModuleZip(target, { maxBytes: 50 * 1024 * 1024 });
+              await applyImport(bytesToBase64(bytes), async () => undefined);
+            } catch (error) {
+              toast(`${t('backup.restoreByUrl')}: ${messageOf(error)}`, 'error', 4500);
+            } finally {
+              setBusyRestore(false);
+            }
+          })();
+        },
+      });
+    }, { alwaysPrompt: true });
   };
 
   const toggleFavorites = (): void => setSelection({ ...selection, favorites: !selection.favorites });
